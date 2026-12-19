@@ -1,0 +1,757 @@
+// ── GitHub 自动更新与手动检查模块（静默检查 + SHA-256 校验 + 保留用户开关与参数） ──
+// 本段由 build.mjs 拼进设置面板脚本尾部，复用同闭包内的 W / D / adapter / quickBar / cleanupFns 等。
+const UPDATE_AUTO_KEY = 'hemini-auto-update-v1';
+const UPDATE_META_KEY = 'hemini-update-meta-v1';
+const UPDATE_JUST_KEY = 'hemini-just-updated-v1';
+const UPDATE_CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
+const UPDATE_BOOT_DELAY_MS = 4000;
+const UPDATE_FETCH_TIMEOUT_MS = 8000;
+const PANEL_SCRIPT_ID = '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e100';
+const SAFE_PRESET_FILE_RE = /^Hemini-\d+\.\d+\.\d+\.json$/;
+const SAFE_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
+const SAFE_SHA256_RE = /^[0-9a-f]{64}$/i;
+
+const updaterEngine = (() => {
+  let busy = false;
+  let phase = 'idle'; // idle | checking | available | uptodate | applying | applied | error
+  let statusNote = '';
+  let remoteManifest = null;
+  let bootTimer = null;
+  let retryTimer = null;
+  let retryCount = 0;
+
+  function readMeta() {
+    try {
+      const raw = W.localStorage.getItem(UPDATE_META_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch { return {}; }
+  }
+
+  function writeMeta(patch) {
+    try {
+      const next = { ...readMeta(), ...patch };
+      W.localStorage.setItem(UPDATE_META_KEY, JSON.stringify(next));
+      return next;
+    } catch { return patch || {}; }
+  }
+
+  function readAutoUpdate() {
+    return readBoolPref(UPDATE_AUTO_KEY, true);
+  }
+
+  function setAutoUpdate(on) {
+    writeBoolPref(UPDATE_AUTO_KEY, !!on);
+    notifyPanelRefresh();
+    return !!on;
+  }
+
+  function compareSemver(a, b) {
+    const ma = SAFE_SEMVER_RE.exec(String(a || '').trim());
+    const mb = SAFE_SEMVER_RE.exec(String(b || '').trim());
+    if (!ma || !mb) return 0;
+    for (let i = 1; i <= 3; i++) {
+      const da = Number(ma[i]);
+      const db = Number(mb[i]);
+      if (da !== db) return da > db ? 1 : -1;
+    }
+    return 0;
+  }
+
+  function formatRelTime(ts) {
+    if (!ts || typeof ts !== 'number') return '尚未检查';
+    const diff = Math.max(0, Date.now() - ts);
+    if (diff < 60 * 1000) return '刚刚';
+    if (diff < 60 * 60 * 1000) return Math.floor(diff / 60000) + ' 分钟前';
+    if (diff < 24 * 60 * 60 * 1000) return Math.floor(diff / 3600000) + ' 小时前';
+    const d = new Date(ts);
+    const pad = n => String(n).padStart(2, '0');
+    return (d.getMonth() + 1) + '-' + d.getDate() + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function buildSources(relPath, bustCache) {
+    const q = bustCache ? ('?t=' + Date.now()) : '';
+    const repo = UPDATE_REPO;
+    const branch = UPDATE_BRANCH;
+    return [
+      'https://raw.githubusercontent.com/' + repo + '/' + branch + '/' + relPath + q,
+      'https://cdn.jsdelivr.net/gh/' + repo + '@' + branch + '/' + relPath + q,
+      'https://fastly.jsdelivr.net/gh/' + repo + '@' + branch + '/' + relPath + q,
+    ];
+  }
+
+  async function fetchTextWithFallback(urls) {
+    const fetchFn = (typeof W.fetch === 'function' ? W.fetch.bind(W) : (typeof fetch === 'function' ? fetch : null));
+    if (!fetchFn) throw new Error('当前环境不支持网络请求');
+    let lastErr = null;
+    for (const url of urls) {
+      let timer = null;
+      try {
+        const ctrl = typeof W.AbortController === 'function'
+          ? new W.AbortController()
+          : (typeof AbortController === 'function' ? new AbortController() : null);
+        const opts = { cache: 'no-store' };
+        if (ctrl) {
+          opts.signal = ctrl.signal;
+          timer = setTimeout(() => { try { ctrl.abort(); } catch { } }, UPDATE_FETCH_TIMEOUT_MS);
+        }
+        const res = await fetchFn(url, opts);
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (!res || !res.ok) {
+          lastErr = new Error('HTTP ' + (res ? res.status : 'unknown'));
+          continue;
+        }
+        const text = await res.text();
+        if (text && text.length) return { text, url };
+        lastErr = new Error('远端返回空内容');
+      } catch (err) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        lastErr = err;
+      }
+    }
+    throw lastErr || new Error('连接 GitHub 失败');
+  }
+
+  // 标准 FIPS 180-4 SHA-256（优先 WebCrypto，局域网 HTTP 无 crypto.subtle 时回退纯 JS 实现）
+  const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+
+  function encodeUtf8(str) {
+    if (typeof W.TextEncoder === 'function') return new W.TextEncoder().encode(str);
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(str);
+    const out = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const c2 = str.charCodeAt(++i);
+        c = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+      }
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+    return new Uint8Array(out);
+  }
+
+  function sha256Pure(bytes) {
+    const bitLen = bytes.length * 8;
+    const totalLen = Math.ceil((bytes.length + 9) / 64) * 64;
+    const buf = new Uint8Array(totalLen);
+    buf.set(bytes);
+    buf[bytes.length] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+    dv.setUint32(totalLen - 4, bitLen >>> 0, false);
+
+    let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+    let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+    const w = new Uint32Array(64);
+
+    for (let off = 0; off < totalLen; off += 64) {
+      for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+      for (let i = 16; i < 64; i++) {
+        const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+        const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+      }
+      let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+      for (let i = 0; i < 64; i++) {
+        const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const ch = (e & f) ^ (~e & g);
+        const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+        const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+      h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+    }
+    return [h0, h1, h2, h3, h4, h5, h6, h7].map(n => n.toString(16).padStart(8, '0')).join('');
+  }
+
+  async function sha256Hex(str) {
+    const bytes = encodeUtf8(str);
+    try {
+      const subtle = (W.crypto && W.crypto.subtle) || (typeof crypto !== 'undefined' && crypto && crypto.subtle);
+      if (subtle && typeof subtle.digest === 'function') {
+        const digest = await subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+    } catch { }
+    return sha256Pure(bytes);
+  }
+
+  function validateManifest(raw) {
+    if (!raw || typeof raw !== 'object') throw new Error('版本清单格式无效');
+    if (raw.name !== 'Hemini') throw new Error('版本清单项目名不匹配');
+    if (!SAFE_SEMVER_RE.test(String(raw.version || ''))) throw new Error('版本号格式无效');
+    if (!SAFE_PRESET_FILE_RE.test(String(raw.file || ''))) throw new Error('预设文件名不符合规范');
+    if (!SAFE_SHA256_RE.test(String(raw.sha256 || ''))) throw new Error('缺少有效 SHA-256 校验值');
+    const size = Number(raw.size);
+    if (!Number.isFinite(size) || size < 10000 || size > 5000000) throw new Error('预设体积超出合理范围');
+    return {
+      version: String(raw.version),
+      panelVersion: String(raw.panelVersion || ''),
+      file: String(raw.file),
+      sha256: String(raw.sha256).toLowerCase(),
+      size,
+      releasedAt: String(raw.releasedAt || ''),
+      changelog: Array.isArray(raw.changelog) ? raw.changelog.map(x => String(x || '').trim()).filter(Boolean).slice(0, 8) : [],
+      releaseUrl: String(raw.releaseUrl || ('https://github.com/' + UPDATE_REPO)),
+    };
+  }
+
+  function validateRemotePreset(obj) {
+    if (!obj || typeof obj !== 'object') throw new Error('远端预设 JSON 无效');
+    if (!Array.isArray(obj.prompts) || !Array.isArray(obj.prompt_order) || !obj.prompt_order.length) {
+      throw new Error('远端预设缺少 prompts 或 prompt_order');
+    }
+    const ids = new Set(obj.prompts.map(p => p && p.identifier).filter(Boolean));
+    for (const coreId of CORE_SIGNATURE_IDS) {
+      if (!ids.has(coreId)) throw new Error('远端预设缺少核心条目：' + coreId);
+    }
+    const rxList = obj.extensions && Array.isArray(obj.extensions.regex_scripts) ? obj.extensions.regex_scripts : null;
+    if (!rxList || rxList.length < 10) throw new Error('远端预设内置正则数量异常');
+    const thScripts = obj.extensions && obj.extensions.tavern_helper && Array.isArray(obj.extensions.tavern_helper.scripts)
+      ? obj.extensions.tavern_helper.scripts
+      : null;
+    const panelSc = thScripts && thScripts.find(s => s && s.id === PANEL_SCRIPT_ID);
+    if (!panelSc || typeof panelSc.content !== 'string' || panelSc.content.length < 10000 || !panelSc.content.includes(HOST_ID)) {
+      throw new Error('远端预设缺少有效的设置面板脚本');
+    }
+    return obj;
+  }
+
+  function readPromptEnabledMap(presetLike, oaiLike) {
+    const map = {};
+    const absorb = src => {
+      if (!src || typeof src !== 'object') return;
+      if (Array.isArray(src.prompts)) {
+        for (const p of src.prompts) {
+          if (p && p.identifier && typeof p.enabled === 'boolean') map[p.identifier] = p.enabled;
+        }
+      }
+      if (Array.isArray(src.prompt_order)) {
+        const pick = cid => src.prompt_order.find(po => po && String(po.character_id) === String(cid) && Array.isArray(po.order));
+        const chosen = pick(100001) || pick(100000) || src.prompt_order.find(po => po && Array.isArray(po.order));
+        if (chosen) {
+          for (const item of chosen.order) {
+            if (item && item.identifier && typeof item.enabled === 'boolean') map[item.identifier] = item.enabled;
+          }
+        }
+      }
+    };
+    absorb(presetLike);
+    absorb(oaiLike);
+    return map;
+  }
+
+  function cloneJson(v) {
+    return JSON.parse(JSON.stringify(v));
+  }
+
+  // 原地合并新版预设：更新全部 Hemini 提示词/正则/脚本，同时完整保留用户已调好的开关、采样参数、自定义条目与自定义正则
+  function mergePresetData(localPreset, remotePreset, localOai) {
+    const userEnabled = readPromptEnabledMap(localPreset, localOai);
+    const remotePrompts = cloneJson(remotePreset.prompts);
+    const remotePromptIds = new Set(remotePrompts.map(p => p && p.identifier).filter(Boolean));
+    for (const p of remotePrompts) {
+      if (p && p.identifier && Object.prototype.hasOwnProperty.call(userEnabled, p.identifier)) {
+        p.enabled = !!userEnabled[p.identifier];
+      }
+    }
+    const localPrompts = Array.isArray(localPreset && localPreset.prompts)
+      ? localPreset.prompts
+      : (Array.isArray(localOai && localOai.prompts) ? localOai.prompts : []);
+    const customPrompts = [];
+    for (const lp of localPrompts) {
+      if (lp && lp.identifier && !remotePromptIds.has(lp.identifier)) {
+        customPrompts.push(cloneJson(lp));
+      }
+    }
+    const mergedPrompts = [...remotePrompts, ...customPrompts];
+
+    const buildOrderItems = (baseOrder, localOrderList) => {
+      const items = cloneJson(baseOrder || []);
+      const seen = new Set();
+      for (const it of items) {
+        if (!it || !it.identifier) continue;
+        seen.add(it.identifier);
+        if (Object.prototype.hasOwnProperty.call(userEnabled, it.identifier)) {
+          it.enabled = !!userEnabled[it.identifier];
+        }
+      }
+      if (Array.isArray(localOrderList)) {
+        for (const lit of localOrderList) {
+          if (lit && lit.identifier && !seen.has(lit.identifier)) {
+            seen.add(lit.identifier);
+            items.push(cloneJson(lit));
+          }
+        }
+      }
+      for (const cp of customPrompts) {
+        if (cp && cp.identifier && !seen.has(cp.identifier)) {
+          seen.add(cp.identifier);
+          items.push({ identifier: cp.identifier, enabled: cp.enabled !== false });
+        }
+      }
+      return items;
+    };
+
+    const localOrders = Array.isArray(localPreset && localPreset.prompt_order)
+      ? localPreset.prompt_order
+      : (Array.isArray(localOai && localOai.prompt_order) ? localOai.prompt_order : []);
+    const localOrderByCid = new Map(localOrders.filter(po => po && Array.isArray(po.order)).map(po => [String(po.character_id), po.order]));
+    const remoteOrders = cloneJson(remotePreset.prompt_order);
+    const mergedOrders = [];
+    const seenCids = new Set();
+    for (const rpo of remoteOrders) {
+      if (!rpo || !Array.isArray(rpo.order)) continue;
+      const cidKey = String(rpo.character_id);
+      seenCids.add(cidKey);
+      mergedOrders.push({
+        character_id: rpo.character_id,
+        order: buildOrderItems(rpo.order, localOrderByCid.get(cidKey)),
+      });
+    }
+    const templateOrder = (remoteOrders.find(po => String(po.character_id) === '100001') || remoteOrders[0] || {}).order || [];
+    for (const lpo of localOrders) {
+      if (!lpo || !Array.isArray(lpo.order)) continue;
+      const cidKey = String(lpo.character_id);
+      if (seenCids.has(cidKey)) continue;
+      seenCids.add(cidKey);
+      mergedOrders.push({
+        character_id: lpo.character_id,
+        order: buildOrderItems(templateOrder, lpo.order),
+      });
+    }
+
+    // 合并正则：保留用户每个正则的开关状态与自定义非 Hemini 正则
+    const localRx = (localPreset && localPreset.extensions && Array.isArray(localPreset.extensions.regex_scripts))
+      ? localPreset.extensions.regex_scripts
+      : ((localOai && localOai.extensions && Array.isArray(localOai.extensions.regex_scripts)) ? localOai.extensions.regex_scripts : []);
+    const userRxDisabled = new Map();
+    for (const r of localRx) {
+      if (r && r.id) userRxDisabled.set(String(r.id), !!r.disabled);
+    }
+    const remoteRx = cloneJson(remotePreset.extensions.regex_scripts);
+    const remoteRxIds = new Set(remoteRx.map(r => r && String(r.id)).filter(Boolean));
+    for (const r of remoteRx) {
+      if (r && r.id && userRxDisabled.has(String(r.id))) {
+        r.disabled = userRxDisabled.get(String(r.id));
+      }
+    }
+    const customRx = localRx.filter(r => r && r.id && !remoteRxIds.has(String(r.id))).map(cloneJson);
+    const mergedRx = [...remoteRx, ...customRx];
+
+    // 合并酒馆助手脚本：替换 Hemini 设置面板脚本，保留其余脚本与变量
+    const localTh = (localPreset && localPreset.extensions && localPreset.extensions.tavern_helper)
+      || (localOai && localOai.extensions && localOai.extensions.tavern_helper)
+      || {};
+    const localScripts = Array.isArray(localTh.scripts) ? localTh.scripts : [];
+    const remoteScripts = cloneJson(remotePreset.extensions.tavern_helper.scripts);
+    const remotePanel = remoteScripts.find(s => s && s.id === PANEL_SCRIPT_ID) || remoteScripts[0];
+    const localPanel = localScripts.find(s => s && s.id === PANEL_SCRIPT_ID);
+    if (localPanel && typeof localPanel.enabled === 'boolean') remotePanel.enabled = localPanel.enabled;
+    const otherScripts = localScripts.filter(s => s && s.id !== PANEL_SCRIPT_ID).map(cloneJson);
+    const mergedScripts = [remotePanel, ...otherScripts];
+    const mergedVars = localTh && typeof localTh.variables === 'object' && localTh.variables
+      ? cloneJson(localTh.variables)
+      : (remotePreset.extensions.tavern_helper.variables ? cloneJson(remotePreset.extensions.tavern_helper.variables) : {});
+
+    // 合并顶层字段：保留用户现有采样与客户端参数，补全远端新增字段
+    const mergedPreset = {
+      ...cloneJson(remotePreset),
+      ...(localPreset && typeof localPreset === 'object' ? cloneJson(localPreset) : {}),
+      prompts: mergedPrompts,
+      prompt_order: mergedOrders,
+      extensions: {
+        ...((remotePreset.extensions && typeof remotePreset.extensions === 'object') ? cloneJson(remotePreset.extensions) : {}),
+        ...((localPreset && localPreset.extensions && typeof localPreset.extensions === 'object') ? cloneJson(localPreset.extensions) : {}),
+        regex_scripts: mergedRx,
+        tavern_helper: {
+          ...((localTh && typeof localTh === 'object') ? cloneJson(localTh) : {}),
+          scripts: mergedScripts,
+          variables: mergedVars,
+        },
+      },
+    };
+    return { mergedPreset, mergedPrompts, mergedOrders, mergedRx, mergedScripts };
+  }
+
+  function isBusyForSilentUpdate() {
+    if (runtimeDisposed || busy) return true;
+    if (activeTeardown) return true; // 设置面板正在打开
+    try {
+      if (D.getElementById(SUMMARY_HOST_ID)) return true; // 总结档案打开中
+      if (typeof GUIDE_HOST_ID === 'string' && D.getElementById(GUIDE_HOST_ID)) return true; // 引导中
+      const pre = D.getElementById('preloader');
+      if (pre && W.getComputedStyle) {
+        const cs = W.getComputedStyle(pre);
+        if (cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity || 1) > 0.05) return true;
+      }
+      const stop = D.getElementById('mes_stop');
+      if (stop && W.getComputedStyle) {
+        const cs = W.getComputedStyle(stop);
+        if (cs.display !== 'none' && cs.visibility !== 'hidden') return true;
+      }
+    } catch { }
+    return false;
+  }
+
+  function toTavernRegex(r) {
+    const pl = Array.isArray(r.placement) ? r.placement : [];
+    return {
+      id: r.id,
+      script_name: r.scriptName,
+      enabled: !r.disabled,
+      find_regex: r.findRegex,
+      trim_strings: Array.isArray(r.trimStrings) ? r.trimStrings : [],
+      replace_string: r.replaceString || '',
+      source: {
+        user_input: pl.includes(1),
+        ai_output: pl.includes(2),
+        slash_command: pl.includes(3),
+        world_info: pl.includes(5),
+        reasoning: pl.includes(6),
+      },
+      destination: {
+        display: !!r.markdownOnly,
+        prompt: !!r.promptOnly,
+      },
+      run_on_edit: !!r.runOnEdit,
+      min_depth: typeof r.minDepth === 'number' ? r.minDepth : null,
+      max_depth: typeof r.maxDepth === 'number' ? r.maxDepth : null,
+    };
+  }
+
+  async function applyManifest(manifest, opts) {
+    const silent = !!(opts && opts.silent);
+    if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
+    if (!manifest) return { ok: false, reason: 'no_manifest' };
+
+    const ctx = W.SillyTavern && typeof W.SillyTavern.getContext === 'function' ? W.SillyTavern.getContext() : null;
+    const pm = ctx && typeof ctx.getPresetManager === 'function' ? ctx.getPresetManager('openai') : null;
+    const oai = ctx && ctx.chatCompletionSettings;
+    if (!ctx || !pm || !oai || typeof pm.savePreset !== 'function') {
+      const msg = '当前环境未开放酒馆预设写入，请前往 GitHub 手动下载导入';
+      if (!silent) {
+        phase = 'error';
+        statusNote = msg;
+        notifyPanelRefresh();
+        notifyPanelToast(msg, true);
+      }
+      return { ok: false, reason: 'readonly' };
+    }
+
+    const liveEnv = await adapter.load();
+    if (!liveEnv || liveEnv.kind !== 'st' || !liveEnv.isHemini) {
+      return { ok: false, reason: 'not_hemini' };
+    }
+
+    busy = true;
+    phase = 'applying';
+    statusNote = '正在下载并校验 v' + manifest.version + '…';
+    notifyPanelRefresh();
+
+    try {
+      const { text } = await fetchTextWithFallback(buildSources(manifest.file, false));
+      const actualSha = await sha256Hex(text);
+      if (actualSha !== manifest.sha256) {
+        throw new Error('SHA-256 校验未通过，已中止写入');
+      }
+      const parsed = validateRemotePreset(JSON.parse(text));
+
+      const presetName = String((pm.getSelectedPresetName && pm.getSelectedPresetName()) || liveEnv.presetName || '');
+      const savedPreset = (presetName && typeof pm.getCompletionPresetByName === 'function')
+        ? pm.getCompletionPresetByName(presetName)
+        : null;
+      const { mergedPreset, mergedPrompts, mergedOrders, mergedRx, mergedScripts } = mergePresetData(savedPreset, parsed, oai);
+
+      // 1. 同步内存中的实时 oai_settings
+      oai.prompts = cloneJson(mergedPrompts);
+      oai.prompt_order = cloneJson(mergedOrders);
+      if (!oai.extensions || typeof oai.extensions !== 'object') oai.extensions = {};
+      oai.extensions.regex_scripts = cloneJson(mergedRx);
+      oai.extensions.tavern_helper = cloneJson(mergedPreset.extensions.tavern_helper);
+
+      // 2. 原地写入预设缓存对象并落盘到酒馆服务器
+      if (savedPreset && typeof savedPreset === 'object') {
+        Object.assign(savedPreset, mergedPreset);
+        await pm.savePreset(presetName, savedPreset, { skipUpdate: true });
+      } else if (presetName) {
+        await pm.savePreset(presetName, mergedPreset, { skipUpdate: true });
+      }
+
+      // 3. 持久化客户端设置并刷新原生提示词管理器
+      if (typeof ctx.saveSettings === 'function') {
+        try { await ctx.saveSettings(); } catch { ctx.saveSettingsDebounced && ctx.saveSettingsDebounced(); }
+      } else if (typeof ctx.saveSettingsDebounced === 'function') {
+        ctx.saveSettingsDebounced();
+      }
+      if (adapter && typeof adapter.refreshPromptManager === 'function') {
+        try { await adapter.refreshPromptManager(); } catch { }
+      }
+
+      // 4. 手动点击更新时同步刷新正则渲染（后台静默更新不打断当前楼层阅读）
+      const th = W.TavernHelper || (SCRIPT_W && SCRIPT_W.TavernHelper) || null;
+      if (!silent && th && typeof th.replaceTavernRegexes === 'function') {
+        try {
+          await th.replaceTavernRegexes(mergedRx.map(toTavernRegex), { type: 'preset' });
+        } catch { }
+      }
+
+      writeMeta({
+        lastUpdatedFrom: PRESET_VER,
+        lastUpdatedTo: manifest.version,
+        lastUpdatedAt: Date.now(),
+        latestVer: manifest.version,
+        lastError: '',
+      });
+      try {
+        W.localStorage.setItem(UPDATE_JUST_KEY, JSON.stringify({
+          from: PRESET_VER,
+          to: manifest.version,
+          mode: silent ? 'auto' : 'manual',
+          at: Date.now(),
+        }));
+      } catch { }
+
+      phase = 'applied';
+      statusNote = '已更新至 v' + manifest.version + '（开关与参数已保留）';
+      busy = false;
+
+      // 5. 最后热重载酒馆助手预设脚本，保持 Pinia 缓存一致并立即启用新版面板
+      let hotReloaded = false;
+      if (th && typeof th.replaceScriptTrees === 'function') {
+        try {
+          th.replaceScriptTrees(mergedScripts, { type: 'preset' });
+          hotReloaded = true;
+        } catch { }
+      }
+      if (!hotReloaded) {
+        notifyPanelRefresh();
+        notifyPanelToast('Hemini 已更新至 v' + manifest.version + '，刷新页面后生效', false);
+      }
+      return { ok: true, version: manifest.version, hotReloaded };
+    } catch (err) {
+      const msg = String((err && err.message) || err || '未知错误');
+      writeMeta({ lastError: msg });
+      busy = false;
+      phase = 'error';
+      statusNote = '更新失败：' + msg;
+      notifyPanelRefresh();
+      if (!silent) notifyPanelToast('更新失败：' + msg, true);
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function checkForUpdate(opts) {
+    const manual = !!(opts && opts.manual);
+    const allowSilentApply = !!(opts && opts.allowSilentApply);
+    if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
+
+    const meta = readMeta();
+    const pendingKnownUpdate = !!(meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0);
+    if (!manual && meta.lastCheckAt && (Date.now() - meta.lastCheckAt) < UPDATE_CHECK_INTERVAL_MS && !(pendingKnownUpdate && allowSilentApply && readAutoUpdate())) {
+      if (pendingKnownUpdate && !remoteManifest) {
+        phase = 'available';
+      }
+      return { ok: true, skipped: true };
+    }
+
+    busy = true;
+    phase = 'checking';
+    statusNote = '正在连接 GitHub 检查最新版本…';
+    if (manual) notifyPanelRefresh();
+
+    try {
+      const { text } = await fetchTextWithFallback(buildSources('manifest.json', true));
+      const manifest = validateManifest(JSON.parse(text));
+      const now = Date.now();
+      remoteManifest = manifest;
+      const cmp = compareSemver(manifest.version, PRESET_VER);
+      writeMeta({
+        lastCheckAt: now,
+        latestVer: manifest.version,
+        latestChangelog: manifest.changelog,
+        lastError: '',
+      });
+      busy = false;
+
+      if (cmp > 0) {
+        phase = 'available';
+        statusNote = '发现新版本 v' + manifest.version;
+        notifyPanelRefresh();
+        try { quickBar && quickBar.renderOnly(); } catch { }
+
+        if (allowSilentApply && readAutoUpdate()) {
+          if (isBusyForSilentUpdate()) {
+            scheduleSilentRetry();
+            return { ok: true, hasUpdate: true, deferred: true, manifest };
+          }
+          return await applyManifest(manifest, { silent: true });
+        }
+        if (manual) {
+          notifyPanelToast('发现新版本 v' + manifest.version + '，可点击「立即更新」', false);
+        }
+        return { ok: true, hasUpdate: true, manifest };
+      }
+
+      phase = 'uptodate';
+      statusNote = '当前已是最新版本 v' + PRESET_VER;
+      notifyPanelRefresh();
+      if (manual) notifyPanelToast('当前已是最新版本 v' + PRESET_VER, false);
+      return { ok: true, hasUpdate: false, manifest };
+    } catch (err) {
+      const msg = String((err && err.message) || err || '网络异常');
+      busy = false;
+      phase = manual ? 'error' : 'idle';
+      statusNote = manual ? ('检查失败：' + msg) : '';
+      writeMeta({ lastError: manual ? msg : (meta.lastError || '') });
+      if (manual) {
+        notifyPanelRefresh();
+        notifyPanelToast('检查更新失败：' + msg, true);
+      }
+      return { ok: false, error: msg };
+    }
+  }
+
+  function scheduleSilentRetry() {
+    if (retryTimer || runtimeDisposed || retryCount >= 3) return;
+    retryCount += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (runtimeDisposed || !remoteManifest || !readAutoUpdate()) return;
+      if (compareSemver(remoteManifest.version, PRESET_VER) <= 0) return;
+      if (isBusyForSilentUpdate()) {
+        scheduleSilentRetry();
+        return;
+      }
+      applyManifest(remoteManifest, { silent: true });
+    }, 30000);
+  }
+
+  function consumeJustUpdatedToast() {
+    try {
+      const raw = W.localStorage.getItem(UPDATE_JUST_KEY);
+      if (!raw) return;
+      W.localStorage.removeItem(UPDATE_JUST_KEY);
+      const info = JSON.parse(raw);
+      if (!info || info.to !== PRESET_VER) return;
+      if (Date.now() - Number(info.at || 0) > 60000) return;
+      const prefix = info.mode === 'auto' ? 'Hemini 已自动更新至 v' : 'Hemini 已更新至 v';
+      const msg = prefix + PRESET_VER + '（开关与参数已保留）';
+      try { W.toastr && W.toastr.success(msg, 'Hemini'); } catch { }
+    } catch { }
+  }
+
+  function hasUpdate() {
+    if (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0) return true;
+    const meta = readMeta();
+    return !!(meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0);
+  }
+
+  function renderSection(locked) {
+    const meta = readMeta();
+    const autoOn = readAutoUpdate();
+    const availVer = (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0)
+      ? remoteManifest.version
+      : ((meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0) ? meta.latestVer : '');
+    const logs = (remoteManifest && remoteManifest.changelog && remoteManifest.changelog.length)
+      ? remoteManifest.changelog
+      : (Array.isArray(meta.latestChangelog) ? meta.latestChangelog : []);
+
+    let badge = '<span class="tag">v' + esc(PRESET_VER) + '</span>';
+    if (phase === 'checking') badge += '<span class="tag brass">检查中…</span>';
+    else if (phase === 'applying') badge += '<span class="tag brass">更新中…</span>';
+    else if (availVer) badge += '<span class="tag teal">新版 v' + esc(availVer) + '</span>';
+    else if (phase === 'uptodate') badge += '<span class="tag teal">已是最新</span>';
+
+    let desc = '';
+    if (phase === 'checking' || phase === 'applying' || phase === 'error' || phase === 'applied') {
+      desc = esc(statusNote);
+    } else if (availVer) {
+      desc = '检测到 GitHub 新版本 v' + esc(availVer) + '（上次检查：' + esc(formatRelTime(meta.lastCheckAt)) + '），更新将校验 SHA-256 并保留你已调好的开关与参数。';
+    } else {
+      desc = '上次检查：' + esc(formatRelTime(meta.lastCheckAt)) + ' · 仓库 ' + esc(UPDATE_REPO);
+    }
+
+    const logHtml = (availVer && logs.length)
+      ? '<ul class="upd-log">' + logs.map(line => '<li>' + esc(line) + '</li>').join('') + '</ul>'
+      : '';
+
+    const canApply = !!availVer && !locked && !busy;
+    const actionHtml = availVer
+      ? '<div class="upd-acts">' +
+          '<button type="button" class="primary" data-act="applyUpdate"' + (canApply ? '' : ' disabled') + '>' + (phase === 'applying' ? '更新中…' : '立即更新') + '</button>' +
+          '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>重查</button>' +
+        '</div>'
+      : '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>' + (phase === 'checking' ? '检查中…' : '检查更新') + '</button>';
+
+    return '' +
+      '<div class="sec-lbl">版本与更新</div>' +
+      '<div>' +
+        '<div class="set-row">' +
+          '<div class="set-copy"><span class="set-title"><b>后台自动静默更新</b><span class="tag brass">默认开</span></span><small>空闲时自动从 GitHub 读取版本清单，有新版即校验 SHA-256 并原地更新，保留你的开关、采样参数与自定义条目。</small></div>' +
+          toggleSwitch('toggleAutoUpdate', autoOn, '后台自动静默更新', false) +
+        '</div>' +
+        '<div class="set-row stack-sm">' +
+          '<div class="set-copy"><span class="set-title"><b>检查更新</b>' + badge + '</span><small>' + desc + '</small>' + logHtml + '</div>' +
+          actionHtml +
+        '</div>' +
+      '</div>';
+  }
+
+  function start() {
+    consumeJustUpdatedToast();
+    bootTimer = setTimeout(() => {
+      bootTimer = null;
+      if (runtimeDisposed) return;
+      checkForUpdate({ manual: false, allowSilentApply: true });
+    }, UPDATE_BOOT_DELAY_MS);
+    cleanupFns.push(() => {
+      if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+    });
+  }
+
+  return {
+    start,
+    checkNow: () => checkForUpdate({ manual: true, allowSilentApply: false }),
+    applyNow: async () => {
+      if (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0) {
+        return await applyManifest(remoteManifest, { silent: false });
+      }
+      const r = await checkForUpdate({ manual: true, allowSilentApply: false });
+      if (r && r.hasUpdate && r.manifest) return await applyManifest(r.manifest, { silent: false });
+      return r;
+    },
+    checkSilent: () => checkForUpdate({ manual: false, allowSilentApply: true }),
+    readAutoUpdate,
+    setAutoUpdate,
+    hasUpdate,
+    renderSection,
+    compareSemver,
+    sha256Hex,
+    mergePresetData,
+    getState: () => ({ phase, busy, statusNote, remoteManifest, autoUpdate: readAutoUpdate(), version: PRESET_VER }),
+  };
+})();
+
+if (typeof runtimeHandle === 'object' && runtimeHandle && typeof runtimeHandle.registerUpdater === 'function') {
+  runtimeHandle.registerUpdater(updaterEngine);
+}
+updaterEngine.start();

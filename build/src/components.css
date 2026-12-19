@@ -1,0 +1,781 @@
+/* Hemini · 界面样式表（时间栏 / 思维链 / 心声 / 独白 / 历史选项）
+ *
+ * 规矩（酒馆显示流程会破坏的东西，build.mjs 会逐条查）：
+ * - 不写双引号、星号、反引号、美元符号、尖括号（子选择器写成两边带空格的 " > "）
+ * - 类名不连写（.a.b），类名不挂在标签后面（div.a）；需要指父级或楼层状态时用 :is() + 属性选择器
+ * - 下划线两边不留空白（酒馆的 Markdown 修补会吃掉它）
+ * - 颜色全部从酒馆主题的文字色混出来，深浅主题自动成立；只有“天色”这种画面类颜色写死
+ *
+ * 文件末尾的占位行由 build.mjs 换成生成的规则：每个钟点 / 时辰词对应的位置、天色和日月样子。
+ */
+
+.hm-clock,
+.hm-slate,
+.hm-vo,
+.hm-log,
+.hm-past {
+  --hm-ink: var(--SmartThemeBodyColor, currentColor);
+  --hm-ink2: color-mix(in srgb, var(--hm-ink) 80%, transparent);
+  --hm-ink3: color-mix(in srgb, var(--hm-ink) 60%, transparent);
+  --hm-line: color-mix(in srgb, var(--hm-ink) 12%, transparent);
+  --hm-line2: color-mix(in srgb, var(--hm-ink) 22%, transparent);
+  --hm-line3: color-mix(in srgb, var(--hm-ink) 40%, transparent);
+  --hm-brass: color-mix(in oklab, #c4903f 64%, var(--hm-ink));
+  --hm-wash: color-mix(in srgb, var(--hm-brass) 9%, transparent);
+  --hm-serif: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'Noto Serif CJK SC', STSong, serif;
+  --hm-kai: 'Kaiti SC', STKaiti, KaiTi, BiauKai, 'AR PL UKai CN', serif;
+  --hm-num: Didot, 'Bodoni 72', 'Bodoni MT', Cambria, 'Times New Roman', serif;
+  --hm-ease: cubic-bezier(.22, 1, .36, 1);
+  font-weight: 400;
+  color: var(--hm-ink);
+  text-shadow: none;
+  box-sizing: border-box;
+}
+
+.hm-clock :not(style),
+.hm-slate :not(style),
+.hm-vo :not(style),
+.hm-log :not(style),
+.hm-past :not(style) {
+  text-shadow: none;
+  box-sizing: border-box;
+}
+
+.hm-slate q,
+.hm-vo q,
+.hm-vo em,
+.hm-vo i,
+.hm-log q,
+.hm-past q {
+  color: inherit;
+  font-weight: inherit;
+}
+
+/* ───────────── 时间栏：日光表 ───────────── */
+
+.hm-clock {
+  --mp: 0%;
+  --pos: calc(var(--hp) + var(--mp));
+  container-type: inline-size;
+  margin: .15em 0 1.3em;
+  font-size: 1em;
+  line-height: 1.4;
+}
+
+.hm-ck-top {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .2em .55em;
+}
+
+.hm-ck-time {
+  font-family: var(--hm-num);
+  font-weight: 400;
+  font-size: 2.1em;
+  line-height: 1;
+  letter-spacing: .01em;
+  font-variant-numeric: lining-nums tabular-nums;
+  color: var(--hm-ink);
+  white-space: nowrap;
+}
+
+.hm-ck-hh:not(:empty)::after {
+  content: ':';
+  position: relative;
+  top: -.07em;
+  margin: 0 .03em;
+  color: var(--hm-brass);
+}
+
+.hm-ck-tx:not(:empty) {
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .64em;
+  letter-spacing: .1em;
+  white-space: normal;
+}
+
+.hm-ck-tail,
+.hm-ck-phase {
+  font-size: .86em;
+  letter-spacing: .06em;
+  color: var(--hm-ink3);
+  white-space: nowrap;
+}
+
+.hm-ck-tail:empty,
+.hm-ck-place:empty,
+.hm-ck-date:empty {
+  display: none;
+}
+
+.hm-ck-phase::after {
+  content: var(--ph, '');
+}
+
+.hm-ck-place {
+  margin-left: auto;
+  max-width: 62%;
+  overflow: hidden;
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: 1.06em;
+  letter-spacing: .08em;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hm-ink);
+}
+
+.hm-ck-track {
+  position: relative;
+  height: 22px;
+  margin: .6em 0 .4em;
+}
+
+/* 日月周围的一圈天光：颜色跟着清晨 / 白天 / 黄昏 / 夜里变 */
+.hm-ck-track::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -6px;
+  height: 28px;
+  background: radial-gradient(34px 12px at var(--pos) 50%, var(--glow, transparent), transparent);
+  opacity: var(--on, 0);
+  pointer-events: none;
+}
+
+/* 一整天的天色：已经过去的部分亮着，还没到的部分压暗 */
+.hm-ck-band {
+  --hm-sky: linear-gradient(to right,
+      #26304f 0%, #2c3558 16.7%, #5b5585 20.8%, #c98b8f 24%, #f0c48a 27%,
+      #a9cbe3 33%, #9fc4e2 58%, #e7b878 70%, #d9785f 75%, #6b5786 79%,
+      #2f3a5e 85%, #26304f 100%);
+  position: absolute;
+  top: 5px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: var(--hm-sky);
+  box-shadow: inset 0 0 0 1px var(--hm-line);
+  -webkit-mask: linear-gradient(to right, #000 var(--pos), rgba(0, 0, 0, .24) var(--pos));
+  mask: linear-gradient(to right, #000 var(--pos), rgba(0, 0, 0, .24) var(--pos));
+}
+
+/* 天气落在天色条上：雨是斜丝，雪是细点，雾是一层白 */
+.hm-ck-track[class*=雨] .hm-ck-band,
+.hm-ck-track[class*=雷] .hm-ck-band {
+  background: repeating-linear-gradient(112deg, transparent 0 7px, rgba(255, 255, 255, .34) 7px 8px), var(--hm-sky);
+  filter: saturate(.55) brightness(.95);
+}
+
+.hm-ck-track[class*=大雨] .hm-ck-band,
+.hm-ck-track[class*=暴雨] .hm-ck-band,
+.hm-ck-track[class*=雷] .hm-ck-band {
+  background: repeating-linear-gradient(112deg, transparent 0 3.5px, rgba(255, 255, 255, .36) 3.5px 4.5px), var(--hm-sky);
+  filter: saturate(.4) brightness(.9);
+}
+
+.hm-ck-track[class*=雪] .hm-ck-band,
+.hm-ck-track[class*=霜] .hm-ck-band,
+.hm-ck-track[class*=雹] .hm-ck-band {
+  background: radial-gradient(circle, rgba(255, 255, 255, .95) 0 .7px, transparent 1.2px) 0 0 / 6px 3px, var(--hm-sky);
+  filter: saturate(.45) brightness(1.06);
+}
+
+.hm-ck-track[class*=雾] .hm-ck-band,
+.hm-ck-track[class*=霾] .hm-ck-band,
+.hm-ck-track[class*=沙] .hm-ck-band,
+.hm-ck-track[class*=尘] .hm-ck-band {
+  background: linear-gradient(rgba(255, 255, 255, .28), rgba(255, 255, 255, .28)), var(--hm-sky);
+  filter: saturate(.3);
+}
+
+.hm-ck-track[class*=阴] .hm-ck-band {
+  filter: saturate(.4) brightness(.94);
+}
+
+.hm-ck-track[class*=云] .hm-ck-band {
+  filter: saturate(.65);
+}
+
+.hm-ck-ticks {
+  position: absolute;
+  top: 12px;
+  left: 0;
+  right: 0;
+  height: 8px;
+  background:
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 0 0 / 1px 8px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 25% 0 / 1px 8px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 50% 0 / 1px 8px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 75% 0 / 1px 8px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 100% 0 / 1px 8px no-repeat,
+    repeating-linear-gradient(to right, var(--hm-line2) 0 1px, transparent 1px calc(100% / 24)) 0 0 / 100% 4px no-repeat;
+}
+
+.hm-ck-sun {
+  position: absolute;
+  top: 8px;
+  left: var(--pos);
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+  border-radius: 50%;
+  background: var(--sun-bg, transparent);
+  box-shadow: var(--sun-sh, none);
+  opacity: var(--on, 0);
+}
+
+.hm-ck-sun::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 12px;
+  width: 1px;
+  height: 7px;
+  background: var(--hm-brass);
+}
+
+.hm-ck-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .2em 1em;
+  font-size: .86em;
+  letter-spacing: .04em;
+  color: var(--hm-ink3);
+}
+
+.hm-ck-date:empty {
+  display: none;
+}
+
+.hm-ck-wx {
+  display: inline-flex;
+  align-items: center;
+  gap: .36em;
+  margin-left: auto;
+  color: var(--hm-ink2);
+}
+
+.hm-ck-g {
+  display: none;
+  width: 1.2em;
+  height: 1.2em;
+  flex: none;
+}
+
+.hm-ck-g path,
+.hm-ck-g circle {
+  display: none;
+}
+
+@container (max-width: 30em) {
+  .hm-ck-place {
+    order: 5;
+    flex-basis: 100%;
+    max-width: none;
+    margin: .35em 0 0;
+    text-align: left;
+    white-space: normal;
+  }
+}
+
+/* ───────────── 思维链 ───────────── */
+
+.hm-slate {
+  margin: 0 0 1.15em;
+  font-size: .94em;
+}
+
+/* 标题栏：「思维链」居中，两边是对称的刻度尺（靠字的一端是刻度，往外渐隐成细线）；
+   字下面一枚黄铜小箭头提示能点，展开后翻过来朝上。整行都能点。 */
+.hm-sl-sum {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  min-height: 2.6em;
+  padding: .2em 0 .55em;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  color: var(--hm-ink3);
+}
+
+.hm-sl-sum::-webkit-details-marker {
+  display: none;
+}
+
+.hm-sl-sum::marker {
+  content: '';
+}
+
+.hm-sl-l,
+.hm-sl-r {
+  flex: 1;
+  height: 7px;
+  transition: opacity .18s;
+  opacity: .85;
+}
+
+.hm-sl-l {
+  background:
+    repeating-linear-gradient(to left, var(--hm-line3) 0 1px, transparent 1px 6px) 100% 100% / 31px 5px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 100% 0 / 1px 7px no-repeat,
+    linear-gradient(to right, transparent, var(--hm-line2) 75%) 0 100% / 100% 1px no-repeat;
+}
+
+.hm-sl-r {
+  background:
+    repeating-linear-gradient(to right, var(--hm-line3) 0 1px, transparent 1px 6px) 0 100% / 31px 5px no-repeat,
+    linear-gradient(var(--hm-line3), var(--hm-line3)) 0 0 / 1px 7px no-repeat,
+    linear-gradient(to left, transparent, var(--hm-line2) 75%) 0 100% / 100% 1px no-repeat;
+}
+
+.hm-sl-name {
+  position: relative;
+  padding-left: .32em;
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .96em;
+  line-height: 1.6;
+  letter-spacing: .32em;
+  white-space: nowrap;
+  color: var(--hm-ink2);
+  transition: color .18s;
+}
+
+.hm-sl-mark {
+  position: absolute;
+  left: 50%;
+  bottom: -.5em;
+  width: .4em;
+  height: .4em;
+  margin-left: -.2em;
+  border-right: 1.5px solid var(--hm-brass);
+  border-bottom: 1.5px solid var(--hm-brass);
+  transform: rotate(45deg);
+  transition: transform .25s var(--hm-ease);
+}
+
+.hm-slate[open] .hm-sl-mark {
+  transform: translateY(.22em) rotate(225deg);
+}
+
+.hm-sl-sum:hover .hm-sl-name,
+.hm-sl-sum:focus-visible .hm-sl-name {
+  color: var(--hm-ink);
+}
+
+.hm-sl-sum:hover .hm-sl-l,
+.hm-sl-sum:hover .hm-sl-r {
+  opacity: 1;
+}
+
+.hm-sl-sum:hover .hm-sl-mark {
+  transform: translateY(.12em) rotate(45deg);
+}
+
+.hm-slate[open] .hm-sl-sum:hover .hm-sl-mark {
+  transform: translateY(.1em) rotate(225deg);
+}
+
+.hm-sl-sum:focus-visible {
+  outline: 2px solid var(--hm-ink);
+  outline-offset: 2px;
+}
+
+.hm-sl-body {
+  padding: .15em 0 .5em;
+  white-space: pre-line;
+  font-size: .96em;
+  line-height: 1.75;
+  color: var(--hm-ink2);
+}
+
+.hm-row {
+  display: grid;
+  grid-template-columns: 2.4em minmax(0, 1fr);
+  gap: 1.05em;
+  padding: .62em 0;
+  border-top: 1px solid var(--hm-line);
+  white-space: normal;
+}
+
+.hm-row:first-child {
+  border-top: 0;
+}
+
+.hm-key {
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .9em;
+  line-height: 1.95;
+  letter-spacing: .1em;
+  color: var(--hm-brass);
+  white-space: nowrap;
+}
+
+.hm-val {
+  min-width: 0;
+  line-height: 1.75;
+  white-space: pre-line;
+}
+
+.hm-row[data-k=黑箱] {
+  cursor: pointer;
+}
+
+/* 黑箱一栏默认涂掉（像剧本上的保密条），悬停或轻点才露出来 */
+.hm-row[data-k=黑箱] .hm-txt {
+  padding: .06em .2em;
+  background: repeating-linear-gradient(-45deg, var(--hm-line3) 0 1.5px, var(--hm-line2) 1.5px 5px);
+  color: transparent;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  transition: color .18s, background-color .18s;
+}
+
+.hm-row[data-k=黑箱]:hover .hm-txt,
+.hm-row[data-k=黑箱]:active .hm-txt {
+  background: var(--hm-line);
+  color: var(--hm-ink);
+}
+
+.hm-slate-live .hm-sl-sum {
+  cursor: default;
+}
+
+/* 流式中：小箭头的位置换成一盏闪烁的小灯 */
+.hm-slate-live .hm-sl-mark {
+  bottom: -.42em;
+  width: .36em;
+  height: .36em;
+  margin-left: -.18em;
+  border: 0;
+  border-radius: 50%;
+  background: var(--hm-brass);
+  transform: none;
+  animation: hm-rec 1.4s ease-in-out infinite;
+}
+
+@keyframes hm-rec {
+  50% { opacity: .25; }
+}
+
+/* ───────────── 心声：文中直出 / 文中遮盖 ───────────── */
+
+.hm-vo {
+  display: block;
+  margin: 1em 0 1.05em;
+  padding: .05em 0 .05em 1em;
+  border-left: 1px solid var(--hm-line3);
+}
+
+.hm-vo-who {
+  display: block;
+  margin-bottom: .1em;
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .82em;
+  line-height: 1.6;
+  letter-spacing: .1em;
+  color: var(--hm-brass);
+}
+
+.hm-vo-say {
+  display: block;
+  font-family: var(--hm-kai);
+  font-size: 1.04em;
+  line-height: 1.8;
+  letter-spacing: .02em;
+  color: var(--hm-ink2);
+}
+
+.hm-vo-sum {
+  display: flex;
+  align-items: center;
+  gap: .75em;
+  min-height: 1.9em;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hm-vo-sum::-webkit-details-marker {
+  display: none;
+}
+
+.hm-vo-sum::marker {
+  content: '';
+}
+
+.hm-vo-sum:focus-visible {
+  outline: 2px solid var(--hm-ink);
+  outline-offset: 3px;
+}
+
+/* 人名后面标「· 心声」，和说出口的对白分开 */
+.hm-vo-who::after {
+  content: '· 心声';
+  margin-left: .45em;
+  font-weight: 400;
+  letter-spacing: .16em;
+  color: var(--hm-ink3);
+}
+
+/* 遮盖（折叠）：不要底色框，只留一道黄铜细虚线（没说出口）。
+   收起时只有一行小标签「人名 · 心声」，后面三颗黄铜小点轮流呼吸，暗示还有话没说；
+   点开后内容在下面淡入，小点停下来变淡。整行都能点。 */
+.hm-vo-veil {
+  padding: .05em 0 .05em 1.1em;
+  border-left: 1px dashed color-mix(in srgb, var(--hm-brass) 60%, transparent);
+}
+
+.hm-vo-veil[open] {
+  padding-bottom: .3em;
+}
+
+.hm-vo-veil .hm-vo-who {
+  margin: 0;
+  transition: opacity .18s;
+}
+
+.hm-vo-sum:hover .hm-vo-who {
+  opacity: .8;
+}
+
+.hm-vo-dots {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: .3em;
+  transition: opacity .22s;
+}
+
+.hm-vo-dots i {
+  display: block;
+  width: .28em;
+  height: .28em;
+  border-radius: 50%;
+  background: var(--hm-brass);
+  opacity: .3;
+  animation: hm-breath 1.9s ease-in-out infinite;
+}
+
+.hm-vo-dots i:nth-child(2) {
+  animation-delay: .24s;
+}
+
+.hm-vo-dots i:nth-child(3) {
+  animation-delay: .48s;
+}
+
+@keyframes hm-breath {
+  0%,
+  100% {
+    opacity: .25;
+    transform: scale(.8);
+  }
+  45% {
+    opacity: .9;
+    transform: scale(1.05);
+  }
+}
+
+.hm-vo-veil[open] .hm-vo-dots {
+  opacity: .45;
+}
+
+.hm-vo-veil[open] .hm-vo-dots i {
+  animation: none;
+  opacity: .6;
+}
+
+.hm-vo-veil .hm-vo-say {
+  margin-top: .2em;
+  font-size: .98em;
+  animation: hm-unfold .35s var(--hm-ease) both;
+}
+
+@keyframes hm-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-.25em);
+  }
+}
+
+/* ───────────── 独白（文末） ───────────── */
+
+.hm-log {
+  container-type: inline-size;
+  margin: 1.8em 0 .4em;
+}
+
+.hm-lg-hd {
+  display: flex;
+  align-items: center;
+  gap: .9em;
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .86em;
+  letter-spacing: .14em;
+  color: var(--hm-ink3);
+}
+
+.hm-lg-hd::before,
+.hm-lg-hd::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--hm-line2);
+}
+
+.hm-lg-body {
+  margin-top: .75em;
+  white-space: pre-line;
+  font-family: var(--hm-kai);
+  font-size: 1.04em;
+  line-height: 1.8;
+  color: var(--hm-ink2);
+}
+
+/* 人名一栏固定宽度，几行心声的起笔对齐成一条线；括号里的补充（柜台后、旁观）退成名字下面的小字 */
+.hm-lg-row {
+  display: grid;
+  grid-template-columns: 5.2em minmax(0, 1fr);
+  column-gap: 1.1em;
+  padding: .38em 0;
+  white-space: normal;
+}
+
+.hm-lg-who {
+  font-family: var(--hm-serif);
+  font-weight: 600;
+  font-size: .84em;
+  line-height: 2.15;
+  letter-spacing: .08em;
+  text-align: right;
+  overflow-wrap: anywhere;
+  color: var(--hm-brass);
+}
+
+.hm-lg-note {
+  display: block;
+  margin-top: -.35em;
+  font-size: .86em;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: .02em;
+  color: var(--hm-ink3);
+}
+
+.hm-lg-note:empty {
+  display: none;
+}
+
+@container (max-width: 24em) {
+  .hm-lg-row {
+    grid-template-columns: 4.4em minmax(0, 1fr);
+    column-gap: .8em;
+  }
+}
+
+.hm-lg-say {
+  min-width: 0;
+}
+
+/* ───────────── 历史楼层的选项（只读） ───────────── */
+
+.hm-past {
+  margin: 1.4em 0 .2em;
+  font-size: .9em;
+  color: var(--hm-ink3);
+}
+
+.hm-past-sum {
+  display: flex;
+  align-items: center;
+  gap: .75em;
+  min-height: 2em;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  letter-spacing: .06em;
+  transition: color .18s;
+}
+
+.hm-past-sum::-webkit-details-marker {
+  display: none;
+}
+
+.hm-past-sum::marker {
+  content: '';
+}
+
+.hm-past-sum::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--hm-line);
+}
+
+.hm-past-sum:hover {
+  color: var(--hm-ink2);
+}
+
+.hm-past-sum:focus-visible {
+  outline: 2px solid var(--hm-ink);
+  outline-offset: 2px;
+}
+
+.hm-past-list {
+  counter-reset: hmopt;
+  padding: .2em 0 .1em;
+  white-space: normal;
+}
+
+.hm-past-list option {
+  counter-increment: hmopt;
+  display: grid;
+  grid-template-columns: 1.7em minmax(0, 1fr);
+  min-height: 0;
+  padding: .34em 0;
+  white-space: normal;
+  font: inherit;
+  line-height: 1.7;
+  color: var(--hm-ink2);
+}
+
+.hm-past-list option::before {
+  content: counter(hmopt);
+  font-family: var(--hm-num);
+  color: var(--hm-ink3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-sl-l,
+  .hm-sl-r,
+  .hm-sl-name,
+  .hm-sl-mark,
+  .hm-row[data-k=黑箱] .hm-txt,
+  .hm-vo-dots,
+  .hm-vo-veil .hm-vo-who,
+  .hm-past-sum {
+    transition: none;
+  }
+
+  .hm-vo-veil .hm-vo-say,
+  .hm-vo-dots i {
+    animation: none;
+  }
+
+  .hm-slate-live .hm-sl-mark {
+    animation: none;
+  }
+}
+
+@@HOURS@@

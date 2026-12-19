@@ -1,0 +1,70 @@
+/* Hemini · 正文美化
+ *
+ * 只管 AI 楼层里“直接挂在正文下面”的段落、对白、分隔线和引用块：
+ * 选择器统一写成 X:is([is_user=false] [class~=mes_text] > X)，
+ * 酒馆加上 .mes_text 前缀后仍然只命中 AI 楼层的顶层段落，不会改到角色卡自己塞进正文的面板。
+ *
+ * 层次靠明暗和字重，不靠颜色：叙述用常规字重、退半步（86%），对白加一级字重、带一点黄铜的暖意，
+ * 星号动作改成正体淡墨（汉字不做假斜体），分隔线是一枚黄铜小点加两段渐隐细线。
+ */
+
+p:is([is_user=false] [class~=mes_text] > p) {
+  margin: 0 0 .9em;
+  font-weight: 400;
+  line-height: 1.9;
+  letter-spacing: .02em;
+  text-align: justify;
+  text-justify: inter-character;
+  text-spacing-trim: trim-start;
+  text-autospace: normal;
+  font-kerning: normal;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 86%, transparent);
+}
+
+p:is([is_user=false] [class~=mes_text] > p:last-child) {
+  margin-bottom: 0;
+}
+
+q:is([is_user=false] [class~=mes_text] > p q) {
+  font-weight: 500;
+  color: color-mix(in oklab, var(--SmartThemeBodyColor) 88%, #c4903f);
+}
+
+em:is([is_user=false] [class~=mes_text] > p em) {
+  font-style: normal;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 62%, transparent);
+}
+
+strong:is([is_user=false] [class~=mes_text] > p strong) {
+  font-weight: 600;
+  color: var(--SmartThemeBodyColor);
+}
+
+hr:is([is_user=false] [class~=mes_text] > hr) {
+  width: 9em;
+  height: 9px;
+  margin: 1.8em auto;
+  border: 0;
+  opacity: 1;
+  background:
+    radial-gradient(circle, color-mix(in oklab, #c4903f 64%, var(--SmartThemeBodyColor)) 0 1.7px, transparent 2.3px) 50% 50% / 9px 9px no-repeat,
+    linear-gradient(to right, transparent, color-mix(in srgb, var(--SmartThemeBodyColor) 32%, transparent) 30%, transparent 44%, transparent 56%, color-mix(in srgb, var(--SmartThemeBodyColor) 32%, transparent) 70%, transparent) 50% 50% / 100% 1px no-repeat;
+}
+
+blockquote:is([is_user=false] [class~=mes_text] > blockquote) {
+  margin: 1.2em 0;
+  padding: .65em 1.05em;
+  border: 0;
+  border-left: 2px solid color-mix(in oklab, #c4903f 64%, var(--SmartThemeBodyColor));
+  border-radius: 0;
+  background: color-mix(in srgb, var(--SmartThemeBodyColor) 4%, transparent);
+  font-family: 'Kaiti SC', STKaiti, KaiTi, BiauKai, serif;
+  font-size: 1.03em;
+  line-height: 1.85;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 84%, transparent);
+}
+
+blockquote:is([is_user=false] [class~=mes_text] > blockquote) p {
+  margin: 0;
+  color: inherit;
+}
