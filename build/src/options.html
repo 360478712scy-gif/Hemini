@@ -1,9 +1,15 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>下一步</title>
 <style>
-:host {
-  display: block;
-  color: inherit;
-  container-type: inline-size;
-  --ink: var(--SmartThemeBodyColor, currentColor);
+/* 注意：这一页会经过酒馆的 Markdown 修补，所以全文不写星号和下划线，每一行的英文双引号成对。 */
+/* 不声明 color-scheme：酒馆是 only light，两边对不上时浏览器会给整个面板垫一块不透明底（深色系统下是黑块）。
+   脚本里还会把宿主 iframe 的设定抄过来，保证一致。 */
+:root {
+  --ink: #2b2720;
   --ink2: color-mix(in srgb, var(--ink) 80%, transparent);
   --ink3: color-mix(in srgb, var(--ink) 58%, transparent);
   --line: color-mix(in srgb, var(--ink) 12%, transparent);
@@ -15,10 +21,12 @@
   --num: Didot, 'Bodoni 72', 'Bodoni MT', Cambria, 'Times New Roman', serif;
   --ease: cubic-bezier(.22, 1, .36, 1);
 }
-.deck {
+html, body { margin: 0; padding: 0; background: transparent; }
+body {
   padding: 4px 0 6px;
-  font-family: inherit;
-  font-size: inherit;
+  overflow: hidden;
+  font-family: var(--font);
+  font-size: var(--fs, 15px);
   line-height: 1.6;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
@@ -170,10 +178,10 @@ button { font: inherit; color: inherit; }
 .opt:hover .go { opacity: 1; transform: translateX(0) rotate(45deg); }
 .opt:active { transform: translateY(1px); }
 .opt:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-.opt.picked { grid-template-columns: 2.7em minmax(0, 1fr) 4.3em; background: linear-gradient(to right, var(--wash), transparent 88%); }
+.opt.picked { background: linear-gradient(to right, var(--wash), transparent 88%); }
 .opt.picked .no { color: var(--brass); border-right: 2px solid var(--brass); }
-.opt.picked .stamp { position: static; align-self: center; justify-self: end; grid-area: 1/3; margin-top: 1.5em; white-space: nowrap; opacity: 1; animation: thunk .34s cubic-bezier(.2, 1.5, .4, 1) both; }
-.opt.picked .go { display: none; }
+.opt.picked .stamp { opacity: 1; animation: thunk .34s cubic-bezier(.2, 1.5, .4, 1) both; }
+.opt.picked .go { opacity: 0; }
 .deck.locked .opt { cursor: default; }
 .deck.locked .opt:not(.picked) { opacity: .42; }
 .deck.locked .opt:not(.picked):hover { background: transparent; }
@@ -194,7 +202,7 @@ button { font: inherit; color: inherit; }
   100% { opacity: 1; transform: translateY(-50%) rotate(-6deg) scale(1); }
 }
 /* 手机：没有悬停，去掉箭头那一栏，把宽度让给选项文字 */
-@container (max-width: 380px) {
+@media (max-width: 380px) {
   .opt { grid-template-columns: 2.2em minmax(0, 1fr) 0; }
   .go { display: none; }
   .body { padding: 10px 8px 10px 11px; }
@@ -206,6 +214,8 @@ button { font: inherit; color: inherit; }
   .opt.picked .stamp { animation: none; }
 }
 </style>
+</head>
+<body>
 <section class="deck" id="deck" aria-label="下一步的选项">
   <header class="head">
     <h2 class="title">下一步</h2>
@@ -216,5 +226,190 @@ button { font: inherit; color: inherit; }
     </div>
   </header>
   <ol class="list" id="list"></ol>
-  <p class="note" id="note" role="status" hidden></p>
+  <p class="note" id="note" hidden></p>
 </section>
+<script type="text/plain" id="raw">
+@@RAW@@
+</script>
+<script>
+(() => {
+  const US = String.fromCharCode(95);
+  const QT = String.fromCharCode(34);
+  const KEY = 'hemini-option-mode';
+  const KINDS = ['稳妥', '博弈', '大胆'];
+  const STAMP = { send: '已发送', replace: '已填入', append: '已追加' };
+  const deck = document.getElementById('deck');
+  const list = document.getElementById('list');
+  const note = document.getElementById('note');
+  const raw = document.getElementById('raw');
+  const modeBtns = Array.from(document.querySelectorAll('.mode'));
+  const root = document.documentElement;
+  let mode = 'send';
+  let sent = false;
+
+  const pw = (() => { try { return window.parent && window.parent.document ? window.parent : null; } catch (e) { return null; } })();
+  const pd = pw ? pw.document : null;
+
+  // 每条选项尽量一行：放不下就按比例缩小字号（最小 0.8 倍），还放不下才允许折行
+  function fitText() {
+    list.querySelectorAll('.text').forEach(t => {
+      t.classList.remove('wrap');
+      t.style.fontSize = '';
+      const room = t.clientWidth;
+      const need = t.scrollWidth;
+      if (!room || need <= room) return;
+      const k = Math.floor(100 / (need / room)) / 100;
+      if (k >= 0.8) { t.style.fontSize = k + 'em'; return; }
+      t.classList.add('wrap');
+    });
+  }
+
+  function fit() {
+    try {
+      const h = Math.ceil(deck.getBoundingClientRect().height + 12);
+      if (window.frameElement) window.frameElement.style.height = h + 'px';
+    } catch (e) {}
+  }
+
+  function readHost() {
+    if (!pw) return;
+    try {
+      const rs = pw.getComputedStyle(pd.documentElement);
+      const host = (window.frameElement && window.frameElement.closest('.mes' + US + 'text')) || pd.querySelector('.mes' + US + 'text') || pd.body;
+      const hs = pw.getComputedStyle(host);
+      const fcs = window.frameElement ? pw.getComputedStyle(window.frameElement).colorScheme : '';
+      if (fcs) root.style.colorScheme = fcs;
+      const ink = rs.getPropertyValue('--SmartThemeBodyColor').trim() || hs.color;
+      if (ink) root.style.setProperty('--ink', ink);
+      if (hs.fontFamily) root.style.setProperty('--font', hs.fontFamily + ', -apple-system, sans-serif');
+      if (hs.fontSize) root.style.setProperty('--fs', hs.fontSize);
+    } catch (e) {}
+  }
+
+  function say(msg, err) {
+    note.hidden = !msg;
+    note.textContent = msg || '';
+    note.classList.toggle('err', !!err);
+    fit();
+  }
+
+  function clean(html) {
+    const d = document.createElement('div');
+    d.innerHTML = String(html || '').replace(/<br\s?\/?>/gi, ' ');
+    let t = (d.textContent || '').replace(/\s+/g, ' ').trim();
+    if ((t.split(QT).length - 1) % 2 === 1 && t.endsWith(QT)) t = t.slice(0, -1).trim();
+    return t;
+  }
+
+  function parse(src) {
+    const body = String(src || '').replace(/<\/?options\b[^>]{0,200}>/gi, '');
+    const out = [];
+    const re = /<option\b[^>]{0,200}>([\s\S]+?)<\/option>/gi;
+    let m;
+    while ((m = re.exec(body)) !== null) {
+      const t = clean(m[1]);
+      if (t) out.push(t);
+    }
+    if (!out.length) {
+      body.split(/\r?\n/).map(l => clean(l).replace(/^(?:[-•·]\s?|\d+[.)、．]\s?)/, '').trim()).filter(Boolean).forEach(l => out.push(l));
+    }
+    return out;
+  }
+
+  function syncModes() {
+    modeBtns.forEach(b => b.setAttribute('aria-checked', b.dataset.mode === mode ? 'true' : 'false'));
+  }
+
+  function fill(text) {
+    const ta = pd && pd.getElementById('send' + US + 'textarea');
+    if (!ta) return null;
+    const cur = String(ta.value || '');
+    const sep = cur && !cur.endsWith('\n') ? '\n' : '';
+    const next = mode === 'append' ? cur + sep + text : text;
+    const proto = (pw.HTMLTextAreaElement || HTMLTextAreaElement).prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (setter && setter.set) setter.set.call(ta, next); else ta.value = next;
+    const Ev = pw.Event || Event;
+    ta.dispatchEvent(new Ev('input', { bubbles: true }));
+    ta.dispatchEvent(new Ev('change', { bubbles: true }));
+    return ta;
+  }
+
+  function pick(btn, text) {
+    if (sent) return;
+    try {
+      const ta = fill(text);
+      if (!ta) { say('没找到酒馆的输入框，可以先手动复制这一条。', true); return; }
+      list.querySelectorAll('.opt').forEach(b => b.classList.remove('picked'));
+      btn.classList.add('picked');
+      btn.querySelector('.stamp').textContent = STAMP[mode];
+      if (mode !== 'send') {
+        ta.focus();
+        say(mode === 'append' ? '已接在输入框末尾。' : '已写进输入框，可以改完再发。');
+        return;
+      }
+      sent = true;
+      deck.classList.add('locked');
+      say('');
+      const sendBtn = pd.getElementById('send' + US + 'but');
+      if (sendBtn) sendBtn.click();
+      else if (pw.SillyTavern && pw.SillyTavern.getContext) pw.SillyTavern.getContext().generate();
+    } catch (e) {
+      say('这一下没有生效，请检查输入框后再试。', true);
+    }
+  }
+
+  function boot() {
+    readHost();
+    const items = parse(raw ? raw.textContent : '');
+    const frag = document.createDocumentFragment();
+    items.forEach((text, i) => {
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'opt';
+      b.innerHTML = '<span class="no"></span><span class="body"><span class="kind"></span><span class="text"></span></span><span class="go" aria-hidden="true"></span><span class="stamp" aria-hidden="true"></span>';
+      b.querySelector('.no').textContent = String(i + 1);
+      if (items.length === 3) {
+        const k = b.querySelector('.kind');
+        k.textContent = KINDS[i];
+        k.dataset.lv = String(i + 1);
+        k.title = KINDS[i] + '（风险 ' + (i + 1) + '／3）';
+      }
+      b.querySelector('.text').textContent = text;
+      b.setAttribute('aria-label', '第 ' + (i + 1) + ' 条' + (items.length === 3 ? '（' + KINDS[i] + '）' : '') + '：' + text);
+      b.addEventListener('click', () => pick(b, text));
+      li.appendChild(b);
+      frag.appendChild(li);
+    });
+    list.replaceChildren(frag);
+    if (!items.length) say('这一轮的选项没有写成可读的格式。', true);
+
+    try { const saved = localStorage.getItem(KEY); if (STAMP[saved]) mode = saved; } catch (e) {}
+    syncModes();
+    modeBtns.forEach(b => b.addEventListener('click', () => {
+      mode = b.dataset.mode;
+      syncModes();
+      try { localStorage.setItem(KEY, mode); } catch (e) {}
+    }));
+    document.addEventListener('keydown', e => {
+      const n = Number(e.key);
+      const btns = list.querySelectorAll('.opt');
+      if (n >= 1 && n <= btns.length) { e.preventDefault(); btns[n - 1].click(); }
+    });
+    fitText();
+    fit();
+    let lastW = list.clientWidth;
+    if ('ResizeObserver' in window) new ResizeObserver(() => {
+      if (list.clientWidth !== lastW) { lastW = list.clientWidth; fitText(); }
+      fit();
+    }).observe(deck);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { fitText(); fit(); });
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+  else boot();
+})();
+</script>
+</body>
+</html>

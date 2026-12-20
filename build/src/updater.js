@@ -281,40 +281,31 @@ const updaterEngine = (() => {
         customPrompts.push(cloneJson(lp));
       }
     }
-    // 以本地自建项右边第一条仍存在的内置项为锚点，保留前置、夹层、尾部与同组先后。
-    function keepPlacement(remote, local, key) {
-      const positions = new Map(remote.map((item, i) => [item?.[key], i]));
-      const slots = Array.from({ length: remote.length + 1 }, () => []);
-      const first = local.findIndex(x => x?.[key] && positions.has(x[key]));
-      let slot = remote.length;
-      for (let i = local.length - 1; i >= 0; --i) {
-        const item = local[i];
-        if (!item) continue;
-        const id = item[key];
-        if (id && positions.has(id)) slot = Math.min(slot, positions.get(id));
-        else slots[i < first ? 0 : slot].push(cloneJson(item));
-      }
-      const out = [];
-      for (let i = 0; i <= remote.length; i++) {
-        out.push(...slots[i].reverse());
-        if (i < remote.length) out.push(remote[i]);
-      }
-      return out;
-    }
-    const mergedPrompts = keepPlacement(remotePrompts, localPrompts, 'identifier');
+    const mergedPrompts = [...remotePrompts, ...customPrompts];
+
     const buildOrderItems = (baseOrder, localOrderList) => {
-      const local = Array.isArray(localOrderList) ? localOrderList : [];
-      const switches = new Map(local.filter(i => i && typeof i.enabled === 'boolean').map(i => [i.identifier, i.enabled]));
-      const items = keepPlacement(cloneJson(baseOrder || []), local, 'identifier');
+      const items = cloneJson(baseOrder || []);
       const seen = new Set();
       for (const it of items) {
-        if (!it?.identifier) continue;
+        if (!it || !it.identifier) continue;
         seen.add(it.identifier);
-        if (switches.has(it.identifier)) it.enabled = switches.get(it.identifier);
-        else if (Object.prototype.hasOwnProperty.call(userEnabled, it.identifier)) it.enabled = !!userEnabled[it.identifier];
+        if (Object.prototype.hasOwnProperty.call(userEnabled, it.identifier)) {
+          it.enabled = !!userEnabled[it.identifier];
+        }
       }
-      if (!local.length) for (const cp of customPrompts) {
-        if (!seen.has(cp.identifier)) items.push({ identifier: cp.identifier, enabled: cp.enabled !== false });
+      if (Array.isArray(localOrderList)) {
+        for (const lit of localOrderList) {
+          if (lit && lit.identifier && !seen.has(lit.identifier)) {
+            seen.add(lit.identifier);
+            items.push(cloneJson(lit));
+          }
+        }
+      }
+      for (const cp of customPrompts) {
+        if (cp && cp.identifier && !seen.has(cp.identifier)) {
+          seen.add(cp.identifier);
+          items.push({ identifier: cp.identifier, enabled: cp.enabled !== false });
+        }
       }
       return items;
     };
@@ -356,12 +347,14 @@ const updaterEngine = (() => {
       if (r && r.id) userRxDisabled.set(String(r.id), !!r.disabled);
     }
     const remoteRx = cloneJson(remotePreset.extensions.regex_scripts);
+    const remoteRxIds = new Set(remoteRx.map(r => r && String(r.id)).filter(Boolean));
     for (const r of remoteRx) {
       if (r && r.id && userRxDisabled.has(String(r.id))) {
         r.disabled = userRxDisabled.get(String(r.id));
       }
     }
-    const mergedRx = keepPlacement(remoteRx, localRx, 'id');
+    const customRx = localRx.filter(r => r && r.id && !remoteRxIds.has(String(r.id))).map(cloneJson);
+    const mergedRx = [...remoteRx, ...customRx];
 
     // 合并酒馆助手脚本：替换 Hemini 设置面板脚本，保留其余脚本与变量
     const localTh = (localPreset && localPreset.extensions && localPreset.extensions.tavern_helper)
@@ -372,7 +365,8 @@ const updaterEngine = (() => {
     const remotePanel = remoteScripts.find(s => s && s.id === PANEL_SCRIPT_ID) || remoteScripts[0];
     const localPanel = localScripts.find(s => s && s.id === PANEL_SCRIPT_ID);
     if (localPanel && typeof localPanel.enabled === 'boolean') remotePanel.enabled = localPanel.enabled;
-    const mergedScripts = keepPlacement([remotePanel], localScripts, 'id');
+    const otherScripts = localScripts.filter(s => s && s.id !== PANEL_SCRIPT_ID).map(cloneJson);
+    const mergedScripts = [remotePanel, ...otherScripts];
     const mergedVars = localTh && typeof localTh.variables === 'object' && localTh.variables
       ? cloneJson(localTh.variables)
       : (remotePreset.extensions.tavern_helper.variables ? cloneJson(remotePreset.extensions.tavern_helper.variables) : {});
@@ -466,9 +460,6 @@ const updaterEngine = (() => {
     if (!liveEnv || liveEnv.kind !== 'st' || !liveEnv.isHemini) {
       return { ok: false, reason: 'not_hemini' };
     }
-    const selected = () => String(pm.getSelectedPresetName?.() || liveEnv.presetName || '');
-    const presetName = selected();
-    if (!presetName) return { ok: false, reason: 'not_hemini' };
 
     busy = true;
     phase = 'applying';
@@ -483,24 +474,7 @@ const updaterEngine = (() => {
       }
       const parsed = validateRemotePreset(JSON.parse(text));
 
-      // 下载时玩家可能已切换预设。过期回执不能写进新选中的预设。
-      if (runtimeDisposed || selected() !== presetName || W.SillyTavern.getContext()?.chatCompletionSettings !== oai) {
-        busy = false;
-        phase = 'available';
-        if (!runtimeDisposed) notifyPanelRefresh();
-        return { ok: false, reason: 'preset_changed' };
-      }
-      // 同 ID 的旧面板可能不含工具模块，避免自动更新时移除这项功能。
-      if (silent && HeminiToolBody) {
-        const next = parsed.extensions.tavern_helper.scripts.find(s => s?.id === PANEL_SCRIPT_ID);
-        if (!/^\/\/ @hemini-tool-body \d+\s*$/m.test(next.content)) {
-          writeMeta({ noToolVersion: manifest.version });
-          busy = false;
-          phase = 'available';
-          notifyPanelRefresh();
-          return { ok: true, hasUpdate: true, manualOnly: true, manifest };
-        }
-      }
+      const presetName = String((pm.getSelectedPresetName && pm.getSelectedPresetName()) || liveEnv.presetName || '');
       const savedPreset = (presetName && typeof pm.getCompletionPresetByName === 'function')
         ? pm.getCompletionPresetByName(presetName)
         : null;
@@ -542,7 +516,6 @@ const updaterEngine = (() => {
       writeMeta({
         lastUpdatedFrom: PRESET_VER,
         lastUpdatedTo: manifest.version,
-        noToolVersion: '',
         lastUpdatedAt: Date.now(),
         latestVer: manifest.version,
         lastError: '',
@@ -592,8 +565,7 @@ const updaterEngine = (() => {
 
     const meta = readMeta();
     const pendingKnownUpdate = !!(meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0);
-    const manualOnly = HeminiToolBody && meta.noToolVersion === meta.latestVer && !!meta.latestVer;
-    if (!manual && meta.lastCheckAt && (Date.now() - meta.lastCheckAt) < UPDATE_CHECK_INTERVAL_MS && (manualOnly || !(pendingKnownUpdate && allowSilentApply && readAutoUpdate()))) {
+    if (!manual && meta.lastCheckAt && (Date.now() - meta.lastCheckAt) < UPDATE_CHECK_INTERVAL_MS && !(pendingKnownUpdate && allowSilentApply && readAutoUpdate())) {
       if (pendingKnownUpdate && !remoteManifest) {
         phase = 'available';
       }
@@ -679,16 +651,10 @@ const updaterEngine = (() => {
       W.localStorage.removeItem(UPDATE_JUST_KEY);
       const info = JSON.parse(raw);
       if (!info || info.to !== PRESET_VER) return;
-      const age = Date.now() - Number(info.at);
-      if (!Number.isFinite(age) || age < 0 || age > 60000) return;
+      if (Date.now() - Number(info.at || 0) > 60000) return;
       const prefix = info.mode === 'auto' ? 'Hemini 已自动更新至 v' : 'Hemini 已更新至 v';
-      // 先等本次脚本完成注册，再检查用户是否关闭了工具正文。回执只消费一次。
-      Promise.resolve().then(async () => {
-        const changed = typeof info.from === 'string' && info.from && await heminiCalling.enable(info.from);
-        if (runtimeDisposed) return;
-        const msg = prefix + PRESET_VER + (changed ? '，已为当前预设开启函数调用。' : '。');
-        try { W.toastr?.success(msg, 'Hemini'); } catch { }
-      });
+      const msg = prefix + PRESET_VER + '（开关与参数已保留）';
+      try { W.toastr && W.toastr.success(msg, 'Hemini'); } catch { }
     } catch { }
   }
 
@@ -723,10 +689,6 @@ const updaterEngine = (() => {
       desc = '上次检查：' + esc(formatRelTime(meta.lastCheckAt)) + ' · 仓库 ' + esc(UPDATE_REPO);
     }
 
-    const losingTool = !!(HeminiToolBody && availVer && meta.noToolVersion === availVer);
-    if (HeminiToolBody && availVer) desc += losingTool
-      ? ' 此次更新缺少工具正文，已保留当前版本。手动更新会移除这项功能。'
-      : ' 若更新缺少工具正文，将暂停自动安装。';
     const logHtml = (availVer && logs.length)
       ? '<ul class="upd-log">' + logs.map(line => '<li>' + esc(line) + '</li>').join('') + '</ul>'
       : '';
@@ -734,7 +696,7 @@ const updaterEngine = (() => {
     const canApply = !!availVer && !locked && !busy;
     const actionHtml = availVer
       ? '<div class="upd-acts">' +
-          '<button type="button" class="primary" data-act="applyUpdate"' + (canApply ? '' : ' disabled') + '>' + (phase === 'applying' ? '更新中…' : losingTool ? '移除工具正文并更新' : '立即更新') + '</button>' +
+          '<button type="button" class="primary" data-act="applyUpdate"' + (canApply ? '' : ' disabled') + '>' + (phase === 'applying' ? '更新中…' : '立即更新') + '</button>' +
           '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>重查</button>' +
         '</div>'
       : '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>' + (phase === 'checking' ? '检查中…' : '检查更新') + '</button>';
