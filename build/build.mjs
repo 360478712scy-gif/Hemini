@@ -1,6 +1,6 @@
 // Hemini 美化 · 构建脚本
 // 用法：node build.mjs            → 只构建并自检，写 dist/ 与预览页
-//       node build.mjs --write    → 另外把结果写回 ../Hemini-1.0.0.json（以 base/ 里的原版为底，可重复运行）
+//       node build.mjs --write    → 另外把结果写回 ../Hemini-<version>.json（以 base/ 里的原版为底，可重复运行）
 //
 // 做的事：
 // 1. 读 src/ 里可读的样式与选项页，生成钟点/时辰规则，压缩；
@@ -10,6 +10,7 @@
 // 5. 写出 dist/（单独导入用的正则 JSON）和 preview/（离线预览数据）。
 
 import fs from 'node:fs';
+import { applyLayout } from './panel-layout.mjs';
 import vm from 'node:vm';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -157,26 +158,41 @@ const SLATE_LIVE_HTML = oneLine(`
 </div>`);
 
 const SLATE_ROW_HTML = '<span class="hm-row" data-k="$1"><b class="hm-key">$1</b><span class="hm-val"><span class="hm-txt">$2</span></span></span>';
+// 仅给酒馆自动解析后移出正文的五栏使用，模板和字体沿用同一份源文件。
+const slateSource = read('src/components.css');
+const slateParts = ['.hm-clock {', '\n.hm-slate {', '.hm-slate-live .hm-sl-sum {', '@media (prefers-reduced-motion:', '@@HOURS@@']
+  .map(mark => slateSource.indexOf(mark));
+must(slateParts.every((pos, i) => pos > (slateParts[i - 1] ?? 0)), '缺少思维链样式边界');
+const slateCss = minifyCss(slateSource.slice(0, slateParts[0]) + slateSource.slice(slateParts[1], slateParts[2]) +
+  slateSource.slice(slateParts[3], slateParts[4]));
+const slateRows = ['局势', '因果', '黑箱', '活人', '镜头'].map(k => SLATE_ROW_HTML.replaceAll('$1', k).replace('$2', '')).join('');
+const parsedSlate = '<style>' + slateCss + '</style>' + SLATE_HTML.replace('$1', slateRows);
 const VO_HTML = '<div class="hm-vo"><span class="hm-vo-who">$1</span><span class="hm-vo-say">$2</span></div>';
 // 遮盖的心声：收成一行「人名 · 心声 ···」的折叠块（三颗小点轮流呼吸），点开才看内容；「· 心声」由样式表补在人名后面
 const VEIL_HTML = '<details class="hm-vo hm-vo-veil"><summary class="hm-vo-sum"><span class="hm-vo-who">$1</span><span class="hm-vo-dots" aria-hidden="true"><i></i><i></i><i></i></span></summary><span class="hm-vo-say">$2</span></details>';
 const LOG_ROW_HTML = '<span class="hm-lg-row"><b class="hm-lg-who">$1<small class="hm-lg-note">$2</small></b><span class="hm-lg-say">$3</span></span>';
 const LOG_HTML = '<div class="hm-log"><div class="hm-lg-hd">独白</div><div class="hm-lg-body">$1</div></div>';
-const PAST_HTML = '<details class="hm-past"><summary class="hm-past-sum">当时的选项</summary><div class="hm-past-list">$1</div></details>';
+const PAST_HTML = '<details class="hm-past"><summary class="hm-past-sum">当时的选项</summary><div class="hm-past-list">$1$2</div></details>';
 
-function compileOptionsPage() {
-  let s = read('src/options.html');
-  s = s.replace(/<style>([\s\S]*?)<\/style>/, (_, css) => `<style>${minifyCss(css)}</style>`);
-  s = s.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).join('\n');
-  return s.replace('@@RAW@@', '$1');
-}
-const OPTIONS_PAGE = compileOptionsPage();
+// 面板固定模板只编入宿主页脚本，显示正则不再携带网页、样式或脚本。
+const OPTIONS_VIEW = read('src/options.html').trim()
+  .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => '<style>' + minifyCss(css) + '</style>');
+must(!/<script\b|@@RAW@@|\$1/.test(OPTIONS_VIEW), '选项模板只允许静态结构和样式');
+const OPTIONS_PAGE = '<div class="hm-options" data-hemini-options="1">$1$2</div>';
+// 只把普通文字和无属性的选项标签交给 Markdown。复杂标记不原样插入 HTML。
+const OPTIONS_BLOCK = '<options(?=[\\s>])[^<>]*>(?:((?:[^<>{}]|<\\/?option\\s*>|<br\\s*\\/?>|<\\/script\\s*>)*?)|(?:(?!<\\/options\\s*>)[\\s\\S])*)<\\/options\\s*>';
+const optionTrim = ['\x60\x60\x60html', '\x60', '~~~', '</script>'];
 
 /* ------------------------------------------------------------------ *
  * 四、正则清单（顺序就是执行顺序）
  * ------------------------------------------------------------------ */
 const FENCE_OPEN = '(?:```[a-zA-Z]*\\s*)?';
 const FENCE_CLOSE = '(?:\\s*```)?';
+// 选项两边可能紧挨独立的状态栏。只移除成对包住选项的围栏，不能单吃下一块的开头。
+// 酒馆把未匹配的捕获组换成空串，$1 是有围栏的选项，$2 是裸选项。
+// 两个完整页面夹着裸选项时，后一页的无语言标记围栏也不能当作选项的收尾。
+const withOptionFence = block => '/(?:```[a-zA-Z]*\\s*' + block + '\\s*```(?![\\w`]|\\s*<(?:!doctype\\s+html|html)\\b)|' + block + ')/gi';
+const optionFind = withOptionFence(OPTIONS_BLOCK);
 const id = (n) => `8c14a9f0-31b2-4e7a-9c11-01a5b7d2e${String(n).padStart(3, '0')}`;
 const base = { trimStrings: [], placement: [2], disabled: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null };
 const display = (o) => ({ ...base, markdownOnly: true, promptOnly: false, ...o });
@@ -193,8 +209,10 @@ const COT_NEXT_STOP = '(?![ \\t　]*(?:【\\s*(?:局势|因果|黑箱|活人|镜
 const COT_ROW_FIND = `/【\\s*(局势|因果|黑箱|活人|镜头)\\s*】[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
 
 // 样式表外面包一层 <div hidden>：装了「提示词模板」扩展（ST-Prompt-Template，默认不处理代码块）时，
-// 楼层里只要有代码块（比如选项面板），它会把整楼 HTML 当成完整网页重新解析，
+// 楼层里只要有代码块（比如卡片自己的代码），它会把整楼 HTML 当成完整网页重新解析，
 // 排在最前面的 <style> 会被浏览器挪进 <head> 后丢掉；前面先有一个元素，<style> 就留在正文里。
+const PARTIAL_TAGS = [...new Set(['clock', 'mind_veil', 'mind_log', 'options', 'thinking']
+  .flatMap(t => Array.from(t, (_, i) => t.slice(0, i + 1))))].join('|');
 const scripts = [
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
@@ -211,8 +229,9 @@ const scripts = [
     replaceString: `\n${SLATE_HTML}\n\n` }),
   display({ id: id(7), scriptName: 'Hemini · 隐藏思考标签（显示态）', disabled: true,
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+  // 遗漏结束标签时，明确的下一行四字段时间栏/正文外框是可恢复的边界。其余思考残片继续隐藏。
   display({ id: id(5), scriptName: 'Hemini · 流式思考防闪屏',
-    findRegex: '/<(?:think|thinking)\\b[^>]*>[\\s\\S]*$/gi', replaceString: `\n${SLATE_LIVE_HTML}\n` }),
+    findRegex: '/<(?:think|thinking)\\b[^>]*>(?:(?!<\\/(?:think|thinking)\\s*>)[\\s\\S])*?(?=\\r?\\n[ \\t]*(?:<clock>[^|｜<>\\r\\n]+(?:[|｜][^|｜<>\\r\\n]+){3}<\\/clock>|<(?:game|story_body)>)|$)/gi', replaceString: `\n${SLATE_LIVE_HTML}\n` }),
   display({ id: id(16), scriptName: 'Hemini · 时间栏', findRegex: CLOCK_FIND, replaceString: `\n${CLOCK_HTML}\n\n` }),
   display({ id: id(17), scriptName: 'Hemini · 独白分行',
     findRegex: '/^[ \\t　]*([^：:（(\\r\\n<>]{1,16}?)[ \\t　]*(?:[（(]([^）)：:\\r\\n<>]{1,14})[）)])?[ \\t　]*[：:][ \\t　]*([^\\r\\n]+?)[ \\t　]*(?:\\r?\\n|(?=<\\/mind_log))(?=(?:(?!<mind_log)[\\s\\S])*?<\\/mind_log\\s*>)/gim',
@@ -226,15 +245,15 @@ const scripts = [
   promptSide({ id: id(12), scriptName: 'Hemini · 历史内心对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:mind_log|mind_veil|mind)\\b[^>]*>[\\s\\S]*?<\\/(?:mind_log|mind_veil|mind)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   promptSide({ id: id(2), scriptName: 'Hemini · 历史选项对AI隐藏', minDepth: 1,
-    findRegex: `/${FENCE_OPEN}<options\\b[^>]*>[\\s\\S]*?<\\/options>${FENCE_CLOSE}/gi`, replaceString: '' }),
-  display({ id: id(3), scriptName: 'Hemini · 引导行动选项面板', maxDepth: 0,
-    findRegex: `/${FENCE_OPEN}(<options\\b[^>]*>[\\s\\S]*?<\\/options>)${FENCE_CLOSE}/gi`,
-    replaceString: `\n\n\`\`\`html\n${OPTIONS_PAGE}\n\`\`\`\n` }),
-  display({ id: id(18), scriptName: 'Hemini · 历史楼层选项（只读）', minDepth: 1,
-    findRegex: `/${FENCE_OPEN}<options\\b[^>]*>([\\s\\S]*?)<\\/options>${FENCE_CLOSE}/gi`, replaceString: `\n\n${PAST_HTML}\n` }),
+    findRegex: withOptionFence('<options(?=[\\s>])[^<>]*>(?:(?!<\\/options\\s*>)[\\s\\S])*<\\/options\\s*>'), replaceString: '' }),
+  display({ id: id(3), scriptName: 'Hemini · 引导行动选项面板', maxDepth: 0, trimStrings: optionTrim,
+    findRegex: optionFind,
+    replaceString: '\n\n' + OPTIONS_PAGE + '\n\n' }),
+  display({ id: id(18), scriptName: 'Hemini · 历史楼层选项（只读）', minDepth: 1, trimStrings: optionTrim,
+    findRegex: optionFind, replaceString: '\n\n' + PAST_HTML + '\n' }),
   display({ id: id(19), scriptName: 'Hemini · 流式标签防闪屏',
-    findRegex: '/<clock>[^\\r\\n]*$|<(?:mind_veil|mind)\\b[^>]*>[^\\r\\n]*$|<mind_log\\b[^>]*>(?:(?!<\\/mind_log\\s*>|<options)[\\s\\S])*$|<options\\b[^>]*>(?:(?!<\\/options\\s*>)[\\s\\S])*$|<\\/?[a-z_]{0,9}$/gi',
-    replaceString: '' }),
+    // 严格模板未识别的已闭合标签只隐藏标签本身及其内容，不能吞掉后文。
+    findRegex: '/<(clock|mind_veil|mind)(?=[\\s>])[^>]*>[^<>\\r\\n]*(?:<\\/\\1\\s*>|$)|<mind_log\\b[^>]*>(?:(?!<\\/mind_log\\s*>|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)|<options(?=[\\s>])(?![^<>]*\\/\\s*>)[^>]*>(?:(?!<\\/options\\s*>|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<UpdateVariable\\b|<events\\b|<game>)|<\\/?(?:' + PARTIAL_TAGS + ')$/gi', replaceString: '' }),
 ];
 
 /* ------------------------------------------------------------------ *
@@ -335,21 +354,126 @@ const CLOCK_PROMPT = {
   enabled: true,
 };
 
+const COT_FULL_PROMPT_ID = 'hemini_cot_full_mode';
+const COT_FULL_PROMPT = {
+  identifier: COT_FULL_PROMPT_ID,
+  name: '🧠 纯思维链全权思考（关闭原生思考时启用）',
+  role: 'system',
+  content: [
+    '<cot_full_mode>',
+    '【全权思维链模式（已关闭模型原生思考）】',
+    '当前关闭了模型内部原生思考，由 <think>...</think> 思维链全权承担回忆、核对与导演规划：',
+    '1. 在写 5 栏前可先用 2～4 句简短自检回顾长历史关键事实、人物当前状态、位置关系与世界书/角色卡核心规则，再逐栏填实【局势】【因果】【黑箱】【活人】【镜头】。',
+    '2. 篇幅上限放宽至 750 字（按本轮复杂度伸缩，简单单人局 200～350 字写清即止，复杂多角色或变量局写透），保持电报体要点；闭合 </think> 后顺次接时间栏（若开启）与正文。',
+    '</cot_full_mode>',
+  ].join('\n'),
+  system_prompt: false,
+  marker: false,
+  injection_position: 0,
+  injection_depth: 4,
+  injection_order: 100,
+  forbid_overrides: false,
+  enabled: false,
+};
+
+const MVU_PROMPT_ID = 'addon_mvu_force';
+const MVU_PROMPT = {
+  identifier: MVU_PROMPT_ID,
+  name: '🧩 MVU / 状态栏强制输出',
+  role: 'system',
+  content: [
+    '<mvu_force_output>',
+    '【角色卡与世界书 MVU / 状态栏输出协议】',
+    '当前对局启用角色卡自带变量系统或轻前端状态栏：',
+    '1. 生成前先通读角色卡与世界书中的当前变量、更新规则、字段路径及前端模板，将本轮实际发生的数值增减、位置移动、物品得失、关系变化与事件标记逐项落账。',
+    '2. 严格照原卡与世界书约定的标签名、语法格式与摆放位置，完整输出对应的变量更新块（如 <UpdateVariable>、<Analysis>、<JSONPatch>、_.set(...) 等）及状态栏或占位标签（如 <StatusPlaceHolderImpl/>、<status> 等），起止标签与括号全部闭合。',
+    '3. 与本预设的 <think>、<clock>、<options> 顺次共存：正文与 <options> 结束后继续补齐卡片要求的末尾变量块与状态栏，两套结构各自完整输出。',
+    '</mvu_force_output>',
+  ].join('\n'),
+  system_prompt: false,
+  marker: false,
+  injection_position: 0,
+  injection_depth: 4,
+  injection_order: 100,
+  forbid_overrides: false,
+  enabled: false,
+};
+
 const TEXT_PATCHES = [
   {
     where: 'main',
-    from: '若开启场记单则先输出 <think>...</think>；随后直接输出正文；',
-    to: '若开启场记单则先输出 <think>...</think>；若开启时间栏则随后单独一行输出 <clock>...</clock>；随后直接输出正文；',
+    from: '“{{user}}”为玩家所控主视角角色。',
+    to: '玩家所控主视角角色默认对应 {{user}}；若角色卡、开局建角或当前剧情已为玩家角色另行设定姓名与身份（如创角档案中的主角名），全文统一沿用该设定姓名，与客户端用户名区分开；若客户端用户名被用作独立配角，则按配角对待。',
+  },
+  {
+    where: 'main',
+    from: '不输出开头应答，不给正文套 <game>、<content>、<now_plot> 等多余外框（角色卡强制要求除外）。若开启场记单则先输出 <think>...</think>；随后直接输出正文；若开启文末独白则置于正文之后；若开启引导选项，须在末尾另起新行输出裸 <options>...</options> 标签块（严禁套代码块反引号），未开启则不输出 <options>；若角色卡要求附带 <events> 等末尾结算标签，一律置于整条回复最末尾。',
+    to: '不输出开头应答；若当前角色卡或世界书规定了变量更新块、状态栏或专用标签（如 <UpdateVariable>、<StatusPlaceHolderImpl/>、<status>、<events> 等），照卡片与世界书约定的格式和位置完整输出，与本预设标签顺次共存；未规定外框时直接输出干净正文。若开启场记单则先输出 <think>...</think>；若开启时间栏则随后单独一行输出 <clock>...</clock>；随后直接输出正文（若卡片规定了前置状态块则顺次放好）；若开启文末独白则置于正文之后；若开启引导选项，另起新行输出裸 <options>...</options> 标签块（不套代码块反引号），未开启则不输出 <options>；若角色卡或世界书要求附带变量更新、状态栏或 <events> 等末尾结算块，置于整条回复最末尾。',
+  },
+  {
+    where: 'hemini_pace_very_slow',
+    from: '若 {{user}} 本轮明确要求跨时段、赶路、换场或让某人离开，优先落实玩家明确指令，抵达新节点后再恢复本挡位节奏。',
+    to: '若 {{user}} 本轮明确写出跨时段、赶路、换场、人物入场/离场或具体动作与情节走向，优先把玩家写出的动作与情节完整落进正文，抵达新节点后再恢复本挡位节奏。',
+  },
+  {
+    where: 'hemini_pace_slow',
+    from: '若 {{user}} 本轮明确要求跨时段、赶路、换场或让某人离开，优先落实玩家明确指令，抵达新节点后再恢复本挡位节奏。',
+    to: '若 {{user}} 本轮明确写出跨时段、赶路、换场、人物入场/离场或具体动作与情节走向，优先把玩家写出的动作与情节完整落进正文，抵达新节点后再恢复本挡位节奏。',
+  },
+  {
+    where: 'hemini_pace_normal',
+    from: '若 {{user}} 本轮明确要求跨时段、赶路、换场或让某人离开，优先落实玩家明确指令，抵达新节点后再恢复本挡位节奏。',
+    to: '若 {{user}} 本轮明确写出跨时段、赶路、换场、人物入场/离场或具体动作与情节走向，优先把玩家写出的动作与情节完整落进正文，抵达新节点后再恢复本挡位节奏。',
+  },
+  {
+    where: "craft_anti_cliche_kinematics",
+    from: "禁止用“语气、口吻、声音、声线、语调”给台词贴标签（如“声音带着一丝不容置疑”“听不出喜怒”“语气平静却藏着冷意”），禁止类比声述（如“像在谈论天气”“仿佛只是在陈述事实”），禁止在台词前后例行套用“温和地说”“淡淡应道”“冷冷开口”等定性副词；语气完全交给台词措辞与具体动作。",
+    to: "禁止用“语气、口吻、声音、嗓音、声线、语调”给台词贴标签（含短尾变体如“嗓音低沉/干脆”“语气平直/放平”“语调利索”“声音带着一丝不容置疑”“听不出喜怒”），禁止类比声述（如“像在谈论天气”“仿佛只是在陈述事实”），禁止在台词前后例行套用“温和地说”“淡淡应道”“冷冷开口”等定性副词；语气完全交给台词措辞与具体动作。",
+  },
+  {
+    where: "craft_anti_cliche_kinematics",
+    from: "常规动作与神态描写禁止依赖“微微、轻轻、缓缓、稳稳、淡淡、静静、悄然、不由自主、下意识”这类惯性弱修饰词凑节奏；直接用准确动词与具体受力落笔（如捞、扣、抵、推开、别过脸），只在动作轻重确实改变对方反应或局面时才交代方式。",
+    to: "常规动作与神态描写禁止依赖“微微、轻轻、缓缓、稳稳、淡淡、静静、悄然、不由自主、下意识”及“微抬/微沉、一滞、懒洋洋地、轻巧地、慢悠悠地、居高临下地扫了眼”这类惯性修饰词凑节奏；直接用准确动词与具体受力落笔（如捞、扣、抵、推开、别过脸），只在动作轻重确实改变对方反应或局面时才交代方式。",
+  },
+  {
+    where: "craft_anti_cliche_kinematics",
+    from: "禁止“指节泛白/发白、骨节泛白、掌心掐出印子、青筋暴起、瞳孔骤缩/微缩、眸色一沉/微闪、喉结滚动、呼吸一滞、倒吸凉气、心跳漏拍、浑身一震、身子一僵、嘴角勾起弧度、似笑非笑、邪魅一笑、脊背发凉、生理性泪水、空气仿佛凝固、死一般的寂静”。攥紧、转身、闭嘴等可见动作本身可写，但止于动作本身，不追加皮肤、骨骼或内脏观感。",
+    to: "禁止“指节泛白/发白、骨节泛白、掌心掐出印子、青筋暴起、瞳孔骤缩/微缩、眸色一沉/微闪、喉结滚动、呼吸一滞、倒吸凉气、心跳漏拍、浑身一震、身子一僵、扬起/勾起/浮起一抹……的笑或弧度、似笑非笑、邪魅一笑、脊背发凉、生理性泪水、空气仿佛凝固、死一般的寂静”。攥紧、转身、闭嘴等可见动作本身可写，但止于动作本身，不追加皮肤、骨骼或内脏观感。\n   - 不用通用网文挑衅与嘴硬套话（如“怎么，光靠……就想打发我？”“待会儿可别哭着求饶”“这么急着找死吗”“就这点本事”“胆子倒不小”）；角色放狠话、嘲讽或调情时，扣住各自身份、眼下筹码与具体场景开口，不套现成呛人模板。",
+  },
+  {
+    where: "craft_anti_cliche_kinematics",
+    from: "在最后一句对白、具体动作或当下画面定格处直接停笔，严禁写“夜晚才刚刚开始”“风暴正在酝酿”等总结升华尾句，亦严禁在正文末尾冒出“是要A，还是B，全看你此刻的选择/全在你一念之间”式系统选项腔。",
+    to: "正文在最后一句对白、具体动作或当下画面定格处利落收笔（后续若有卡片或世界书要求的变量更新块、状态栏或选项块照常接续），不写“夜晚才刚刚开始”“风暴正在酝酿”等总结升华尾句，也不在正文末尾冒出“是要A，还是B，全看你此刻的选择/全在你一念之间”式系统选项腔。\n   - 正文最后一句（含角色对白）不以问号（？/?）收尾：包括角色或同伴向主角/玩家抛出的二选一询问（如“是去A，还是去B？”“你自己玩还是我来？”）、请示下一步、试探性抛球（如“你打算怎么做 / 你觉得呢 / 说吧，选哪个”）以及挑衅反问（如“怎么，不敢吗？”“这么急着找死吗？”），也不改写成“歪头看着你等回答 / 目光落在你身上静候决定 / 接下来看你的了”等陈述式催答收尾。收笔直接落在具体动作、陈述句台词或眼下局面变化上；角色确需核实信息或提议去向时，把问句放在对话中段，或在亮出自身倾向与行动后停笔。",
   },
   {
     where: 'hemini_slate_cot',
     from: '闭合 </think> 后立刻紧接正文第一句。',
-    to: '闭合 </think> 后立刻紧接正文第一句（若开启时间栏，先输出那一行 <clock>）。',
+    to: '闭合 </think> 后紧接时间栏（若开启）、角色卡前置状态块（若有）与正文第一句。',
+  },
+  {
+    where: 'hemini_slate_cot',
+    from: '{{user}} 本轮言行触发的直接后果；',
+    to: '先落实 {{user}} 本轮明确写出的动作、入场人物与情节推进，再写出由此触发的直接后果；',
+  },
+  {
+    where: "hemini_slate_cot",
+    from: "若本轮有情绪变化，写明用哪个外在动作代替声述与旁白解释。",
+    to: "若本轮有情绪变化，写明用哪个外在动作代替声述与旁白解释；收尾落定于具体动作、陈述台词或现场变化，正文末句不带问号（不写二选一询问与挑衅反问），不拿向 {{user}} 发问或“等你开口”垫尾；正文结束后按需接齐 <options> 与角色卡/世界书要求的变量更新或状态栏。",
   },
   {
     where: 'addon_guided_options',
     from: '简练具体、避免否定排比与长破折号）',
     to: '简练具体，每条 20 字左右、最多 24 字（含标点），保证选项面板里一行显示完；避免否定排比与长破折号）',
+  },
+  {
+    where: 'addon_guided_options',
+    from: '</options>\n</guided_options_rule>',
+    to: '</options>\n若角色卡或世界书另外要求在回复末尾输出变量更新块（如 <UpdateVariable>）、状态栏或结算标签，在 </options> 之后（或按卡片指定位置）照常完整输出，两套块各自独立闭合。\n</guided_options_rule>',
+  },
+  {
+    where: "hemini_r18_gear_3_wild",
+    from: "龟头顶开喉口引发干呕反胃、生理性泪水糊满脸颊、浓稠津液拉丝滴落胸前",
+    to: "龟头顶开喉口引发干呕反胃、眼眶泛红泪水顺着眼角糊满脸颊、浓稠津液拉丝滴落胸前",
   },
 ];
 
@@ -547,9 +671,136 @@ const PANEL_PATCHES = [
     "  getSummaryEngine: () => summaryEngine,",
     "  registerUpdater: u => { externalUpdater = u || null; },\n  getUpdater: () => externalUpdater,\n  getSummaryEngine: () => summaryEngine,",
   ],
-  ["  'addon_guided_options',\n", "  'addon_guided_options',\n  'addon_scene_clock',\n"],
-  ['  addon_guided_options: true,\n  addon_story_summary: false,\n', '  addon_guided_options: true,\n  addon_scene_clock: true,\n  addon_story_summary: false,\n'],
-  ["TAB_OF_PROMPT.addon_story_summary = 'tools';", "TAB_OF_PROMPT.addon_story_summary = 'tools';\nTAB_OF_PROMPT.addon_scene_clock = 'narrative';"],
+  ["  'addon_guided_options',\n", "  'addon_guided_options',\n  'addon_scene_clock',\n  'addon_mvu_force',\n  'hemini_cot_full_mode',\n"],
+  ['  addon_guided_options: true,\n  addon_story_summary: false,\n', '  addon_guided_options: true,\n  addon_scene_clock: true,\n  addon_mvu_force: false,\n  addon_story_summary: false,\n  hemini_cot_full_mode: false,\n'],
+  ["TAB_OF_PROMPT.addon_story_summary = 'tools';", "TAB_OF_PROMPT.addon_story_summary = 'tools';\nTAB_OF_PROMPT.addon_mvu_force = 'tools';\nTAB_OF_PROMPT.addon_scene_clock = 'narrative';\nTAB_OF_PROMPT.hemini_cot_full_mode = 'engine';"],
+  // 默认最大回复长度对齐 65535。show_thoughts 是请求参数，原生思考框的本地显示由 reasoning-view 独立控制。
+  [
+    "  openai_max_tokens: 16384,\n};",
+    "  openai_max_tokens: 65535,\n  reasoning_effort: 'auto',\n  show_thoughts: false,\n};\nconst EFFORT_KEYS = ['auto', 'min', 'low', 'medium', 'high', 'max'];\nconst normEffort = v => (EFFORT_KEYS.includes(String(v || '')) ? String(v) : DEFAULT_PARAMS.reasoning_effort);",
+  ],
+  [
+    "      params = {\n        temperature: clampNum(lp.temperature ?? DEFAULT_PARAMS.temperature, 0, 2, 0.01, 2),\n        top_p: clampNum(lp.top_p ?? DEFAULT_PARAMS.top_p, 0, 1, 0.01, 2),\n        openai_max_tokens: clampNum(lp.max_tokens ?? lp.openai_max_tokens ?? DEFAULT_PARAMS.openai_max_tokens, 256, 65536, 1, 0),\n      };",
+    "      params = {\n        temperature: clampNum(lp.temperature ?? DEFAULT_PARAMS.temperature, 0, 2, 0.01, 2),\n        top_p: clampNum(lp.top_p ?? DEFAULT_PARAMS.top_p, 0, 1, 0.01, 2),\n        openai_max_tokens: clampNum(lp.max_tokens ?? lp.openai_max_tokens ?? DEFAULT_PARAMS.openai_max_tokens, 256, 65536, 1, 0),\n        reasoning_effort: normEffort(lp.reasoning_effort),\n        show_thoughts: typeof lp.show_thoughts === 'boolean' ? lp.show_thoughts : DEFAULT_PARAMS.show_thoughts,\n      };",
+  ],
+  [
+    "    const rawMaxT = oai.openai_max_tokens ?? (rawSaved && rawSaved.openai_max_tokens) ?? DEFAULT_PARAMS.openai_max_tokens;\n    params = {\n      temperature: clampNum(rawTemp, 0, 2, 0.01, 2),\n      top_p: clampNum(rawTopP, 0, 1, 0.01, 2),\n      openai_max_tokens: clampNum(rawMaxT, 256, 65536, 1, 0),\n    };",
+    "    const rawMaxT = oai.openai_max_tokens ?? (rawSaved && rawSaved.openai_max_tokens) ?? DEFAULT_PARAMS.openai_max_tokens;\n    const rawEffort = oai.reasoning_effort ?? (rawSaved && rawSaved.reasoning_effort) ?? DEFAULT_PARAMS.reasoning_effort;\n    const rawShowTh = typeof oai.show_thoughts === 'boolean'\n      ? oai.show_thoughts\n      : (rawSaved && typeof rawSaved.show_thoughts === 'boolean' ? rawSaved.show_thoughts : DEFAULT_PARAMS.show_thoughts);\n    params = {\n      temperature: clampNum(rawTemp, 0, 2, 0.01, 2),\n      top_p: clampNum(rawTopP, 0, 1, 0.01, 2),\n      openai_max_tokens: clampNum(rawMaxT, 256, 65536, 1, 0),\n      reasoning_effort: normEffort(rawEffort),\n      show_thoughts: !!rawShowTh,\n    };",
+  ],
+  [
+    "  function setInputVal(sel, val) {\n    try {\n      const el = D.querySelector(sel);\n      if (!el) return;\n      el.value = String(val);\n    } catch { }\n  }",
+    "  function setInputVal(sel, val) {\n    try {\n      const el = D.querySelector(sel);\n      if (!el) return;\n      el.value = String(val);\n    } catch { }\n  }\n  function setCheckVal(sel, val) {\n    try {\n      const el = D.querySelector(sel);\n      if (!el) return;\n      el.checked = !!val;\n    } catch { }\n  }",
+  ],
+  [
+    "    if (Object.prototype.hasOwnProperty.call(paramDiff, 'openai_max_tokens')) {\n      oai.openai_max_tokens = paramDiff.openai_max_tokens;\n      setInputVal('#openai_max_tokens', paramDiff.openai_max_tokens);\n    }",
+    "    if (Object.prototype.hasOwnProperty.call(paramDiff, 'openai_max_tokens')) {\n      oai.openai_max_tokens = paramDiff.openai_max_tokens;\n      setInputVal('#openai_max_tokens', paramDiff.openai_max_tokens);\n    }\n    if (Object.prototype.hasOwnProperty.call(paramDiff, 'reasoning_effort')) {\n      oai.reasoning_effort = paramDiff.reasoning_effort;\n      setInputVal('#openai_reasoning_effort', paramDiff.reasoning_effort);\n    }\n    if (Object.prototype.hasOwnProperty.call(paramDiff, 'show_thoughts')) {\n      oai.show_thoughts = !!paramDiff.show_thoughts;\n      setCheckVal('#openai_show_thoughts', !!paramDiff.show_thoughts);\n    }",
+  ],
+  [
+    "      if (Object.prototype.hasOwnProperty.call(paramDiff, 'openai_max_tokens')) savedPreset.openai_max_tokens = paramDiff.openai_max_tokens;",
+    "      if (Object.prototype.hasOwnProperty.call(paramDiff, 'openai_max_tokens')) savedPreset.openai_max_tokens = paramDiff.openai_max_tokens;\n      if (Object.prototype.hasOwnProperty.call(paramDiff, 'reasoning_effort')) savedPreset.reasoning_effort = paramDiff.reasoning_effort;\n      if (Object.prototype.hasOwnProperty.call(paramDiff, 'show_thoughts')) savedPreset.show_thoughts = !!paramDiff.show_thoughts;",
+  ],
+  [
+    "    if (Number(draft.params.openai_max_tokens) !== Number(saved.params.openai_max_tokens)) {\n      params.openai_max_tokens = Number(draft.params.openai_max_tokens);\n      dirtyTabs.add('engine');\n    }",
+    "    if (Number(draft.params.openai_max_tokens) !== Number(saved.params.openai_max_tokens)) {\n      params.openai_max_tokens = Number(draft.params.openai_max_tokens);\n      dirtyTabs.add('engine');\n    }\n    if (normEffort(draft.params.reasoning_effort) !== normEffort(saved.params.reasoning_effort)) {\n      params.reasoning_effort = normEffort(draft.params.reasoning_effort);\n      dirtyTabs.add('engine');\n    }\n    if (Boolean(draft.params.show_thoughts) !== Boolean(saved.params.show_thoughts)) {\n      params.show_thoughts = Boolean(draft.params.show_thoughts);\n      dirtyTabs.add('engine');\n    }",
+  ],
+  [
+    "const ui = { tab: 'narrative', saving: false, foldRx: false };",
+    "const ui = { tab: 'narrative', saving: false, foldRx: false, lastEffort: 'auto' };",
+  ],
+  [
+    "  const cmTxt = p.hemini_slate_cot ? '场记单开' : '场记单关';",
+    "  const cmTxt = p.hemini_cot_full_mode ? '纯思维链' : (p.hemini_slate_cot ? '场记单开' : '场记单关');",
+  ],
+  [
+    "  const mPct = (Math.max(0, prm.openai_max_tokens - 1024) / (65536 - 1024) * 100).toFixed(1) + '%';",
+    "  const mPct = (Math.max(0, prm.openai_max_tokens - 1024) / (65535 - 1024) * 100).toFixed(1) + '%';",
+  ],
+  ["<span>最大回复长度<span class=\"tag\">推荐 16384</span></span>", "<span>最大回复长度<span class=\"tag\">推荐 65535</span></span>"],
+  [
+    "'<input type=\"range\" min=\"1024\" max=\"65536\" step=\"512\" value=\"' + clampNum(prm.openai_max_tokens, 1024, 65536, 512, 0) + '\" data-param=\"openai_max_tokens\"",
+    "'<input type=\"range\" min=\"1024\" max=\"65535\" step=\"1\" value=\"' + clampNum(prm.openai_max_tokens, 1024, 65535, 1, 0) + '\" data-param=\"openai_max_tokens\"",
+  ],
+  [
+    "    else if (arg === 'openai_max_tokens') draft.params.openai_max_tokens = clampNum(draft.params.openai_max_tokens + delta, 1024, 65536, 512, 0);",
+    "    else if (arg === 'openai_max_tokens') draft.params.openai_max_tokens = Math.min(65535, Math.max(1024, Math.round(draft.params.openai_max_tokens + delta)));",
+  ],
+  [
+    "  } else if (key === 'openai_max_tokens') {\n    val = clampNum(val, 1024, 65536, 512, 0);\n    pct = ((val - 1024) / (65536 - 1024) * 100).toFixed(1) + '%';",
+    "  } else if (key === 'openai_max_tokens') {\n    val = Number(val) >= 65280 ? 65535 : clampNum(val, 1024, 65535, 512, 0);\n    pct = ((val - 1024) / (65535 - 1024) * 100).toFixed(1) + '%';",
+  ],
+  // 思考页：增加模型原生思考强度调节与「关闭模型思考 · 全换思维链」独立选项（默认关闭）
+  [
+    "      cotDispRow +\n      '<div class=\"set-row\">' +\n        '<div class=\"set-copy\">' +\n          '<span class=\"set-title\"><b>动态防标记</b><span class=\"tag brass\">默认</span></span>' +\n          '<small>在请求尾部保留简短正文边界标记，减少误判截断，建议保持开启。</small>' +\n        '</div>' +\n        toggleSwitch('prompt|hemini_dynamic_guard', !!p.hemini_dynamic_guard, '动态防标记', locked) +\n      '</div>' +",
+    "      cotDispRow +\n" +
+    "      (() => {\n" +
+    "        const cotOnly = !!p.hemini_cot_full_mode || (env.canWriteParams && prm.reasoning_effort === 'min');\n" +
+    "        const curEff = normEffort(prm.reasoning_effort);\n" +
+    "        const effChips = [['auto', '自动'], ['low', '低'], ['medium', '中'], ['high', '高'], ['max', '最大']].map(([k, l]) =>\n" +
+    "          '<button type=\"button\" class=\"seg-chip\" data-act=\"re|' + k + '\" aria-pressed=\"' + (!cotOnly && curEff === k ? 'true' : 'false') + '\"' + (paramLocked ? ' disabled' : '') + '>' + esc(l) + '</button>'\n" +
+    "        ).join('');\n" +
+    "        return '<div class=\"set-row\">' +\n" +
+    "          '<div class=\"set-copy\">' +\n" +
+    "            '<span class=\"set-title\"><b>关闭模型思考 · 全换思维链</b><span class=\"tag' + (cotOnly ? ' brass' : '') + '\">' + (cotOnly ? '纯思维链已开' : '默认关') + '</span></span>' +\n" +
+    "            '<small>将模型原生思考调到最低，改由思维链负责回忆、核对与五栏规划（上限 750 字）。关闭后恢复双层分工。</small>' +\n" +
+    "          '</div>' +\n" +
+    "          toggleSwitch('cotonly', cotOnly, '关闭模型思考 · 全换思维链', locked) +\n" +
+    "        '</div>' +\n" +
+    "        '<div class=\"set-row stack-sm\">' +\n" +
+    "          '<div class=\"set-copy\">' +\n" +
+    "            '<span class=\"set-title\"><b>模型原生思考强度</b>' + (cotOnly ? '<span class=\"tag\">已由纯思维链接管</span>' : '') + (!env.canWriteParams ? '<span class=\"tag\">只读</span>' : '') + '</span>' +\n" +
+    "            '<small>调整模型后台的推理深度。点选任一挡位会自动退出纯思维链模式。</small>' +\n" +
+    "          '</div>' +\n" +
+    "          '<div class=\"seg-switch\" role=\"group\" aria-label=\"模型原生思考强度\">' + effChips + '</div>' +\n" +
+    "        '</div>';\n" +
+    "      })() +\n" +
+    "      '<div class=\"set-row\">' +\n" +
+    "        '<div class=\"set-copy\">' +\n" +
+    "          '<span class=\"set-title\"><b>动态防标记</b><span class=\"tag brass\">默认</span></span>' +\n" +
+    "          '<small>在请求尾部保留简短正文边界标记，减少误判截断，建议保持开启。</small>' +\n" +
+    "        '</div>' +\n" +
+    "        toggleSwitch('prompt|hemini_dynamic_guard', !!p.hemini_dynamic_guard, '动态防标记', locked) +\n" +
+    "      '</div>' +",
+  ],
+  [
+    "  if (cmd === 'prompt' && Object.prototype.hasOwnProperty.call(DEFAULT_PROMPTS, arg)) {\n    p[arg] = !p[arg];\n    keep();\n    return;\n  }",
+    "  if (cmd === 'prompt' && Object.prototype.hasOwnProperty.call(DEFAULT_PROMPTS, arg)) {\n    p[arg] = !p[arg];\n    if (arg === 'hemini_slate_cot' && !p[arg]) p.hemini_cot_full_mode = false;\n    keep();\n    return;\n  }\n" +
+    "  if (cmd === 're' && env.canWriteParams && ['auto', 'low', 'medium', 'high', 'max'].includes(arg)) {\n" +
+    "    draft.params.reasoning_effort = arg;\n" +
+    "    draft.params.show_thoughts = false;\n" +
+    "    ui.lastEffort = arg;\n" +
+    "    if (p.hemini_cot_full_mode) p.hemini_cot_full_mode = false;\n" +
+    "    keep();\n" +
+    "    return;\n" +
+    "  }\n" +
+    "  if (cmd === 'cotonly') {\n" +
+    "    const isOn = !!p.hemini_cot_full_mode || (env.canWriteParams && draft.params.reasoning_effort === 'min');\n" +
+    "    if (!isOn) {\n" +
+    "      if (env.canWriteParams && draft.params.reasoning_effort && draft.params.reasoning_effort !== 'min') {\n" +
+    "        ui.lastEffort = draft.params.reasoning_effort;\n" +
+    "      }\n" +
+    "      p.hemini_slate_cot = true;\n" +
+    "      p.hemini_cot_full_mode = true;\n" +
+    "      if (env.canWriteParams) {\n" +
+    "        draft.params.reasoning_effort = 'min';\n" +
+    "        draft.params.show_thoughts = false;\n" +
+    "      }\n" +
+    "    } else {\n" +
+    "      p.hemini_cot_full_mode = false;\n" +
+    "      if (env.canWriteParams && draft.params.reasoning_effort === 'min') {\n" +
+    "        draft.params.reasoning_effort = ui.lastEffort || 'auto';\n" +
+    "        draft.params.show_thoughts = false;\n" +
+    "      }\n" +
+    "    }\n" +
+    "    keep();\n" +
+    "    return;\n" +
+    "  }",
+  ],
+  // 在「辅助 → 对话辅助」加入 MVU / 状态栏强制输出开关（默认关闭，按需开启）
+  [
+    "      '<div class=\"set-row\">' +\n        '<div class=\"set-copy\"><span class=\"set-title\"><b>剧情摘要总结</b><span class=\"tag teal\">临时工具</span></span><small>让下一轮回复生成阶段性剧情摘要；收到后记得关闭，以免后续每轮重复总结。</small></div>' +\n        toggleSwitch('prompt|addon_story_summary', !!p.addon_story_summary, '剧情摘要总结', locked) +\n      '</div>' +\n",
+    "      '<div class=\"set-row\">' +\n        '<div class=\"set-copy\"><span class=\"set-title\"><b>MVU / 状态栏强制输出</b><span class=\"tag\">按需开</span></span><small>游玩轻前端 MVU 变量卡或使用 Flash 模型漏出状态栏时开启；在提示词最末尾强提醒核对世界书并完整输出变量更新块与状态栏（默认关，纯文字卡零消耗）。</small></div>' +\n        toggleSwitch('prompt|addon_mvu_force', !!p.addon_mvu_force, 'MVU / 状态栏强制输出', locked) +\n      '</div>' +\n" +
+    "      '<div class=\"set-row\">' +\n        '<div class=\"set-copy\"><span class=\"set-title\"><b>剧情摘要总结</b><span class=\"tag teal\">临时工具</span></span><small>让下一轮回复生成阶段性剧情摘要；收到后记得关闭，以免后续每轮重复总结。</small></div>' +\n        toggleSwitch('prompt|addon_story_summary', !!p.addon_story_summary, '剧情摘要总结', locked) +\n      '</div>' +\n",
+  ],
   [/const REGEX_DEFS = \[[\s\S]*?\];\n\nconst MIND_MODES/, RX_DEFS_JS],
   ["desc: '正文结束后输出 1～3 名焦点角色未出口的真实念头（当前为原生无样式接口）。'", "desc: '正文结束后输出 1～3 名焦点角色未出口的真实念头，显示成一段楷体「独白」。'"],
   ["desc: '在关键节点单独换行输出角色心声（当前为原生括号斜体接口，便于后续替换样式）。'", "desc: '在关键节点单独换行输出角色心声，显示成正文旁的一条楷体旁注。'"],
@@ -585,7 +836,7 @@ const PANEL_PATCHES = [
   ],
   [
     "          '<button type=\"button\" class=\"qb-pill' + (lv > 0 ? ' hot' : '') + '\" data-qb=\"unfold\" title=\"展开亲密挡位与剧情总结快捷条\">' + esc(tag) + ' ▸</button>' +\n",
-    "          QB_GEAR_BTN +\n          '<button type=\"button\" class=\"qb-act' + (lv > 0 ? ' hot' : '') + '\" data-qb=\"unfold\" title=\"展开底栏（' + esc(tag) + '）\" aria-label=\"展开底栏，' + esc(tag) + '\">' + QB_ICON_EYE_SHUT + '</button>' +\n",
+    "          QB_GEAR_BTN +\n          '<button type=\"button\" class=\"qb-act' + (lv !== 0 ? ' hot' : '') + '\" data-qb=\"unfold\" title=\"展开底栏（' + esc(tag) + '）\" aria-label=\"展开底栏，' + esc(tag) + '\">' + QB_ICON_EYE_SHUT + '</button>' +\n",
   ],
   [
     "          '<button type=\"button\" class=\"qb-act\" data-qb=\"fold\" title=\"收起为小胶囊\">收起</button>' +\n          '<button type=\"button\" class=\"qb-act\" data-qb=\"panel\" title=\"打开 Hemini 完整设置面板\">设置</button>' +\n          '<button type=\"button\" class=\"qb-act\" data-qb=\"hide\" title=\"彻底隐藏快捷条（可在 Hemini 设置 → 辅助中重新开启）\" aria-label=\"隐藏底栏\">×</button>' +\n",
@@ -645,13 +896,32 @@ const PANEL_PATCHES = [
     "  return { prompts, params, regexes, count, dirtyTabs };",
     "  const bdsmPrefChanged = typeof draft.bdsmPref === 'boolean' && typeof saved.bdsmPref === 'boolean' && draft.bdsmPref !== saved.bdsmPref;\n" +
     "  if (bdsmPrefChanged) dirtyTabs.add('intimate');\n" +
-    "  const extraBdsm = bdsmPrefChanged && !Object.prototype.hasOwnProperty.call(prompts, 'hemini_r18_bdsm') ? 1 : 0;\n" +
+    "  const extraBdsm = bdsmPrefChanged ? 1 : 0;\n" +
     "  const count = Object.keys(prompts).length + Object.keys(params).length + Object.keys(regexes).length + extraBdsm;\n" +
     "  return { prompts, params, regexes, bdsmPrefChanged, count, dirtyTabs };",
   ],
+  // 亲密细调。底栏保留旧版四套快捷组合，设置只修改用户点到的条目。
+  [/const R18_LEVELS = \[[\s\S]*?\n\];\n\n(?=const SCHEMES = )/, ''],
+  // 档位判断必须处于底栏、面板共用的外层作用域，草稿由面板显式传入。
+  [/function getR18Level\(p\) \{[\s\S]*?\n\}(?=\n\nfunction applyR18Level)/, () => read('src/intimate.js').trimEnd()],
+  [/function renderIntimate\(locked\) \{[\s\S]*?\n\}\n\n(?=function renderTools)/, ''],
+  ['bodyHtml += renderIntimate(locked);', 'bodyHtml += renderIntimate(locked, draft);'],
   [
-    "  const bdsmOn = lv === 3 ? !!p.hemini_r18_bdsm : readBdsmPref();",
-    "  const bdsmOn = lv === 3 ? !!p.hemini_r18_bdsm : !!draft.bdsmPref;",
+    "  if (r18Lv > 0) parts.push('亲密 ' + r18Lv + ' 档' + (r18Lv === 3 && p.hemini_r18_bdsm ? '+BDSM' : ''));",
+    "  if (r18Lv !== 0) parts.push('亲密 ' + r18Label(r18Lv) + (p.hemini_r18_bdsm ? '+BDSM' : ''));",
+  ],
+  [
+    "      const tag = (lv === 0 ? '亲密 · 0 档' : ('亲密 · ' + lv + ' 档' + (lv === 3 ? (bdsm ? ' · BDSM' : ' · 无 BDSM') : ''))) +",
+    "      const tag = '亲密 · ' + r18Label(lv) + (lv === 3 ? (bdsm ? ' · BDSM' : ' · 无 BDSM') : '') +",
+  ],
+  [
+    "      const lv = getR18Level(liveEnv.prompts);",
+    "      const lv = quickR18Level(liveEnv.prompts);",
+  ],
+  ["(lv < 3 ? ' standby' : '')", "(lv !== 3 ? ' standby' : '')"],
+  [
+    /    const bdsmTitle = bdsm\n[\s\S]*?;\n(?=\n    const sb = summaryEngine\.getBadge)/,
+    "    const bdsmTitle = (lv === 3 ? '当前 3 档的 BDSM' : '快捷 3 档默认包含 BDSM') + (bdsm ? '，点击关闭' : '，点击开启');\n",
   ],
   [
     "  try {\n" +
@@ -664,7 +934,7 @@ const PANEL_PATCHES = [
     "  try {\n" +
     "    const hasPresetDiff = Object.keys(diff.prompts).length || Object.keys(diff.params).length || Object.keys(diff.regexes).length;\n" +
     "    const res = hasPresetDiff ? await adapter.save(env, diff.prompts, diff.params, diff.regexes) : { note: '已保存偏好设置' };\n" +
-    "    if (diff.bdsmPrefChanged || Object.prototype.hasOwnProperty.call(diff.prompts, 'hemini_r18_bdsm')) {\n" +
+    "    if (diff.bdsmPrefChanged) {\n" +
     "      writeBdsmPref(draft.bdsmPref);\n" +
     "    }\n" +
     "    saved = {\n" +
@@ -698,11 +968,7 @@ const PANEL_PATCHES = [
     "    return;\n" +
     "  }\n" +
     "  if (cmd === 'r18bdsm') {\n" +
-    "    const lv = getR18Level(p);\n" +
-    "    const cur = lv === 3 ? !!p.hemini_r18_bdsm : !!draft.bdsmPref;\n" +
-    "    const next = !cur;\n" +
-    "    draft.bdsmPref = next;\n" +
-    "    if (lv === 3) p.hemini_r18_bdsm = next;\n" +
+    "    draft.bdsmPref = !draft.bdsmPref;\n" +
     "    keep();\n" +
     "    return;\n" +
     "  }",
@@ -726,7 +992,7 @@ const PANEL_PATCHES = [
     "        draft.prompts = { ...DEFAULT_PROMPTS };\n" +
     "        if (env.canWriteParams) draft.params = { ...DEFAULT_PARAMS };",
     "        draft.prompts = { ...DEFAULT_PROMPTS };\n" +
-    "        draft.bdsmPref = true;\n" +
+    "        draft.bdsmPref = false;\n" +
     "        if (env.canWriteParams) draft.params = { ...DEFAULT_PARAMS };",
   ],
   [
@@ -740,7 +1006,7 @@ const PANEL_PATCHES = [
     "    params: { ...env.params },\n" +
     "    regexes: { ...env.regexes },\n" +
     "  };",
-    "  const initBdsm = getR18Level(env.prompts) === 3 ? !!env.prompts.hemini_r18_bdsm : readBdsmPref();\n" +
+    "  const initBdsm = readBdsmPref();\n" +
     "  saved = {\n" +
     "    prompts: { ...env.prompts },\n" +
     "    params: { ...env.params },\n" +
@@ -754,145 +1020,35 @@ const PANEL_PATCHES = [
     "    bdsmPref: initBdsm,\n" +
     "  };",
   ],
-  // 剧情总结引擎：删楼回溯时同步回退账本快照，撤销/清理/新总结/手动编辑统一按有效卷处理
-  [
-    "  function getStaleFutureVolumes(store, chatLen) {\n" +
-    "    if (!store || !Array.isArray(store.volumes)) return [];\n" +
-    "    return store.volumes.filter(v => v && typeof v.to === 'number' && v.to >= chatLen);\n" +
-    "  }",
-    "  function getStaleFutureVolumes(store, chatLen) {\n" +
-    "    if (!store || !Array.isArray(store.volumes)) return [];\n" +
-    "    return store.volumes.filter(v => v && typeof v.to === 'number' && v.to >= chatLen);\n" +
-    "  }\n\n" +
-    "  function effectiveLedger(store, chatLen) {\n" +
-    "    if (!store) return emptyLedger();\n" +
-    "    const stale = getStaleFutureVolumes(store, chatLen);\n" +
-    "    if (stale.length) {\n" +
-    "      const firstStale = stale.reduce((a, b) => (a.from <= b.from ? a : b));\n" +
-    "      if (firstStale.prevLedger && typeof firstStale.prevLedger === 'object') {\n" +
-    "        return { ...emptyLedger(), ...firstStale.prevLedger };\n" +
-    "      }\n" +
-    "      if (!getActiveVolumes(store, chatLen).length) return emptyLedger();\n" +
-    "    }\n" +
-    "    return { ...emptyLedger(), ...(store.ledger || {}) };\n" +
-    "  }",
-  ],
-  [
-    "  function buildArchiveText(store, chatLen) {\n" +
-    "    if (!store) return '';\n" +
-    "    const vols = getActiveVolumes(store, chatLen);\n" +
-    "    const l = store.ledger || emptyLedger();",
-    "  function buildArchiveText(store, chatLen) {\n" +
-    "    if (!store) return '';\n" +
-    "    const vols = getActiveVolumes(store, chatLen);\n" +
-    "    const l = effectiveLedger(store, chatLen);",
-  ],
-  [
-    "      const store = getStore(true);\n" +
-    "      const prevLedger = { ...emptyLedger(), ...(store.ledger || {}) };",
-    "      const store = getStore(true);\n" +
-    "      const prevLedger = effectiveLedger(store, chat.length);",
-  ],
-  [
-    "      store.ledger = mergedLedger;\n" +
-    "      store.volumes.push({",
-    "      store.volumes = getActiveVolumes(store, chat.length);\n" +
-    "      store.ledger = mergedLedger;\n" +
-    "      store.volumes.push({",
-  ],
-  [
-    "  async function undoLastVolume() {\n" +
-    "    if (busy) return;\n" +
-    "    const ctx = getCtx();\n" +
-    "    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];\n" +
-    "    const store = getStore(false);\n" +
-    "    if (!ctx || !store || !store.volumes.length) return;\n" +
-    "    const vol = store.volumes.pop();",
-    "  async function undoLastVolume() {\n" +
-    "    if (busy) return;\n" +
-    "    const ctx = getCtx();\n" +
-    "    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];\n" +
-    "    const store = getStore(false);\n" +
-    "    if (!ctx || !store || !store.volumes.length) return;\n" +
-    "    const stale = getStaleFutureVolumes(store, chat.length);\n" +
-    "    if (stale.length) {\n" +
-    "      store.ledger = effectiveLedger(store, chat.length);\n" +
-    "      store.volumes = getActiveVolumes(store, chat.length);\n" +
-    "    }\n" +
-    "    if (!store.volumes.length) {\n" +
-    "      await persistChatAndMeta(ctx);\n" +
-    "      syncInjection();\n" +
-    "      setModalStatus('已清理失效未来卷并回退账本状态', false);\n" +
-    "      try { quickBar.renderOnly(); } catch { }\n" +
-    "      renderModal();\n" +
-    "      return;\n" +
-    "    }\n" +
-    "    const vol = store.volumes.pop();",
-  ],
-  [
-    "  async function pruneFutureVolumes() {\n" +
-    "    const ctx = getCtx();\n" +
-    "    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];\n" +
-    "    const store = getStore(false);\n" +
-    "    if (!ctx || !store) return;\n" +
-    "    const before = store.volumes.length;\n" +
-    "    store.volumes = getActiveVolumes(store, chat.length);\n" +
-    "    await persistChatAndMeta(ctx);\n" +
-    "    syncInjection();\n" +
-    "    setModalStatus('已清理 ' + (before - store.volumes.length) + ' 条失效未来卷', false);",
-    "  async function pruneFutureVolumes() {\n" +
-    "    const ctx = getCtx();\n" +
-    "    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];\n" +
-    "    const store = getStore(false);\n" +
-    "    if (!ctx || !store) return;\n" +
-    "    const rolledLedger = effectiveLedger(store, chat.length);\n" +
-    "    const before = store.volumes.length;\n" +
-    "    store.volumes = getActiveVolumes(store, chat.length);\n" +
-    "    if (store.volumes.length !== before) store.ledger = rolledLedger;\n" +
-    "    await persistChatAndMeta(ctx);\n" +
-    "    syncInjection();\n" +
-    "    setModalStatus('已清理 ' + (before - store.volumes.length) + ' 条失效未来卷并回退账本', false);",
-  ],
-  [
-    "    store.ledger = nextLedger;\n" +
-    "    for (const v of store.volumes) {\n" +
-    "      const ta = modalRoot.querySelector('textarea[data-vol=\"' + v.id + '\"]');\n" +
-    "      if (ta) v.summary = ta.value.trim();\n" +
-    "    }\n" +
-    "    await persistChatAndMeta(ctx);\n" +
-    "    syncInjection();\n" +
-    "    setModalStatus('手动修改已保存到当前聊天档案并同步注入', false);\n" +
-    "    try { quickBar.renderOnly(); } catch { }",
-    "    const chat = Array.isArray(ctx.chat) ? ctx.chat : [];\n" +
-    "    if (getStaleFutureVolumes(store, chat.length).length) {\n" +
-    "      store.volumes = getActiveVolumes(store, chat.length);\n" +
-    "    }\n" +
-    "    store.ledger = nextLedger;\n" +
-    "    for (const v of store.volumes) {\n" +
-    "      const ta = modalRoot.querySelector('textarea[data-vol=\"' + v.id + '\"]');\n" +
-    "      if (ta) v.summary = ta.value.trim();\n" +
-    "    }\n" +
-    "    await persistChatAndMeta(ctx);\n" +
-    "    syncInjection();\n" +
-    "    setModalStatus('手动修改已保存到当前聊天档案并同步注入', false);\n" +
-    "    try { quickBar.renderOnly(); } catch { }\n" +
-    "    renderModal();",
-  ],
-  [
-    "    const vols = getActiveVolumes(store, chat.length);\n" +
-    "    const profiles = listConnectionProfiles();",
-    "    const vols = getActiveVolumes(store, chat.length);\n" +
-    "    const effLedger = effectiveLedger(store, chat.length);\n" +
-    "    const profiles = listConnectionProfiles();",
-  ],
-  [
-    "        '<textarea data-ledger=\"' + k + '\" placeholder=\"' + esc(ph) + '\">' + esc((store.ledger && store.ledger[k]) || '') + '</textarea>' +",
-    "        '<textarea data-ledger=\"' + k + '\" placeholder=\"' + esc(ph) + '\">' + esc(effLedger[k] || '') + '</textarea>' +",
-  ],
-  [
-    "  return { start, syncInjection, getBadge, openModal, closeModal, summarizeNow, undoLastVolume, repairHiddenFloors, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };",
-    "  return { start, syncInjection, getBadge, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };",
-  ],
+  // 档案与协议共用潮痕面板外壳。只追加本地布局，不再保留旧的独立色板。
+  [/const SUMMARY_CSS = [\s\S]*?(?=const summaryEngine = \(\(\) => \{)/,
+    () => 'const WINDOW_CSS = CSS + ' + JSON.stringify(read('src/windows.css')) + ';\n' +
+          'function sheetReturnFocus() {\n' +
+          '  const el = D.activeElement?.shadowRoot?.activeElement || D.activeElement;\n' +
+          '  const action = el?.dataset?.act;\n' +
+          '  return () => {\n' +
+          '    const target = el?.isConnected ? el : action && [...(D.getElementById(HOST_ID)?.shadowRoot?.querySelectorAll("[data-act]") || [])].find(n => n.dataset.act === action);\n' +
+          '    target?.focus?.({ preventScroll: true });\n  };\n}\n' +
+          'function sheetTheme(el) {\n' +
+          '  readSavedTheme(); applyTheme(el);\n  const grain = makeGrain();\n' +
+          '  if (grain.url) el.style.setProperty("--grain", "url(" + grain.url + ")");\n' +
+          '  return () => { if (grain.isBlob) try { (W.URL || URL).revokeObjectURL(grain.url); } catch {} };\n}\n'],
+  // 摘要逻辑独立维护，保留底稿入口。
+  [/const summaryEngine = \(\(\) => \{[\s\S]*?\n\}\)\(\);\n(?=summaryEngine\.start\(\);)/, () => read('src/summary.js').trimEnd() + '\n'],
+  ['  return { load, save, refreshPromptManager };', '  return { load, save, refreshPromptManager, getST, loadStOpenAi, readPromptMapFromOai };'],
+  ["let externalUpdater = null;", "let externalUpdater = null;\nlet externalProtocol = null;"],
+  ["  getUpdater: () => externalUpdater,", "  getUpdater: () => externalUpdater,\n  registerProtocol: p => { externalProtocol = p || null; },\n  getProtocol: () => externalProtocol,"],
+  ["    '<div class=\"sec-lbl\">场记单思考</div>' +", "    '<div class=\"sec-lbl\">思考设置<span class=\"tag\">保存后生效</span></div>' +"],
+  ["bodyHtml += renderEngine(locked);", "bodyHtml += renderEngine(locked) +\n" +
+    "    '<div class=\"sec-lbl\">协议与上下文<span class=\"tag\">本机 · 立即生效</span></div>' +\n" +
+    "    nativeReasoningView.row(!env.isHemini || ui.saving) + (externalProtocol ? externalProtocol.renderSection(locked) : '');"],
+  ['readBoolPref(BDSM_PREF_KEY, true)', 'readBoolPref(BDSM_PREF_KEY, false)'],
+  ['styleEl.textContent = CSS;', 'styleEl.textContent = WINDOW_CSS;'],
+  ['dlg.showModal();\nstateGuard.open = true;', 'dlg.showModal();\nwatchHeminiScroll(dlg);\nstateGuard.open = true;'],
+  ["  if (cmd === 'openSummary') {", "  if (cmd === 'hideNativeReasoning') {\n    if (env.isHemini && !ui.saving) { nativeReasoningView.toggle(); keep(); }\n    return;\n  }\n  if (cmd === 'protocol' && externalProtocol) {\n    if (env.isHemini && !ui.saving) externalProtocol.action(arg, arg2);\n    return;\n  }\n  if (cmd === 'openSummary') {"],
+  ["    if (diff.bdsmPrefChanged) {", "    if (Object.keys(diff.regexes).length) nativeReasoningView.sync();\n    if (diff.bdsmPrefChanged) {"],
+  ['若酒馆已开启自带的「自动解析推理」，思考块会由酒馆原生折叠框接管。', '若酒馆已自动解析推理，隐藏酒馆原生思考时仅补回能识别的完整五栏。'],
+  ['在请求尾部保留简短正文边界标记，减少误判截断，建议保持开启。', '在请求尾部保留简短的正文起始提示。异常原因可在下方的「本轮诊断」查看。'],
 ];
 
 function patchPanel(js) {
@@ -947,9 +1103,29 @@ for (const po of preset.prompt_order) {
   must(i >= 0, `prompt_order(${po.character_id}) 里找不到引导选项`);
   po.order.splice(i + 1, 0, { identifier: CLOCK_PROMPT_ID, enabled: true });
 }
+must(!preset.prompts.some((x) => x.identifier === COT_FULL_PROMPT_ID), '底稿里已经有纯思维链条目');
+must(!preset.prompts.some((x) => x.identifier === MVU_PROMPT_ID), '底稿里已经有 MVU 强制输出条目');
+const cotIdx = preset.prompts.findIndex((x) => x.identifier === 'hemini_slate_cot');
+must(cotIdx >= 0, '底稿里找不到思维链条目');
+preset.prompts.splice(cotIdx + 1, 0, COT_FULL_PROMPT, MVU_PROMPT);
+for (const po of preset.prompt_order) {
+  const i = po.order.findIndex((x) => x.identifier === 'hemini_slate_cot');
+  must(i >= 0, `prompt_order(${po.character_id}) 里找不到思维链`);
+  po.order.splice(i + 1, 0,
+    { identifier: COT_FULL_PROMPT_ID, enabled: false },
+    { identifier: MVU_PROMPT_ID, enabled: false });
+}
+// 默认最大回复长度、上下文上限与思考默认值对齐配置。原生思考框另由面板控制。
+preset.openai_max_tokens = 65535;
+preset.openai_max_context = 2000000;
+preset.max_context_unlocked = true;
+preset.show_thoughts = false;
+preset.reasoning_effort = 'auto';
+// 工具正文由协议按实际连接和当前任务选择。普通聊天、已有工具等仍可走原生路径。
+preset.function_calling = true;
 const panelScript = preset.extensions?.tavern_helper?.scripts?.[0];
 must(!!panelScript && typeof panelScript.content === 'string', '底稿里找不到酒馆助手设置面板脚本（extensions.tavern_helper.scripts[0]）');
-panelScript.content = patchPanel(panelScript.content);
+panelScript.content = applyLayout(patchPanel(panelScript.content));
 panelScript.button = { enabled: false, buttons: [] };
 panelScript.info = `Hemini ${VER.version} 潮痕设置面板（正文底栏齿轮 / 魔法棒扩展菜单 / /hemini）`;
 
@@ -968,12 +1144,23 @@ panelScript.content = rename(panelScript.content);
   must(pc.endsWith(tail), '设置面板：脚本结尾不是 })();，没法接入扩展模块');
   must(!pc.includes('GUIDE_HOST_ID'), '设置面板：底稿里已经有一份新手引导了');
   must(!pc.includes('UPDATE_AUTO_KEY'), '设置面板：底稿里已经有一份自动更新模块了');
-  panelScript.content = pc.slice(0, -tail.length)
-    + '\n' + read('src/guide.js').trimEnd()
-    + '\n\n' + read('src/updater.js').trimEnd()
-    + '\n' + tail + '\n';
+  const modules = ['scroll', 'options', 'reasoning-view', 'guide', 'function-calling', 'updater', 'stamp', 'context', 'response', 'stream', 'retry', 'advanced', 'diagnostics', 'history', 'protocol-ui'];
+  const stamp = vm.runInNewContext(read('src/stamp.js') + '\nheminiStamp');
+  const signatures = Object.fromEntries(preset.prompts.filter(p => p.content).map(p => [p.identifier, stamp(p.content)]));
+  const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>
+    [r.id, stamp(JSON.stringify([r.findRegex, r.replaceString, r.placement, r.minDepth, r.maxDepth, r.trimStrings]))]));
+  const source = name => read('src/' + name + '.js').trimEnd()
+    .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
+    .replace('/* @parsed-slate */""', () => JSON.stringify(parsedSlate))
+    .replace('/* @own-text */{}', () => JSON.stringify(signatures))
+    .replace('/* @history-rules */{}', () => JSON.stringify(historyRules));
+  must(!pc.includes('const protocolEngine ='), '设置面板：协议层重复接入');
+  // 工具模块和表单适配必须先于协议初始化。自动更新器用模块标记识别缺失该能力的更新。
+  const tools = ['channel.js', 'form-history.js'].map(name => read('工具通道修复/' + name).trimEnd());
+  must(/^\/\/ @hemini-tool-body \d+\s*\n/.test(tools[0]), '工具模块缺少更新识别标记');
+  panelScript.content = [pc.slice(0, -tail.length), ...modules.map(source), ...tools, source('protocol'), tail].join('\n\n') + '\n';
   try { new vm.Script(panelScript.content, { filename: '设置面板.js' }); }
-  catch (err) { must(false, '设置面板（含新手引导与更新模块）语法错误：' + err.message); }
+  catch (err) { must(false, '设置面板（含引导、更新与协议模块）语法错误：' + err.message); }
 }
 for (const r of preset.extensions.regex_scripts) r.scriptName = rename(r.scriptName);
 
@@ -1012,5 +1199,5 @@ if (WRITE_BACK) {
 const kb = (s) => (Buffer.byteLength(s) / 1024).toFixed(1) + ' KB';
 console.log('构建完成');
 console.log(`  版本 ${VER.name} v${VER.version}（面板 v${VER.panelVersion}）· SHA-256 ${sha256.slice(0, 12)}…`);
-console.log(`  界面样式表 ${kb(componentsCss)} · 正文美化 ${kb(proseCss)} · 选项页 ${kb(OPTIONS_PAGE)}`);
+console.log(`  界面样式表 ${kb(componentsCss)} · 正文美化 ${kb(proseCss)} · 选项替换文本 ${kb(OPTIONS_PAGE)}`);
 console.log(`  正则 ${preset.extensions.regex_scripts.length} 条 · 预设 ${kb(json)}${WRITE_BACK ? ' · 已写回 ' + TARGET : '（未写回，加 --write 写回）'}`);

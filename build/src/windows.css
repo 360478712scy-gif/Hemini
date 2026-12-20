@@ -1,0 +1,160 @@
+/* Hemini 潮痕 v3 · 对照 Astra 2.1 定稿，接在现有设置面板 CSS 之后，所有主题、排印、按钮、票根和动效从同一处取得。
+ * 诊断是一张回执，纸纹底、黄铜线、0.18s、只用一把开头相似度刻尺。
+ * 剧情档案是可填写的分卷册，纸纹底、黄铜线、0.18s、沿用分卷编号。 */
+dialog.hm-sheet {
+  --k: var(--brass);
+  width: min(660px, 94vw);
+  max-height: min(86vh, 760px);
+  max-height: min(86dvh, 760px);
+  height: fit-content;
+}
+.hm-sheet .dialogue { flex: 1 1 auto; }
+.hm-sheet .dialogue > header::after { left: 12px; }
+.hm-sheet .detail { overflow-wrap: anywhere; }
+.hm-sheet .set-copy { overflow-wrap: anywhere; }
+.hm-sheet .set-row:last-child { padding-bottom: 0; }
+.hm-sheet .sec-lbl { margin-top: 20px; }
+.hm-sheet .sec-lbl:first-child { margin-top: 0; }
+.hm-sheet .sec-note:last-child { margin-bottom: 0; }
+.hm-sheet .foot-note { margin-top: 14px; }
+.hm-sheet .quiet { white-space: nowrap; }
+.hm-sheet .seg-chip { white-space: nowrap; }
+.p-tabs { display: flex; flex: none; padding: 0 26px; gap: 24px; border-bottom: 1px solid var(--line); }
+.p-tabs button {
+  font: 500 var(--fs-3)/1.4 var(--serif);
+  letter-spacing: var(--tr-2);
+  color: var(--ink2);
+  min-height: 48px;
+}
+.p-tabs button:hover { color: var(--ink); }
+.p-tabs button[aria-pressed=true] {
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 -2px var(--k);
+}
+.p-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.p-status h3 { font: 600 var(--fs-5)/1.4 var(--serif); letter-spacing: var(--tr-1); }
+.p-status + .sec-note { margin: 6px 0 0; }
+.p-caption { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; color: var(--ink2); font-size: var(--fs-1); }
+.p-caption > span { white-space: nowrap; }
+.p-caption b { font: 500 var(--fs-2)/1 var(--num-s); color: var(--ink); }
+.p-scale { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 18px; align-items: center; margin: 4px 0 12px; }
+.p-scale strong { color: var(--k); font: 500 var(--fs-6)/1.3 var(--num); letter-spacing: 0; font-variant-numeric: tabular-nums lining-nums; }
+.p-scale small { margin-left: 3px; color: var(--k); font-family: var(--num-s); }
+.p-scale svg { width: 100%; height: 22px; display: block; }
+.p-row {
+  display: grid;
+  grid-template-columns: minmax(78px, auto) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  color: var(--ink2);
+  border-bottom: 1px solid var(--line);
+  padding: 9px 0;
+  font-size: var(--fs-2);
+}
+.p-row:last-child { border-bottom: 0; }
+.p-row span:first-child { color: var(--ink3); }
+.p-row b { font: 500 var(--fs-3)/1.4 var(--num-s); color: var(--ink); }
+.p-row p { text-align: right; color: var(--ink); }
+.p-row + .sec-note, .p-caption + .sec-note { margin: 10px 0 0; }
+.p-messages .p-row { grid-template-columns: 36px minmax(0,1fr) auto; font-size: var(--fs-1); }
+.p-messages .p-row b { color: var(--k); }
+.p-messages .p-row p { text-align: left; }
+.p-messages .p-row small { color: var(--ink3); }
+.p-live { font-size: var(--fs-1); color: var(--teal); }
+.p-note { color: var(--ink2); font-size: var(--fs-1); margin: 9px 0; }
+.p-note + .p-note { margin-top: 0; }
+.p-data { white-space: pre-wrap; word-break: break-word; margin: 12px 0; padding: 12px; background: var(--sunk); color: var(--ink2); font: var(--fs-1)/1.65 monospace; }
+.p-data:empty { display: none; }
+.p-foot { flex-wrap: wrap; }
+.p-foot:empty { display: none; }
+.p-foot .foot-summary { flex: 0 1 auto; }
+.p-foot .seg-chip { padding: 5px 12px; font-size: var(--fs-1); }
+.p-foot .quiet { margin-left: auto; }
+.p-foot .p-meta { color: var(--ink3); font-size: var(--fs-1); }
+.p-caption .tag { margin-right: 6px; }
+
+/* 档案 */
+dialog.hm-archive { width: min(760px, 94vw); }
+.sum-acts, .sum-step, .sum-vol-hd, .sum-banner { display: flex; align-items: center; gap: 8px; }
+.sum-acts, .sum-banner, .sum-vol-hd { flex-wrap: wrap; justify-content: space-between; }
+.sum-banner { margin-bottom: 12px; color: var(--ink2); font-size: var(--fs-1); border-bottom: 1px solid var(--line); }
+.sum-banner span { flex: 1; }
+.sum-model-col { display: grid; gap: 8px; width: min(250px, 40vw); }
+.sum-step span { min-width: 30px; font: 500 var(--fs-5)/1 var(--num); -webkit-text-stroke: var(--num-ink); text-align: center; color: var(--k); }
+.sum-step .plain { width: 40px; padding: 0; font-size: var(--fs-4); }
+.hm-sheet select, .hm-sheet textarea, .hm-sheet input[type=text] {
+  display: block; width: 100%; border: 1px solid var(--line2); border-radius: 0;
+  padding: 8px 10px; color: var(--ink); background: var(--sunk); font: var(--fs-2)/1.55 var(--sans);
+  min-height: 40px;
+}
+.hm-sheet textarea { resize: vertical; min-height: 76px; }
+.sum-field, .sum-vol { display: grid; gap: 6px; margin-top: 12px; }
+.sum-vol-hd small, .sum-field label, .sum-empty { color: var(--ink2); font-size: var(--fs-1); }
+.sum-vol-hd b { font: 600 var(--fs-3)/1.5 var(--serif); letter-spacing: var(--tr-1); }
+.sum-vol textarea { min-height: 120px; }
+.sum-msg { font-size: var(--fs-1); color: var(--ink2); overflow-wrap: anywhere; }
+.sum-msg.err { color: var(--rose); }
+.sum-acts { flex-shrink: 0; }
+.sum-acts .plain, .sum-acts .primary { padding-inline: 12px; }
+@media (max-width:720px) {
+  dialog.hm-sheet {
+    width: 100vw; margin: auto 0 0; --hh: 56px;
+    max-height: 92vh; max-height: 92dvh;
+  }
+  .hm-sheet .modal-foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .hm-sheet .quiet, .hm-sheet .sum-step button, .hm-sheet select, .hm-sheet summary { min-height: 44px; }
+  .hm-sheet .sum-step button { width: 44px; }
+  .hm-sheet .p-foot { flex-direction: row; align-items: center; gap: 8px; }
+  .p-foot .seg-chip { padding: 5px 9px; }
+  .p-tabs { padding: 0 16px; gap: 0; justify-content: space-between; }
+  .p-tabs button { min-height: 46px; letter-spacing: var(--tr-1); }
+  .p-scale { grid-template-columns: 80px minmax(0,1fr); gap: 10px; }
+  .p-caption { gap: 4px 12px; }
+  .sum-model-col { width: 100%; }
+  .hm-archive .sum-acts { flex-wrap: wrap; justify-content: flex-end; }
+  .hm-archive .sum-acts > button { padding-inline: 8px; }
+  .hm-archive .sum-msg:empty { display: none; }
+}
+@media (max-width:350px) {
+  .p-tabs button { font-size: var(--fs-2); letter-spacing: var(--tr-0); }
+  .p-foot .seg-chip { padding-inline: 6px; }
+  .p-foot .quiet { font-size: var(--fs-1); }
+}
+@media (max-height:480px) {
+  dialog.hm-sheet { --hh: 52px; max-height: calc(100dvh - 16px); }
+  .hm-sheet .dialogue > header { height: var(--hh); }
+  .hm-sheet .modal-foot { padding-block: 5px; }
+  .p-tabs button { min-height: 44px; }
+}
+
+/* 协议窗口换页保持同一高度。设置、档案和协议的最后一行都能完整滚到页脚之上。 */
+dialog.hm-sheet:not(.hm-archive) { height: min(86dvh, 700px); min-height: min(86dvh, 560px); }
+dialog.hub .detail, dialog.hm-sheet .detail, dialog.confirm-dlg .detail {
+  padding-bottom: max(32px, env(safe-area-inset-bottom));
+  scroll-padding-block: 18px 32px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line3) transparent;
+  -webkit-mask: none;
+  mask: none;
+  animation: none;
+}
+dialog .detail::-webkit-scrollbar { width: 5px; }
+dialog .detail::-webkit-scrollbar-thumb { background-color: var(--line3); }
+dialog.hub .detail[data-more], dialog.hm-sheet .detail[data-more] {
+  -webkit-mask-image: linear-gradient(black calc(100% - 28px), transparent);
+  mask-image: linear-gradient(black calc(100% - 28px), transparent);
+}
+.detail[data-more] + .modal-foot { position: relative; }
+.detail[data-more] + .modal-foot::before {
+  content: ''; position: absolute; left: 50%; top: -14px;
+  width: 7px; height: 7px; transform: rotate(45deg);
+  border: solid var(--brass); border-width: 0 1.5px 1.5px 0;
+  pointer-events: none;
+}
+@media (max-width:720px) {
+  dialog.hm-sheet:not(.hm-archive) { height: 92dvh; min-height: min(92dvh, 560px); }
+}
+@media (max-height:480px) {
+  dialog.hm-sheet:not(.hm-archive) { height: calc(100dvh - 16px); min-height: 0; }
+}

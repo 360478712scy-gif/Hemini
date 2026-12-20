@@ -1,0 +1,30 @@
+/* 仅补充原版没有的控件。沿用面板原有配色、字阶、选中态和手机布局。 */
+.lab-find { gap: 6px; min-height: 38px; color: var(--ink2); font-size: var(--fs-1); }
+.lab-find:hover { color: var(--ink); }
+.lab-find .glyph, .lab-search .glyph { width: 18px; height: 18px; flex: none; }
+.lab-pairs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 26px; }
+.hub .fold > summary small { color: var(--ink3); font-size: var(--fs-1); font-weight: 400; margin-left: auto; }
+.hub [data-setting] > .set-row { border-bottom: 1px solid var(--line); }
+.hub :is(.ratio, .ratio-top) small { color: var(--ink2); font-size: var(--fs-1); }
+.hub .quiet { white-space: nowrap; }
+.lab-result:hover { background: var(--raise); }
+.lab-search {display:flex;position:sticky;top:0;z-index:2;align-items:center;gap:10px;min-height:50px;padding:0 14px;border:1px solid var(--brass);
+  background:var(--surface);color:var(--brass);}
+.lab-search input {flex:1;min-width:0;border:none;color:var(--ink);background:transparent;font:16px/2 var(--sans);outline:none;}
+.lab-results {display:grid;grid-template-columns:1fr 1fr;gap:0 24px;margin-top:14px;}
+.lab-result {display:flex;justify-content:space-between;align-items:center;min-width:0;gap:8px;min-height:50px;
+  border-bottom:1px solid var(--line);text-align:left;color:var(--ink);}
+.lab-result b {font-weight:500;}
+.lab-result span {color:var(--ink3);font-size:var(--fs-1);white-space:nowrap;}
+.lab-located:focus {outline:2px solid var(--brass);outline-offset:3px;}
+
+@media (max-width: 720px) {
+  .lab-find { width: 44px; min-height: 44px; }
+  .lab-find span, .hub .fold > summary small { display: none; }
+  .lab-pairs, .lab-results { grid-template-columns: minmax(0, 1fr); }
+  .hub .quiet { min-height: 44px; }
+}
+@media (max-height: 510px) {
+  .hub .staff-tab { min-height: 44px; }
+  .hub .modal-foot { padding-block: 4px; }
+}

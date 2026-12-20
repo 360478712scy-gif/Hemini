@@ -688,6 +688,18 @@
   min-width: 0;
 }
 
+/* 当前楼层只读底稿。未加载面板脚本时也能阅读、复制。 */
+.hm-options {
+  margin: .8em 0;
+  padding: .5em 0;
+  border-block-start: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.hm-options[hidden] { display: none; }
+.hm-options option { display: block; padding: .35em 0; white-space: normal; }
+.hm-options:empty::after { content: '选项含特殊格式，可在楼层原文查看'; opacity: .75; }
+
 /* ───────────── 历史楼层的选项（只读） ───────────── */
 
 .hm-past {
