@@ -30,7 +30,8 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
     fs.mkdirSync(process.env.HEMINI_SHOTS,{recursive:true});
     // 诊断弹窗淡入后再截图，等待态的楼层截图不受影响。
     if (/^(?:18|19|20)-/.test(name)) {
-      await page.locator('#hemini-protocol-host dialog[open]').evaluate(async sheet=>{
+      const host = name.startsWith('20-') ? '#hemini-settings-host' : '#hemini-protocol-host';
+      await page.locator(host + ' dialog[open]').evaluate(async sheet=>{
         await Promise.allSettled(sheet.getAnimations({subtree:true})
           .filter(a=>a.effect?.getTiming().iterations!==Infinity).map(a=>a.finished));
       });
@@ -185,7 +186,8 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(calls.length,priorCalls+2);
   await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().open('health'));
   const noticeText=await page.locator('#hemini-protocol-host .detail').innerText();
-  assert(noticeText.includes('content_filter') && noticeText.includes('已请求工具') && !noticeText.includes('有正文'));
+  assert(noticeText.includes('content_filter') && noticeText.includes('已请求工具') &&
+    noticeText.includes('服务端拦截') && !noticeText.includes('有正文'));
   await shot('19-服务端结束标记');
   await page.locator('#hemini-protocol-host [data-p="close"]').click();
   console.log('有后文的道歉和非模板过滤说明保留原文，不重试、不记成功楼，解析器已还原。');
@@ -345,25 +347,33 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(await page.locator('#chat [data-hemini-deck]').count(),0);
   console.log('真实 MESSAGE_UPDATED 重绘后无代码围栏或 iframe，保护草稿、追加、填入、打戳和单次发送通过。');
   await page.waitForFunction(()=>window.__heminiPanelRuntime.getProtocol().snapshot().records[0]?.result?.ended);
-  const lab = () => page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().open('lab'));
-  const toggle = key => page.locator('#hemini-protocol-host [data-p="flag|'+key+'"]').click();
+  const settingButton = key => page.locator('#hemini-settings-host [data-act="'+key+'"]');
+  const tools = async () => {
+    await page.evaluate(()=>window.__heminiPanelRuntime.open());
+    await settingButton('tab|tools').click();
+  };
+  const toggle = key => settingButton('protocol|flag|'+key).click();
+  const closeTools = () => settingButton('close').click();
   const close = () => page.locator('#hemini-protocol-host [data-p="close"]').click();
-  await lab();
+  await tools();
+  assert.match(await page.locator('#hm-detail [data-setting="toolBody"] small').innerText(), /酒馆函数调用已开启/);
+  assert.equal(await page.locator('#hm-detail .sec-lbl').filter({hasText:/Neon/}).count(),1);
   // 生成结束后面板仍会刷新。一次读取当前四个开关，避免下一次取尺寸时复用已移除的按钮。
   const flags={toolBody:true,toolForms:true,toolContext:false,forwardEffort:true};
-  const shown=await page.locator('#hemini-protocol-host .detail').evaluate((body,keys)=>{
+  const shown=await page.locator('#hm-detail').evaluate((body,keys)=>{
+    body.querySelector('[data-setting="toolForms"]').scrollIntoView({block:'center',behavior:'instant'});
     const box=body.getBoundingClientRect();
     return keys.map(key=>{
-      const btn=body.querySelector('[data-p="flag|'+key+'"]'), rect=btn.getBoundingClientRect();
+      const btn=body.querySelector('[data-act="protocol|flag|'+key+'"]'), rect=btn.getBoundingClientRect();
       return [key,btn.getAttribute('aria-checked'),rect.height>0 && rect.top>=box.top && rect.bottom<=box.bottom];
     });
   },Object.keys(flags));
   assert.deepEqual(shown,Object.entries(flags).map(([key,on])=>[key,String(on),true]));
   await shot('20-工具正文开关');
   await toggle('toolBody');
-  assert(!await page.locator('#hemini-protocol-host [data-p="flag|toolForms"]').isEnabled());
-  assert(!await page.locator('#hemini-protocol-host [data-p="flag|toolContext"]').isEnabled());
-  await close();
+  assert(!await settingButton('protocol|flag|toolForms').isEnabled());
+  assert(!await settingButton('protocol|flag|toolContext').isEnabled());
+  await closeTools();
   assert.equal((await inspect()).config.toolBody,false);
   await page.evaluate(()=>{window.SillyTavern.getContext().chatCompletionSettings.reasoning_effort='max';});
   respond('桌上的时钟又响了一声。');
@@ -373,7 +383,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(calls.at(-1).custom_include_body,'reasoning_effort: high');
   assert.equal(direct.effort,'high');
   assert(direct.lcp?.providerChanged);
-  await lab();await toggle('forwardEffort');await toggle('toolBody');await close();
+  await tools();await toggle('forwardEffort');await toggle('toolBody');await closeTools();
   respond('桌上的时钟停了。','batch');
   const all=await generate('停一下。',true);
   assert.equal(all.channel.path,'tool');
@@ -394,7 +404,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   });
   const ask='看一眼窗边。',answer='她在桌边放下了一只茶壶。';
   assert.equal((await inspect()).config.toolContext,false);
-  await lab();await toggle('toolContext');await close();
+  await tools();await toggle('toolContext');await closeTools();
   respond(answer);
   const scoped=await generate(ask,true);
   const packed=calls.at(-1),ix=packed.messages.findIndex(m=>m.content===ask&&m.role==='user');
@@ -411,7 +421,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(saved().mes,answer);
   await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().open('health'));
   assert((await page.locator('#hemini-protocol-host .detail').innerText()).includes('本轮世界书 · 单独传递'));
-  await close();await lab();await toggle('toolContext');await close();
+  await close();await tools();await toggle('toolContext');await closeTools();
   respond('她朝窗外指了指。');
   const ordinary=await generate('再看一眼窗外。',true), rawRequest=calls.at(-1);
   assert.equal(ordinary.channel.path,'tool');

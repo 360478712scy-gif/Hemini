@@ -37,6 +37,44 @@ try {
     run('tests/run-tests.mjs');
   }
   if (flags.includes('--host') || flags.includes('--all')) run('tests/host-fixture.mjs');
+  if (flags.includes('--upgrade') || flags.includes('--all')) {
+    const test = path.join(temp,'tests/host-check.mjs'), src = fs.readFileSync(test,'utf8');
+    const split = "  const test = await generate('敲敲木窗。');";
+    assert.equal(src.split(split).length,2);
+    const prefix = src.slice(0,src.indexOf(split))
+      .replaceAll('Hemini-Test','Hemini-1.0.1')
+      .replace("const preset = read(path.join(root, 'dist/Hemini-' + ver + '.json'));", `
+const preset = read(path.join(root, 'previous.json')),seen=[];
+preset.temperature=0.77;
+preset.function_calling=false;
+preset.prompts.push({identifier:'hm_custom_upgrade',name:'自定义测试',enabled:true,content:'示例',role:'system'});
+preset.prompt_order.forEach(o=>o.order.push({identifier:'hm_custom_upgrade',enabled:true}));`)
+      .replace('if (process.env.HEMINI_SWITCH_TEST) await page.waitForFunction','if (true) await page.waitForFunction')
+      .replace('if (u.origin !== url) {', `if (u.origin !== url) {
+    const f=path.basename(u.pathname);
+    if (u.hostname==='raw.githubusercontent.com' && u.pathname==='/360478712scy-gif/Hemini/main/'+f &&
+        ['manifest.json','Hemini-'+ver+'.json'].includes(f)){
+      seen.push(f);
+      return route.fulfill({path:path.join(root,'dist',f),contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'}});
+    }`)
+      .replace('calls.push(d);', `calls.push(d);
+    if(d.tools?.some(t=>t.function?.name==='soliumbra_reply'))return sendTool(route,d,'风吹进了屋子。','normal');`);
+    for (const file of ['upgrade-host.mjs','host-cases.mjs']) fs.copyFileSync(local('tests',file),path.join(temp,'tests',file));
+    fs.writeFileSync(test, `import {testUpgrade} from './upgrade-host.mjs';
+import {sendTool} from './host-cases.mjs';
+` + prefix + `
+  await testUpgrade({page,data,root,seen,calls,generate,ver});
+} finally {await browser.close()}
+`);
+    for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
+      ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a']]) {
+      const older=read('../../Hemini-'+from+'.json');
+      assert.equal(hash(older),expected);
+      fs.writeFileSync(path.join(temp,'previous.json'), older);
+      execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',env:{...process.env,HEMINI_UPGRADE_FROM:from}});
+    }
+    fs.writeFileSync(test,src);
+  }
   if (flags.includes('--switch') || flags.includes('--all')) {
     // 使用仓库上次正式发布的原件。先核对指纹，再放入隔离酒馆。
     const previous = read('../../Hemini-1.0.1.json');

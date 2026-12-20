@@ -10,6 +10,7 @@
 // 5. 写出 dist/（单独导入用的正则 JSON）和 preview/（离线预览数据）。
 
 import fs from 'node:fs';
+import { applyLayout } from './panel-layout.mjs';
 import vm from 'node:vm';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -1124,7 +1125,7 @@ preset.reasoning_effort = 'auto';
 preset.function_calling = true;
 const panelScript = preset.extensions?.tavern_helper?.scripts?.[0];
 must(!!panelScript && typeof panelScript.content === 'string', '底稿里找不到酒馆助手设置面板脚本（extensions.tavern_helper.scripts[0]）');
-panelScript.content = patchPanel(panelScript.content);
+panelScript.content = applyLayout(patchPanel(panelScript.content));
 panelScript.button = { enabled: false, buttons: [] };
 panelScript.info = `Hemini ${VER.version} 潮痕设置面板（正文底栏齿轮 / 魔法棒扩展菜单 / /hemini）`;
 
@@ -1143,7 +1144,7 @@ panelScript.content = rename(panelScript.content);
   must(pc.endsWith(tail), '设置面板：脚本结尾不是 })();，没法接入扩展模块');
   must(!pc.includes('GUIDE_HOST_ID'), '设置面板：底稿里已经有一份新手引导了');
   must(!pc.includes('UPDATE_AUTO_KEY'), '设置面板：底稿里已经有一份自动更新模块了');
-  const modules = ['scroll', 'options', 'reasoning-view', 'guide', 'updater', 'stamp', 'context', 'response', 'stream', 'retry', 'advanced', 'diagnostics', 'history', 'protocol-ui'];
+  const modules = ['scroll', 'options', 'reasoning-view', 'guide', 'function-calling', 'updater', 'stamp', 'context', 'response', 'stream', 'retry', 'advanced', 'diagnostics', 'history', 'protocol-ui'];
   const stamp = vm.runInNewContext(read('src/stamp.js') + '\nheminiStamp');
   const signatures = Object.fromEntries(preset.prompts.filter(p => p.content).map(p => [p.identifier, stamp(p.content)]));
   const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>

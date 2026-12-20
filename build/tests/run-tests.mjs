@@ -588,8 +588,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   clickAct('r18lv|0');
   check(!detail.innerHTML.includes('data-act="r18lv|0"') && foot.innerHTML.includes('已同步'), '全部关闭只清空当前五项');
 
-  // 思考页：65535 滑块 + 模型原生思考强度 + 关闭模型思考全换思维链
-  clickAct('tab|engine');
+  // 阅读页的原生思考显示与生成页的模型参数分别生效。
+  clickAct('tab|reader');
   const nativeView = win.document.head.getElementById('hemini-native-view');
   const nativeHidden = () => nativeView?.parentNode === win.document.head;
   const switchHidden = () => /aria-checked="true" aria-label="隐藏酒馆原生思考" data-act="hideNativeReasoning"/.test(detail.innerHTML);
@@ -602,6 +602,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   clickAct('hideNativeReasoning');
   check(switchHidden() && nativeHidden() && storage.get('hemini-hide-native-reasoning-v1') === '1' &&
     paramsBeforeView === JSON.stringify(oai), '原生框开关不动模型请求、提示词和其他显示选项');
+  clickAct('tab|engine');
   check(detail.innerHTML.includes('推荐 65535') && detail.innerHTML.includes('max="65535"') && foot.innerHTML.includes('已同步'),
     '默认参数：思考页应显示「推荐 65535」且滑块在 65535 时无多余待保存差值');
   check(detail.innerHTML.includes('关闭模型思考 · 全换思维链') && detail.innerHTML.includes('data-act="cotonly"') && detail.innerHTML.includes('模型原生思考强度') && detail.innerHTML.includes('data-act="re|high"'),

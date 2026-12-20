@@ -1,7 +1,7 @@
 // 潮痕 · 请求回执。沿用设置页票根、文字、纸纹与滑块，最长相同前缀用一把刻尺表示。
 function createProtocolUI() {
   const id = 'hemini-protocol-host';
-  const tabs = { health: '本轮诊断', packet: '消息预览', routing: '资料去向', lab: '实验室' };
+  const tabs = { health: '本轮诊断', packet: '消息预览', routing: '资料去向' };
   const modes = { full: '满血', lite: '兼容', off: '原生' };
   const levels = { off: '关闭', light: '轻度', standard: '标准', deep: '深度' };
   const reasons = { unknown: '未提供', stop: '正常结束', length: '达到上限', blocked: '服务端拦截',
@@ -50,27 +50,69 @@ function createProtocolUI() {
 
   const oldScriptNotice = () => HeminiToolBody?.legacyActive(adapter.getST()) ?
     '旧版独立脚本仍在运行，可能接管当前预设。请保存草稿，等本轮结束后刷新酒馆。' : '';
-  function section(locked) {
+  function section(locked, page = 'engine') {
     const { records, config: c, connected } = api.snapshot(true), r = records[0];
-    const disable = locked ? ' disabled' : '';
-    const selection = k => k === 'clean' && c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c[k];
-    const seg = (field, labels, title) => '<div class="seg-switch" role="group" aria-label="' + title + '">' +
-      Object.entries(labels).map(([v, txt]) => '<button type="button" class="seg-chip" aria-pressed="' +
-        (selection(field) === v) + '" data-act="protocol|' + field + '|' + v + '"' +
-        (field === 'clean' && (c.mode === 'off' || v === 'deep' && c.mode !== 'full') ? ' disabled' : disable) + '>' + txt + '</button>').join('') + '</div>';
-    const action = (a, text) => '<button type="button" class="quiet" data-act="protocol|' + a + '"' + disable + '>' + text + '</button>';
-    const desc = !connected ? '当前客户端沿用原生发送。' : c.mode === 'off' ? '沿用原生发送，保留原有正则和总结。' :
-      c.mode === 'lite' ? '只清理旧楼、隔离后台，停用实验功能。' : '按场景选择卡片资料，保留已收到的正文。';
-    const status = oldScriptNotice() || (c.mode === 'off' ? '原生发送' :
-      [channelName(r),label(r),r?.lcp ? '开头相同 ' + r.lcp.percent + '%' : ''].filter(Boolean).join(' · '));
-    const retryLimit = '只有中英文模板道歉或已识别的 PG 提示时，在同一楼自动重抽。PG Gemini 最多两次，其他连接一次，可能额外计费。可左滑查看原回复。普通连接等 12 秒，PG 流式无数据等 20 秒，有数据等 40 秒。' +
-      (c.toolBody ? '工具正文有回传时，两次合计最多等 120 秒出字。' : '');
-    return line('本轮状态', status, '<div class="foot-acts">' + action('open|health', '本轮诊断') +
-        action('open|lab', '实验室') + '</div>', true) +
-      line('协议模式', desc, seg('mode', modes, '协议模式'), true) +
-      line('旧楼清理', c.mode === 'off' ? '原生模式下暂停。' : c.mode === 'lite' ? '只改发送副本，兼容模式最多清理到标准档。' : '只改发送副本。深度会去掉旧摘要。', seg('clean', levels, '旧楼清理'), true) +
-      line('道歉自动重试', c.mode === 'full' ? retryLimit : '仅在满血模式生效。',
-        toggleSwitch('protocol|flag|apologyRetry', c.mode === 'full' && c.apologyRetry, '道歉自动重试', locked || c.mode !== 'full'));
+    const full = c.mode === 'full', off = c.mode === 'off';
+    const title = s => '<h3 class="sec-lbl">' + esc(s) + '<span class="tag teal">即时</span></h3>';
+    const row = (key, desc, control, stack) => '<div data-setting="' + key + '">' +
+      line(titleOf(key), desc, control, stack) + '</div>';
+    const action = (name, text) => '<button type="button" class="quiet" data-act="protocol|' + name + '"' +
+      (locked ? ' disabled' : '') + '>' + esc(text) + '</button>';
+    const seg = (name, items, value, disabled = false) =>
+      '<div class="seg-switch" role="group" aria-label="' + esc(titleOf(name === 'mode' ? 'protocol' : 'clean')) + '">' +
+      Object.entries(items).map(([k, v]) => '<button type="button" class="seg-chip" aria-pressed="' +
+        (value === k) + '" data-act="protocol|' + name + '|' + k + '"' +
+        (locked || disabled || (name === 'clean' && k === 'deep' && !full) ? ' disabled' : '') + '>' + esc(v) + '</button>').join('') + '</div>';
+    const flag = (key, id = key, disabled = !full, desc = hintOf(id)) =>
+      row(id, desc, toggleSwitch('protocol|flag|' + key, !!c[key], titleOf(id), locked || disabled));
+
+    if (page === 'engine') {
+      const status = oldScriptNotice() || (!connected ? '当前客户端沿用原生发送。' : off ? '原生发送' :
+        [channelName(r), label(r), r?.lcp ? '开头相同 ' + r.lcp.percent + '%' : ''].filter(Boolean).join(' · '));
+      return row('receipt', status, action('open|health', '查看详情')) + title('回复异常时') +
+        flag('apologyRetry', 'retry', !full, full ?
+          '只收到中英文模板道歉或特定 PG 提示时，在同一楼重试。PG Gemini 最多两次，其他连接一次，可能额外计费。左滑可查看原回复。' :
+          '请先在「更多」将消息整理设为「满血」。') +
+        (full && c.apologyRetry ? '<p class="sec-note">重试等首字，普通连接最多等 12 秒。PG 流式无数据时等 20 秒，已有数据时等 40 秒。' +
+          (c.toolBody ? '工具开始回传后，两次重试共用 120 秒的等待时间。' : '') + '</p>' : '');
+    }
+    if (page === 'memory') {
+      const clean = c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c.clean;
+      const desc = off ? '原生模式下沿用酒馆设置。' :
+        hintOf(({ off:'cleanupOff', light:'cleanupLight', standard:'cleanupStandard', deep:'cleanupDeep' })[clean]) +
+        (full ? '原始对话不变。' : '兼容模式最多清理到标准档。');
+      return title('发给模型的内容') + row('clean', desc, seg('clean', levels, off ? 'off' : clean, off), true);
+    }
+    if (page !== 'tools') return '';
+    const desc = off ? '沿用酒馆设置，保留原有正则和总结。' :
+      full ? '按场景选取角色资料，支持工具正文和自动重试。' : '只清理旧消息、分离后台任务。';
+    let tool = '';
+    if (Object.hasOwn(c, 'toolBody')) {
+      const calling = adapter.getST()?.chatCompletionSettings?.function_calling;
+      const state = calling === true ? '酒馆函数调用已开启。' : calling === false ? '酒馆函数调用已关闭。' : '未能读取酒馆的函数调用设置。';
+      const notice = oldScriptNotice();
+      tool = title('工具调用') +
+        flag('toolBody', 'toolBody', !full, state + (full ? '' : '需将消息整理设为「满血」。') +
+          '适用于 PG Gemini 自定义流式连接。部分渠道会一次显示全文，可能多用一些输出额度。') +
+        (calling === false ? line('启用酒馆工具', '会启用当前预设的酒馆函数调用。', action('enableCalling', '开启函数调用'), true) : '') +
+        (notice ? '<p class="sec-note">' + esc(notice) + '</p>' : '') +
+        title('PG Gemini 4 Neon 专用') +
+        flag('toolForms', 'toolForms', !full || !c.toolBody || c.clean === 'off',
+          '将开场表单与填写内容配对发送，省去样式和脚本。需开启工具正文，并在「记忆」启用「省略旧内容」。') +
+        flag('toolContext', 'toolContext', !full || !c.toolBody,
+          '将紧跟你发言、标为用户消息的世界书单独传给工具。需开启工具正文，可能增加等待时间。') +
+        flag('forwardEffort', 'forwardEffort', !full,
+          '普通回复和工具正文都可使用手选档位。自动档不改动，最高档按 high 发送。');
+    }
+    return title('对话处理') + row('protocol', desc, seg('mode', modes, c.mode), true) +
+      flag('isolate', 'isolate', off) +
+      (full ? flag('context') + (c.context ? flag('retrieval') : '') : '') + tool +
+      '<details class="fold" data-fold="advanced"><summary><span>进阶功能</span><small>顺序与卡片适配</small></summary><div class="fold-body">' +
+      (full ? Object.entries(HeminiAdvanced.switches).filter(([key]) => key !== 'retrieval')
+        .map(([key, entry]) => flag(key, key, false, entry[1])).join('') :
+        '<p class="sec-note">切换为满血模式后可调整进阶功能。</p>') +
+      row('protocolReset', '还原消息整理、工具调用和重试等本机偏好，保留酒馆开关与剧情档案。', action('defaults', '还原')) +
+      '</div></details>';
   }
 
   function scale(percent) {
@@ -145,35 +187,16 @@ function createProtocolUI() {
         plan.selected.map(x => field(x.name || kinds[x.type], [({ brief: '简档', standard: '常规', full: '完整' })[x.level],
           x.cost + ' Token', x.reasons.join('、')].filter(Boolean).join(' · '))).join('') : note('本轮沿用酒馆原生资料。'));
   }
-  function laboratory(state) {
-    const cfg = state.config, full = cfg.mode === 'full';
-    const flag = (k, desc, lock) => line(desc[0], desc[1], sw('flag|' + k, cfg[k], desc[0], lock));
-    const tool = !Object.hasOwn(cfg,'toolBody') ? '' : head('工具调用') +
-      flag('toolBody', ['工具正文', '用一次工具调用接收整篇回复，格式可能更稳。部分连接要等一两分钟甚至更久才显示全文，也可能用掉更多输出额度。'], !full) +
-      flag('toolForms', ['识别开场表单', '仅 Neon。核对开场、提交和世界书后，把表单和填写内容配对发送，省去样式和脚本。原页面不变。'], !full || !cfg.toolBody || cfg.clean === 'off') +
-      flag('toolContext', ['单独传递世界书', '仅 Neon，默认关。把紧跟你发言、被标为用户消息的世界书单独传给工具，可能增加等待时间。关闭后仍用工具接收正文。'], !full || !cfg.toolBody) +
-      flag('forwardEffort', ['传递手选思考强度', '让 Neon 直出和工具正文都能用手选档位。自动档不改动，最大档按 high 发送。'], !full) +
-      note('仅适配 PG Gemini 自定义流式连接。需要在酒馆开启函数调用。关闭工具正文后，其他插件工具仍由酒馆管理。');
-    return tool + head('常规设置') +
-      (full ? '' : note('满血模式可用全部选项。' + (cfg.mode === 'off' ? '原生模式已暂停协议。' : '兼容模式只保留清理和隔离。'))) +
-      flag('isolate', ['后台隔离', '减少总结、代写和变量提取受到的干扰。依赖预设文风的后台任务也会失去这些规则。'], cfg.mode === 'off') +
-      flag('context', ['按场景选资料', '从卡片提供的公开资料里挑选相关内容。空间不足时会跳过部分条目。'], !full) +
-      flag('retrieval', ['优先相关条目', cfg.context ? '按卡片提供的相关度调整顺序，可能挤掉排在后面的资料。无需联网。' : '先开启「按场景选资料」。'], !full || !cfg.context) +
-      line('副模型总结', '在剧情档案里选模型，调用另计费用。', btn('summary', '打开档案')) +
-      head('实验功能 · 默认关闭') +
-      Object.entries(HeminiAdvanced.switches).filter(([k]) => k !== 'retrieval').map(([k, desc]) => flag(k, desc, !full)).join('') +
-      '<p class="foot-note">缺少适配或出现冲突时，沿用原生发送。</p>';
-  }
   function draw(keep) {
     if (!root) return;
     const state = api.snapshot(), r = state.records[index], body = root.querySelector('.detail');
     const scroll = keep ? body.scrollTop : 0;
     const focus = root.activeElement?.dataset?.p;
-    root.querySelector('.hd-meta').textContent = tab === 'lab' ? '实验室 · 本机设置即时生效' : '本地记录 · 最近三次';
+    root.querySelector('.hd-meta').textContent = '本地记录 · 最近三次';
     const unfolded = keep ? [...body.querySelectorAll('details[open]')].map(d => d.querySelector('summary')?.textContent) : [];
     for (const b of root.querySelectorAll('.p-tabs button')) b.setAttribute('aria-pressed', String(b.dataset.p === 'tab|' + tab));
-    const warning = tab === 'health' || tab === 'lab' ? oldScriptNotice() : '';
-    body.innerHTML = (warning ? note(warning) : '') + (tab === 'lab' ? laboratory(state) : tab === 'packet' ? packet(r, state) :
+    const warning = tab === 'health' ? oldScriptNotice() : '';
+    body.innerHTML = (warning ? note(warning) : '') + (tab === 'packet' ? packet(r, state) :
       tab === 'routing' ? routing(r, state) : r ? health(r) :
       '<div class="p-status"><h3>' + (state.config.mode === 'off' ? '原生发送' : '等待发言') + '</h3></div>' +
       note(state.config.mode === 'off' ? '协议已暂停。' : state.connected ?
@@ -181,8 +204,7 @@ function createProtocolUI() {
     const pre = body.querySelector('pre');
     if (pre && r?.preview) pre.textContent = JSON.stringify(r.preview, null, 2);
     for (const d of body.querySelectorAll('details')) if (unfolded.includes(d.querySelector('summary')?.textContent)) d.open = true;
-    root.querySelector('.p-foot').innerHTML = tab === 'lab' ? '<span class="p-meta">调整立即生效</span>' + btn('defaults', '恢复推荐设置') :
-      state.records.length ? '<div class="foot-summary"><div class="seg-switch" role="group" aria-label="发包记录">' +
+    root.querySelector('.p-foot').innerHTML = state.records.length ? '<div class="foot-summary"><div class="seg-switch" role="group" aria-label="发包记录">' +
       state.records.map((rec, i) => btn('round|' + i, i ? '前 ' + i + ' 次' : '最近', 'seg-chip', 'aria-pressed="' + (index === i) + '"')).join('') +
       '</div></div>' + (state.anchorPending ? '<span class="p-live" role="status">下轮重建基线</span>' : btn('reset', '重建基线')) : '';
     body.scrollTop = scroll;

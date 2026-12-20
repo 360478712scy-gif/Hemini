@@ -37,8 +37,8 @@ function renderIntimate(locked, draft) {
     '</button>'
   ).join('');
 
-  function row(act, checked, title, desc) {
-    return '<div class="set-row">' +
+  function row(act, checked, title, desc, key) {
+    return '<div class="set-row" data-setting="' + key + '">' +
       '<div class="set-copy"><span class="set-title"><b>' + esc(title) + '</b></span><small>' + esc(desc) + '</small></div>' +
       toggleSwitch(act, !!checked, title, locked) +
     '</div>';
@@ -49,12 +49,12 @@ function renderIntimate(locked, draft) {
       (lv === 0 ? '' : '<button type="button" class="plain sm grave sec-act" data-act="r18lv|0"' + (locked ? ' disabled' : '') + '>全部关闭</button>') +
     '</div>' +
     '<p class="sec-note">底栏数字切换整套组合。这里逐项调整，保存后生效。</p>' +
-    row('prompt|hemini_r18_base', p.hemini_r18_base, 'R18 底座', '单开底座时底栏也亮 0。点 0 会全部关闭。') +
+    row('prompt|hemini_r18_base', p.hemini_r18_base, 'R18 底座', '单开底座时底栏也亮 0。点 0 会全部关闭。', 'intBase') +
     '<div class="sec-lbl">描写风格 · 可多选</div>' +
-    '<div class="mode-list" role="group" aria-label="描写风格">' + cards + '</div>' +
+    '<div class="mode-list" data-setting="intChoices" role="group" aria-label="描写风格">' + cards + '</div>' +
     (p.hemini_r18_gear_1_slow && p.hemini_r18_gear_2_conquest ?
       '<p class="sec-note">「慢火」和「强势」对节奏的要求不同。可以保留混搭，想让节奏更稳定时选一个即可。</p>' : '') +
-    row('prompt|hemini_r18_bdsm', p.hemini_r18_bdsm, '当前组合 · BDSM', '保存后写入当前预设，不改变快捷档偏好。') +
+    row('prompt|hemini_r18_bdsm', p.hemini_r18_bdsm, '当前组合 · BDSM', '保存后写入当前预设，不改变快捷档偏好。', 'intBdsm') +
     '<div class="sec-lbl">底栏快捷档<span class="tag">仅本机</span></div>' +
-    row('r18bdsm', draft.bdsmPref, '快捷 3 档包含 BDSM', '保存后，下次点底栏 3 时生效。当前组合不变。');
+    row('r18bdsm', draft.bdsmPref, '快捷 3 档包含 BDSM', '保存后，下次点底栏 3 时生效。当前组合不变。', 'intPref');
 }

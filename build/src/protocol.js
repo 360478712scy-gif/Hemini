@@ -611,6 +611,11 @@ const protocolEngine = (() => {
     for (const ev of ['MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED']) listen(ctx, ev, stream.clear);
   }
   function action(name, arg) {
+    if (name === 'enableCalling') {
+      return heminiCalling.enable().then(ok => {
+        if (!runtimeDisposed) notifyPanelToast(ok ? '当前预设已开启函数调用。' : '未能确认保存，请检查酒馆的「启用函数调用」。', !ok);
+      });
+    }
     if (name === 'mode') setConfig({ mode: arg });
     else if (name === 'clean') setConfig({ clean: arg });
     else if (name === 'reset') { reanchor(); anchorPending = true; refresh(); }
@@ -629,7 +634,7 @@ const protocolEngine = (() => {
       connected: !!ctxNow()?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY }));
   }
   const api = { start, action, snapshot, setConfig, reanchor, offerContext, reportTransport,
-    getConfig: () => ({ ...config }), renderSection: locked => ui.section(locked),
+    getConfig: () => ({ ...config }), renderSection: ui.section,
     open: tab => ui.open(tab), close: () => ui.close() };
   ui.connect(api);
   cleanupFns.push(() => {

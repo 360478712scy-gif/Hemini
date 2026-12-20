@@ -13,7 +13,12 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   });
   const open=target=>page.evaluate(t=>window.__heminiPanelRuntime.getProtocol().open(t),target);
   const btn=key=>page.locator('#hemini-protocol-host [data-p="'+key+'"]');
-  const toggle=()=>btn('flag|toolForms').click();
+  const control=key=>page.locator('#hemini-settings-host [data-act="'+key+'"]');
+  const tools=async()=>{
+    await page.evaluate(()=>window.__heminiPanelRuntime.open());
+    await control('tab|tools').click();
+  };
+  const form=control('protocol|flag|toolForms');
   const init=await page.evaluate(async({opening,worldText})=>{
     const c=SillyTavern.getContext(),p=window.__heminiPanelRuntime.getProtocol();
     Object.assign(c.chatCompletionSettings,{chat_completion_source:'custom',custom_model:'pg-gemini-4-neon',
@@ -33,10 +38,10 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
     p.action('capture');
     return p.getConfig();
   },{opening,worldText});
-  await open('lab');assert(await btn('flag|toolForms').isEnabled());
+  await tools();assert(await form.isEnabled());
   assert.equal(init.toolForms,true,'新安装默认识别符合条件的开场表单');
   assert((await inspect()).config.toolForms);
-  await btn('close').click();
+  await control('close').click();
   const verify=(packet,r)=>{
     const items=packet.messages, index=items.findIndex(m=>m.tool_calls?.[0]?.function?.name==='soliumbra_reply');
     assert(index>0,JSON.stringify([r?.channel,items.map(m=>[m.role,m.content?.length])]));
@@ -94,12 +99,12 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   await page.evaluate(async()=>{await SillyTavern.getContext().reloadCurrentChat()});
   const reloaded=await state();assert.equal(reloaded.first,opening);assert.equal(reloaded.player,submission);
   assert.equal(reloaded.last,'她递来一份菜单。');assert.equal(reloaded.len,5);
-  await open('lab');await toggle();assert(!(await inspect()).config.toolForms);await btn('close').click();
+  await tools();await form.click();assert(!(await inspect()).config.toolForms);await control('close').click();
   await page.evaluate(()=>SillyTavern.getContext().chat.splice(1));
   respond('普通发送。');const off=await generate(submission,true);
   assert(!off.channel.form);assert(calls.at(-1).messages.some(m=>m.content===submission&&m.role==='user'));
   assert.equal((await state()).last,'普通发送。');
-  await open('lab');await toggle();await btn('close').click();
+  await tools();await form.click();await control('close').click();
   await page.evaluate(()=>SillyTavern.getContext().chat.splice(1));respond('普通聊天。');
   const plain=await generate('只打个招呼。',true);
   assert(!plain.channel.form);assert(calls.at(-1).messages.some(m=>m.role==='user'&&m.content==='只打个招呼。'));

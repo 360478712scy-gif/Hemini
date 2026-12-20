@@ -679,10 +679,16 @@ const updaterEngine = (() => {
       W.localStorage.removeItem(UPDATE_JUST_KEY);
       const info = JSON.parse(raw);
       if (!info || info.to !== PRESET_VER) return;
-      if (Date.now() - Number(info.at || 0) > 60000) return;
+      const age = Date.now() - Number(info.at);
+      if (!Number.isFinite(age) || age < 0 || age > 60000) return;
       const prefix = info.mode === 'auto' ? 'Hemini 已自动更新至 v' : 'Hemini 已更新至 v';
-      const msg = prefix + PRESET_VER + '（开关与参数已保留）';
-      try { W.toastr && W.toastr.success(msg, 'Hemini'); } catch { }
+      // 先等本次脚本完成注册，再检查用户是否关闭了工具正文。回执只消费一次。
+      Promise.resolve().then(async () => {
+        const changed = typeof info.from === 'string' && info.from && await heminiCalling.enable(info.from);
+        if (runtimeDisposed) return;
+        const msg = prefix + PRESET_VER + (changed ? '，已为当前预设开启函数调用。' : '。');
+        try { W.toastr?.success(msg, 'Hemini'); } catch { }
+      });
     } catch { }
   }
 

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-const updated = 'Hemini-1.1.0';
+const updated = 'Hemini-' + JSON.parse(fs.readFileSync(new URL('../version.json', import.meta.url), 'utf8')).version;
 const streaming = process.env.HEMINI_SWITCH_TEST === 'stream';
 const noRenderer = process.env.HEMINI_SWITCH_TEST === 'no-renderer';
 const target = '#chat .mes.last_mes .mes_text';

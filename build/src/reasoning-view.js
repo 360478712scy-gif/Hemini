@@ -98,7 +98,7 @@ const nativeReasoningView = (() => {
     const desc = hidden
       ? '隐藏「思考中……」和酒馆原生记录，保留 Hemini 思维链。仅在本浏览器生效。'
       : '沿用酒馆的显示设置。能看到哪些记录取决于模型返回的内容。';
-    return '<div class="set-row"><div class="set-copy"><span class="set-title"><b>' + title +
+    return '<div class="set-row" data-setting="native"><div class="set-copy"><span class="set-title"><b>' + title +
       '</b><span class="tag">立即生效</span></span><small>' + desc + '</small></div>' +
       toggleSwitch('hideNativeReasoning', hidden, title, locked) + '</div>';
   }
@@ -116,5 +116,5 @@ const nativeReasoningView = (() => {
       'MESSAGE_REASONING_EDITED', 'MESSAGE_REASONING_DELETED']) on(name, updateMessage);
   }
   sync();
-  return { row, toggle, sync };
+  return { row, toggle, sync, available };
 })();

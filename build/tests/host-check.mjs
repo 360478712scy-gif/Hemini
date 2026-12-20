@@ -182,17 +182,36 @@ try {
       const b = d.getBoundingClientRect();
       const footer = d.querySelector('.modal-foot')?.getBoundingClientRect();
       return { fits: (!footer || footer.bottom <= b.bottom + 1) && b.left >= -1 && b.right <= innerWidth + 1 && b.top >= -1 && b.bottom <= innerHeight + 1,
-        spill: [d, ...d.querySelectorAll('.p-tabs,.modal-foot,.detail,.set-row,.p-row,.g-sheet,.p-scale,.p-caption')].filter(x => x.scrollWidth > x.clientWidth + 2).map(x => x.className) };
+        spill: [d, ...d.querySelectorAll('.p-tabs,.modal-foot,.detail,.set-row,.p-row,.g-sheet,.p-scale,.p-caption,.scheme-grid,.ruler-grid,.staff,.style-row,.seg-switch,.lab-search,.lab-results')].filter(x => x.scrollWidth > x.clientWidth + 2).map(x => x.className) };
     });
     assert(data.fits && !data.spill.length, name + JSON.stringify(data));
     await page.screenshot({ path: path.join(shots, name + '.png') });
   };
   await page.evaluate(async () => await window.__heminiPanelRuntime.open());
-  await action('tab|tools'); await action('theme|dark'); await action('tab|engine');
+  const sections = ['narrative','style','intimate','memory','reader','engine','tools'];
+  const control = cmd => page.locator('#hemini-settings-host [data-act="' + cmd + '"]');
+  const checkPages = async label => {
+    assert.deepEqual(await page.locator('#hemini-settings-host .staff-tab').evaluateAll(tabs =>
+      tabs.map(t => t.dataset.act)), sections.map(name => 'tab|' + name));
+    for (const name of sections) {
+      await action('tab|' + name);
+      assert.equal(await control('tab|' + name).getAttribute('aria-current'), 'page');
+      assert.equal(await page.locator('#hm-detail .banner.warn').count(), 0, name);
+      assert(await page.locator('#hm-detail button:visible').count() > 0, name);
+      assert.equal(await control('protocol|models').count(), 0, '未引入实验版检索模型');
+      await shot(label + '-' + name);
+    }
+    assert(await control('checkUpdate').isEnabled() && await control('checkUpdate').isVisible());
+    assert(await control('toggleAutoUpdate').isVisible());
+    assert(await control('openGuide').isVisible());
+  };
+  await action('tab|reader'); await action('theme|dark'); await checkPages('桌面');
+  await action('tab|engine');
   await shot('01-设置-深色');
-  const bodyText=await page.locator('#hm-detail').innerText();
-  assert(bodyText.indexOf('思维链')>=0 && bodyText.indexOf('采样参数')>bodyText.indexOf('思维链') &&
-    bodyText.indexOf('协议与上下文')>bodyText.indexOf('采样参数'));
+  const engineOrder = await page.locator('#hm-detail').evaluate(body =>
+    [...body.querySelectorAll('[data-act],[data-param]')].map(el => el.dataset.act || el.dataset.param)
+      .filter(k => ['protocol|open|health','protocol|flag|apologyRetry','prompt|hemini_slate_cot','openai_max_tokens','temperature','top_p'].includes(k)));
+  assert.deepEqual(engineOrder, ['protocol|open|health','protocol|flag|apologyRetry','prompt|hemini_slate_cot','openai_max_tokens','temperature','top_p']);
   await bottom('#hm-detail');
   await shot('01b-设置底部-深色');
   await action('protocol|open|health');
@@ -205,26 +224,49 @@ try {
   await diagAction('capture'); assert(!(await inspect()).capture);
   await diagAction('tab|routing');
   await shot('03-资料-深色');
-  await diagAction('tab|lab');
-  assert((await page.locator('#hemini-protocol-host .hd-meta').innerText()).includes('实验室'));
+  assert.equal(await page.locator('#hemini-protocol-host [data-p="tab|lab"]').count(), 0);
   assert.equal(await page.locator('#hemini-protocol-host dialog').evaluate(d=>d.offsetHeight),protocolHeight);
-  const hasTool = preset.function_calling === true;
-  assert.equal(await page.locator('[data-p="flag|toolBody"]').count(),Number(hasTool));
-  if (hasTool) {
-    await diagAction('flag|toolBody');assert(!(await inspect()).config.toolBody && (await inspect()).config.forwardEffort);
-    await diagAction('flag|forwardEffort');assert(!(await inspect()).config.forwardEffort);
-    await diagAction('flag|forwardEffort');await diagAction('flag|toolBody');
-    assert((await inspect()).config.toolBody);
-  }
-  await diagAction('flag|retrieval'); assert(!(await inspect()).config.retrieval);
-  await diagAction('flag|retrieval'); assert((await inspect()).config.retrieval);
-  await shot('04-高级-深色');
   await bottom('#hemini-protocol-host .detail');
-  await shot('04b-实验室底部-深色');
   await page.waitForTimeout(125);
   await diagAction('close');
   assert.equal(await page.evaluate(() => document.activeElement?.shadowRoot?.activeElement?.dataset.act), 'protocol|open|health');
-  await action('tab|tools'); await action('theme|light'); await action('tab|engine');
+  await action('tab|memory');
+  for (const clean of ['light','standard']) {
+    await action('protocol|clean|' + clean);
+    assert.equal((await inspect()).config.clean, clean);
+  }
+  await action('tab|tools');
+  assert.equal(preset.function_calling, true);
+  const toolCopy = page.locator('#hm-detail [data-setting="toolBody"] small');
+  assert.match(await toolCopy.innerText(), /函数调用已开启/);
+  assert.equal(await control('protocol|enableCalling').count(), 0);
+  // 在隔离副本内模拟用户只关闭本机的原生开关。进入页面不应擅自重新勾选。
+  await action('tab|reader');
+  await page.evaluate(() => {
+    const box = document.querySelector('#openai_function_calling');
+    box.checked = false;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await action('tab|tools');
+  assert.match(await toolCopy.innerText(), /函数调用已关闭/);
+  const callsBeforeSetting = calls.length;
+  await action('protocol|enableCalling');
+  await control('protocol|enableCalling').waitFor({ state: 'detached' });
+  assert.match(await toolCopy.innerText(), /函数调用已开启/);
+  assert(await page.evaluate(() => document.querySelector('#openai_function_calling').checked &&
+    window.SillyTavern.getContext().chatCompletionSettings.function_calling));
+  assert.equal(calls.length, callsBeforeSetting);
+  await action('protocol|flag|toolBody');assert(!(await inspect()).config.toolBody && (await inspect()).config.forwardEffort);
+  await action('protocol|flag|forwardEffort');assert(!(await inspect()).config.forwardEffort);
+  await action('protocol|flag|forwardEffort');await action('protocol|flag|toolBody');
+  assert((await inspect()).config.toolBody);
+  await action('protocol|flag|retrieval'); assert(!(await inspect()).config.retrieval);
+  await action('protocol|flag|retrieval'); assert((await inspect()).config.retrieval);
+  await page.locator('#hm-detail [data-fold="advanced"] summary').click();
+  await shot('04-高级-深色');
+  await bottom('#hm-detail');
+  await shot('04b-更多底部-深色');
+  await action('tab|reader'); await action('theme|light'); await action('tab|engine');
   await shot('05-设置-浅色');
   await action('protocol|open|health'); await shot('06-诊断-浅色');
   await diagAction('close');
@@ -234,20 +276,29 @@ try {
   await shot('06b-亲密-500');
   await bottom('#hm-detail');await shot('06c-亲密底部-500');
   await action('tab|engine');await shot('06d-设置-500');
-  await action('protocol|open|lab');await shot('06e-实验室-500');
-  await bottom('#hemini-protocol-host .detail');await shot('06f-实验室底部-500');
-  await diagAction('close');
+  await action('tab|tools');await shot('06e-更多-500');
+  await bottom('#hm-detail');await shot('06f-更多底部-500');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#hm-detail').evaluate(d=>d.scrollTop=0);
+  await checkPages('手机');
+  await action('find');
+  const find = page.locator('#hm-detail [data-find]');
+  await find.fill('工具正文');
+  await shot('17-搜索-手机');
+  await action('jump|tools|toolBody');
+  assert.equal(await page.locator('#hm-detail .lab-located').getAttribute('data-setting'), 'toolBody');
+  await action('find'); await find.fill('温度'); await find.press('Enter');
+  assert(await page.locator('#hm-detail [data-param="temperature"]').isVisible());
+  await action('tab|engine');
   await shot('07-设置-手机');
-  await action('protocol|open|lab'); await shot('08-高级-手机');
-  await diagAction('tab|health'); await shot('09-诊断-手机');
+  await action('protocol|open|health'); await shot('09-诊断-手机');
+  await diagAction('close');
+  await action('tab|tools'); await shot('08-高级-手机');
   await page.setViewportSize({ width: 320, height: 568 });
-  await diagAction('tab|lab'); await shot('11-高级-窄屏');
+  await checkPages('窄屏'); await shot('11-高级-窄屏');
   await page.setViewportSize({ width: 812, height: 375 });
   await shot('12-高级-横屏');
   await page.setViewportSize({ width: 390, height: 844 });
-  await diagAction('summary'); await shot('13-档案-手机');
+  await action('tab|memory'); await action('openSummary'); await shot('13-档案-手机');
   const draftField = page.locator('textarea[data-ledger="promises"]');
   await draftField.fill('还没有保存的账本草稿');
   await page.locator('button[data-sa="stepBatch|2"]').click();
@@ -255,13 +306,13 @@ try {
   await page.locator('button[data-sa="stepBatch|-2"]').click();
   assert.equal(await draftField.inputValue(), '还没有保存的账本草稿');
   await page.keyboard.press('Escape');
-  assert.equal(await page.evaluate(() => document.activeElement?.shadowRoot?.activeElement?.dataset.act), 'protocol|open|lab');
+  assert.equal(await page.evaluate(() => document.activeElement?.shadowRoot?.activeElement?.dataset.act), 'openSummary');
   await page.setViewportSize({ width: 1240, height: 868 });
-  await action('protocol|open|lab'); await diagAction('summary');
+  await action('openSummary');
   assert.equal(await draftField.inputValue(), '');
   await shot('14-档案-浅色'); await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.evaluate(() => { const rt = window.__heminiPanelRuntime; rt.close(); rt.openGuide(); });
+  await action('tab|tools'); await action('openGuide');
   for (let i = 0; i < 5; i++) {
     await page.locator('[data-g="next"]').click(); await page.waitForTimeout(280);
   }
@@ -272,6 +323,8 @@ try {
   assert((await page.locator('.g-title').innerText()).includes('自动总结'));
   await page.locator('[data-g="skip"]').first().click();
   await page.waitForTimeout(260);
+  await page.evaluate(() => window.__heminiPanelRuntime.close());
+  console.log('桌面、手机、窄屏七个分区、查询与折叠跳转、工具状态、更新入口、档案和引导通过');
   // 原生酒馆消息流、保存与后端前的请求观察，所有正文来自本地测试端。
   reply = '<think>这里的过程未闭合\n<clock>14:01｜周二｜茶室｜晴</clock>\n门外响起了真实的脚步声。';
   const malformed = await generate('听见脚步了吗？', true);
@@ -677,7 +730,7 @@ try {
   await changeReply('left'); await checkParsed('午后小雨。');
   const foldChoice = async (mode, count) => {
     await page.evaluate(() => window.__heminiPanelRuntime.open());
-    await action('tab|engine'); await action('cotdisp|' + mode); await action('save');
+    await action('tab|reader'); await action('cotdisp|' + mode); await action('save');
     await page.locator('#hm-foot .tag').filter({ hasText: '已同步' }).waitFor();
     await page.evaluate(() => window.__heminiPanelRuntime.close());
     assert.equal(await page.locator(parsedHost).count(), count);
@@ -725,7 +778,7 @@ try {
   const beforeView = await requestSettings();
   const toggleNative = async hide => {
     await page.evaluate(() => window.__heminiPanelRuntime.open());
-    await action('tab|engine');
+    await action('tab|reader');
     const sw = page.locator('[data-act="hideNativeReasoning"]');
     assert.equal(await sw.getAttribute('aria-checked'), String(!hide));
     await sw.click();
