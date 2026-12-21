@@ -73,7 +73,65 @@ function renderNarrative(lock) {
     '<div class="scheme-grid" data-setting="schemes" role="group" aria-label="快捷组合">' + cards + '</div>' +
     ruler('agency',AGENCY_ITEMS,getAgency(p),lock) +
     ruler('pace',PACE_ITEMS,getPace(p),lock) +
-    section('叙述方式') + choices('pov', 'pov', POV_MODES, getPovMode(p), lock) + setting('hemini_echo_player','echo',lock);
+    section('叙述方式') + choices('pov', 'pov', POV_MODES, getPovMode(p), lock) +
+    setting('hemini_pov_dual','dual',lock) + setting('hemini_echo_player','echo',lock);
+}
+const wordCap = () => HeminiWords.ceiling(draft.params?.openai_max_tokens ?? adapter.getST()?.chatCompletionSettings?.openai_max_tokens);
+const wordStatus = () => HeminiWords.inspect(draft.words,wordCap());
+function resetWordDraft() {
+  const values = HeminiWords.fields(), cap = wordCap();
+  if (cap < Number(values.max)) {
+    values.min = String(Math.max(1,Math.round(cap*Number(values.min)/Number(values.max))));
+    values.max = String(cap);
+  }
+  return values;
+}
+function wordRange(lock) {
+  const id = HeminiWords.id, on = !!draft.prompts[id];
+  const cfg = externalProtocol?.getConfig();
+  const settings = adapter.getST()?.chatCompletionSettings;
+  const rule = settings?.prompts?.find?.(p => p?.identifier === id);
+  const original = typeof rule?.content === 'string' && rule.injection_position !== 1 &&
+    HeminiAdvanced.catalog(settings, { [id]:true }, '', new Set()).get(rule.content.trim()) === rule;
+  const unavailable = !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ?
+    '当前环境沿用预设中的篇幅规则。' : !original ? '篇幅条目已手动修改，保留你写的规则。' :
+    cfg.mode === 'off' ? '原生模式沿用预设原文。切到兼容或满血模式后可调节。' : '';
+  const toggle = setting(id, 'words', lock, !on ? '开启后可指定每轮正文的字数范围。' :
+    unavailable || '只对正文提出篇幅要求。慢速时优先保持剧情节奏，超出范围也会正常显示。');
+  if (!on || unavailable) return toggle;
+  const info = wordStatus();
+  const linked = draft.words.gap != null;
+  const actionName = linked ? '断开连接，分别调整上下限' : '连接上下限，锁定当前差值';
+  const link = '<button class="word-link" type="button" data-act="wordLink" aria-pressed="' + linked +
+    '" title="' + actionName + '" aria-label="' + actionName + '" aria-describedby="word-hint"' +
+    (lock || (!linked && info.error) ? ' disabled' : '') + '>' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    (linked ? '<path d="M10 8H7a4 4 0 0 0 0 8h3m4 0h3a4 4 0 0 0 0-8h-3M8 12h8"/>' :
+      '<path d="M8 8H6a4 4 0 0 0 0 8h2m8 0h2a4 4 0 0 0 0-8h-2M10 4l1 3m3 10 1 3M14 4l-1 3m-3 10-1 3"/>') +
+    '</svg></button>';
+  const field = (key,label) => '<label><span>' + label + '</span><input type="text" inputmode="numeric" autocomplete="off" ' +
+    'data-word="' + key + '" aria-label="正文' + label + '" aria-describedby="word-hint" value="' +
+    esc(draft.words[key]) + '" aria-invalid="' + (!!info.error && info.field === key) + '"' +
+    (lock ? ' disabled' : '') + '><span>字</span></label>';
+  return toggle + '<div class="word-range"><div class="word-fields">' + field('min','下限') + link + field('max','上限') +
+    '</div><small id="word-hint" role="status"' + (info.error ? ' class="word-error"' : '') + '>' + esc(info.hint) +
+    '</small><small class="word-budget">按当前输出额度，最多可设 ' + wordCap().toLocaleString('zh-CN') +
+    ' 字。实际篇幅会受模型和格式影响。</small><div class="word-actions"><small>保存在本机</small>' +
+    (linked ? '<small>调整一端会带动另一端</small>' : button('wordSuggest','采用建议上限',lock || !info.suggested)) +
+    button('wordReset','恢复默认',lock || !HeminiWords.changed(resetWordDraft(), draft.words)) + '</div></div>';
+}
+function validateWords() {
+  const info = wordStatus();
+  if (!info.error) return true;
+  ui.tab = 'style'; ui.find = false;
+  renderAll({ keepScroll:true });
+  detailEl.querySelector('[data-word="' + info.field + '"]')?.focus();
+  if (!detailEl.querySelector('[data-word]')) {
+    draft.words = { ...saved.words };
+    renderAll({ keepScroll:true });
+    showToast('未启用自定义篇幅，已保留之前的字数。', true);
+  }
+  return false;
 }
 function renderStyle(lock) {
   const cur = getStyle(draft.prompts);
@@ -84,7 +142,8 @@ function renderStyle(lock) {
         '><span class="style-no" aria-hidden="true">0' + (i+1) + '</span><span class="style-body"><span class="style-hd"><b>' +
           esc(s.label) + '</b>' + (!i ? '<span class="tag brass">默认</span>' : '') + '</span><p>' +
           esc(s.desc) + '</p></span><span class="style-mark" aria-hidden="true">' + svgIcon('check') + '</span></button>').join('') + '</div>' +
-    section('写作细节') + '<div class="lab-pairs">' + CRAFT_ITEMS.map(i => setting(i.id, i.copy, lock)).join('') + '</div>';
+    section('写作细节') + wordRange(lock) +
+    CRAFT_ITEMS.filter(i => i.id !== HeminiWords.id).map(i => setting(i.id, i.copy, lock)).join('');
 }
 function renderReader(lock) {
   const rx = lock || !env.canWriteRegex;
@@ -142,21 +201,23 @@ function renderTools(lock) {
 
 // 查询只匹配界面文案与常见叫法，不读取聊天或遥测数据。
 const finderGroups = {
-  narrative: 'schemes agency pace pov echo',
+  narrative: 'schemes agency pace pov dual echo',
   style: 'style1 style2 style3 style4 style5 words dialogue natural persona',
   intimate: 'intBase intChoices intBdsm intPref',
-  memory: 'manual clean brief rx001 rx012 rx002',
+  memory: 'manual long scenes clean semantic brief rx001 rx012 rx002',
   reader: 'theme native rx014 clock options mind slateShow rx016 rx003 rx018 rx013 rx005 rx019 rx015 rx017 rx009 rx010 rx011',
-  engine: 'receipt retry slate slateOnly effort limit temp topP startCue',
-  tools: 'protocol toolBody toolForms toolContext forwardEffort isolate context retrieval prefix world depth hooks structured reconnect protocolReset mvu rx004 guide restore updates',
+  engine: 'receipt formatRepair retry slate slateOnly effort limit temp topP startCue',
+  tools: 'protocol toolBody toolForms toolContext forwardEffort toolHistory toolSession isolate context retrieval prefix world worldDelta stableCache pluginSplit deepWorld keepState depth hooks structured reconnect protocolReset mvu rx004 guide restore updates',
 };
 const aliases = {
+  toolSession:'开场 对话 配对 历史 分层 同步 工具 PG Gemini Neon Helium',
+  toolHistory:'对话 历史 配对 工具 实验 输入 PG Gemini',
   schemes:'推荐 组合 快捷 一键 直接 正文 均衡开局 自主扮演 直出正文 缓慢升温', agency:'抢话 防抢话 代写 控制 权限 主角 代笔 不代笔 轻度代笔 完整代笔', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速',
-  pov:'我 你 他 她 视角 第一人称 第二人称 第三人称', echo:'复读 重复 开场', intBase:'R18 底座 成人 亲密 档位',
-  intChoices:'风格 一档 二档 三档 强度 慢火温存 强势征服 狂野极限', words:'字数 篇幅 长度 2000', native:'英文 思考中 隐藏 推理记录', limit:'字数 截断 长度 上限 token',
+  dual:'双视角 双线 平行 视点 切换 限知 重要角色', pov:'我 你 他 她 视角 第一人称 第二人称 第三人称', echo:'复读 重复 开场', intBase:'R18 底座 成人 亲密 档位',
+  intChoices:'风格 一档 二档 三档 强度 慢火温存 强势征服 狂野极限', words:'字数 篇幅 长度 正文 上限 下限 范围 字数上限 字数下限 1700 2000 2400', native:'英文 思考中 隐藏 推理记录', limit:'字数 截断 长度 上限 token',
   manual:'失忆 总结 总结模型 自动归档 自动总结 归档 账本 笔记 忘记 副模型',
-  toolBody:'函数调用 正文 工具 通道 PG Gemini Neon',toolForms:'开场 表单 Neon',toolContext:'世界书 工具 Neon',forwardEffort:'思考 强度 档位 Neon',updates:'自动更新 版本 升级 检查更新', clean:'历史 清理 省钱 正则', slateShow:'思维链 折叠 五栏 隐藏', rx014:'正文美化 字体',
-  mvu:'变量 MVU 状态栏', temp:'温度 temperature', topP:'top_p top p', receipt:'诊断 原因 断流 缓存 用量 token 预览 导出',
+  toolBody:'函数调用 正文 工具 通道 PG Gemini Neon',toolForms:'开场 表单 精简 直出',toolContext:'世界书 工具 PG Gemini',forwardEffort:'思考 强度 档位 PG Gemini',updates:'自动更新 版本 升级 检查更新', clean:'历史 清理 省钱 正则', slateShow:'思维链 折叠 五栏 隐藏', rx014:'正文美化 字体',
+  mvu:'变量 MVU 状态栏 状态更新 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p top p', receipt:'诊断 原因 断流 缓存 用量 token 预览 导出',
   retry:'拒答 道歉 自动重试', reconnect:'断流 续写', prefix:'缓存 前移', context:'分级 人物 世界书', world:'世界书 后移',
   theme:'深色 浅色 夜间 皮肤', options:'行动 建议 选项', clock:'时间 地点 天气 日期', natural:'八股 套话', effort:'推理强度 思考',
 };
@@ -215,11 +276,21 @@ const renderers = {
   narrative: renderNarrative, style: renderStyle, intimate: lock => renderIntimate(lock, draft),
   memory: renderMemory, reader: renderReader, engine: renderEngine, tools: renderTools,
 };
+function renderFooter(diff, locked) {
+  const canSave = !locked && diff.count > 0;
+  footEl.innerHTML = '<div class="foot-summary">' +
+    '<span class="tag' + (diff.count ? ' brass' : '') + '" role="status">' +
+    (diff.count ? diff.count + ' 项待保存' : (env.kind === 'readonly' ? '只读' : '已同步')) + '</span>' +
+    '<span class="foot-text">' + esc(buildSummaryText()) + '</span></div><div class="foot-acts">' +
+    (diff.count && !ui.saving ? button('discard','放弃',false,'bare-sm') : '') +
+    button('save', ui.saving ? '正在保存…' : diff.count ? '保存并应用' : '无改动', !canSave, 'primary') + '</div>';
+}
 function renderAll(opts = {}) {
   if (disposed || !env || !saved || !draft) return;
   const keep = opts.keepScroll;
   const scroll = keep ? detailEl.scrollTop : 0;
   const hadFocus = root.activeElement?.dataset?.act;
+  const input = keep && root.activeElement?.dataset?.word ? root.activeElement : null;
   const diff = computeDiff(saved, draft, env);
   const locked = !env.isHemini || !env.canWritePrompts || ui.saving;
   const tab = TABS.find(t => t.key === ui.tab) || TABS[0];
@@ -251,13 +322,12 @@ function renderAll(opts = {}) {
     }
     detailEl.scrollTop = scroll;
   }
-  const canSave = !locked && diff.count > 0;
-  footEl.innerHTML = '<div class="foot-summary">' +
-    '<span class="tag' + (diff.count ? ' brass' : '') + '" role="status">' +
-    (diff.count ? diff.count + ' 项待保存' : (env.kind === 'readonly' ? '只读' : '已同步')) + '</span>' +
-    '<span class="foot-text">' + esc(buildSummaryText()) + '</span></div><div class="foot-acts">' +
-    (diff.count && !ui.saving ? button('discard','放弃',false,'bare-sm') : '') +
-    button('save', ui.saving ? '正在保存…' : diff.count ? '保存并应用' : '无改动', !canSave, 'primary') + '</div>';
+  renderFooter(diff, locked);
+  if (input && !opts.focusAct && !ui.saving) {
+    const field = detailEl.querySelector('[data-word="' + input.dataset.word + '"]');
+    field?.focus({ preventScroll:true });
+    field?.setSelectionRange(input.selectionStart,input.selectionEnd);
+  }
   const focusAct = opts.focusAct || (keep && hadFocus);
   if (focusAct) {
     const target = [...root.querySelectorAll('[data-act]')].find(el => el.dataset.act === focusAct);

@@ -67,6 +67,8 @@ function handleAction(act) {
 
   if (cmd === 'prompt' && Object.prototype.hasOwnProperty.call(DEFAULT_PROMPTS, arg)) {
     p[arg] = !p[arg];
+    if (arg === HeminiWords.id && !p[arg] && wordStatus().error)
+      draft.words = { ...saved.words };
     if (arg === 'hemini_slate_cot' && !p[arg]) restoreEffort();
     keep();
     return;
@@ -170,12 +172,27 @@ function handleAction(act) {
     keep();
     return;
   }
+  if (cmd === 'wordLink') {
+    const { patch } = wordStatus();
+    if (draft.words.gap != null) draft.words.gap = null;
+    else if (patch) draft.words.gap = patch.wordMax-patch.wordMin;
+    keep();
+    return;
+  }
+  if (cmd === 'wordSuggest' || cmd === 'wordReset') {
+    const { suggested } = wordStatus();
+    if (cmd === 'wordReset') draft.words = resetWordDraft();
+    else if (suggested) draft.words.max = String(suggested);
+    keep();
+    return;
+  }
   if (cmd === 'discard') {
     draft = {
       prompts: { ...saved.prompts },
       params: { ...saved.params },
       regexes: { ...saved.regexes },
       bdsmPref: saved.bdsmPref,
+      words: { ...saved.words },
     };
     renderAll({ keepScroll: true });
     showToast('已放弃未保存更改', false);
@@ -193,6 +210,7 @@ function handleAction(act) {
         closeConfirm();
         draft.prompts = { ...DEFAULT_PROMPTS };
         draft.bdsmPref = false;
+        draft.words = HeminiWords.fields();
         if (env.canWriteParams) draft.params = { ...DEFAULT_PARAMS };
         if (env.canWriteRegex) {
           for (const def of REGEX_DEFS) draft.regexes[def.id] = def.defaultOn;
@@ -244,6 +262,32 @@ dlg.addEventListener('toggle', e => {
 
 dlg.addEventListener('input', e => {
   const el = e.target;
+  const field = el?.dataset?.word;
+  if ((field === 'min' || field === 'max') && draft && env?.isHemini && env.canWritePrompts && !ui.saving) {
+    HeminiWords.edit(draft.words, field, el.value, wordCap());
+    if (draft.words.gap != null) {
+      const key = field === 'min' ? 'max' : 'min';
+      detailEl.querySelector('[data-word="' + key + '"]').value = draft.words[key];
+    }
+    const info = wordStatus();
+    const hint = detailEl.querySelector('#word-hint');
+    hint.textContent = info.hint;
+    hint.classList.toggle('word-error', !!info.error);
+    for (const input of detailEl.querySelectorAll('[data-word]'))
+      input.setAttribute('aria-invalid', String(!!info.error && input.dataset.word === info.field));
+    const suggest = detailEl.querySelector('[data-act="wordSuggest"]');
+    if (suggest) suggest.disabled = !info.suggested;
+    detailEl.querySelector('[data-act="wordLink"]').disabled = draft.words.gap == null && !!info.error;
+    detailEl.querySelector('[data-act="wordReset"]').disabled = !HeminiWords.changed(resetWordDraft(), draft.words);
+    const diff = computeDiff(saved,draft,env);
+    renderFooter(diff,false);
+    const tab = staffEl.querySelector('[data-act="tab|style"]');
+    if (tab && diff.dirtyTabs.has('style') !== !!tab.querySelector('.staff-dot')) {
+      if (diff.dirtyTabs.has('style')) tab.insertAdjacentHTML('beforeend','<i class="staff-dot" aria-hidden="true"></i>');
+      else tab.querySelector('.staff-dot')?.remove();
+    }
+    return;
+  }
   if (el?.matches?.('[data-find]')) {
     detailEl.querySelector('.lab-results').innerHTML = searchResults(el.value);
     return;
@@ -305,6 +349,11 @@ dlg.addEventListener('focusin', e => {
   if (a) showTip(a);
 });
 dlg.addEventListener('focusout', e => {
+  const key = e.target?.dataset?.word;
+  if ((key === 'min' || key === 'max') && draft && e.target.isConnected) {
+    const valid = wordStatus().patch;
+    if (valid) e.target.value = draft.words[key] = HeminiWords.fields(valid)[key];
+  }
   const a = e.target && e.target.closest ? e.target.closest('[data-tip-b]') : null;
   if (a) hideTip();
 });

@@ -1,10 +1,11 @@
-// 仅在一条新发言收到完整、独立的模板式短答后，走酒馆的同楼重抽。
-// 不持有请求副本，不接管 fetch，不直接改聊天、候选或正文。
+// 仅处理完整、独立的服务提示。PG 还可识别纯拒答说明与手动重新生成。
+// PG 工具流在入楼前静默处理，其余路径保留原生同楼重抽。不接管全局网络接口，不直接改聊天。
 function createApologyRetry({ read, active, ctxNow, refresh }) {
   // PG 流式请求可能先返回一段没有文字的数据。每次限制首帧和首字，另设共享预算，空数据不续期。
   const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = 120000;
   const spent = new WeakSet();
-  let pending, job;
+  const quiet=createRetryStream(), view=createRetryView(ctxNow);
+  let pending, job, abortBackground;
 
   function route(ctx) {
     const s = ctx.chatCompletionSettings;
@@ -12,15 +13,23 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       ctx.getChatCompletionModel?.(s), s.reverse_proxy, s.custom_url, s.stream_openai]));
   }
   function armed(t, ctx) {
-    if (t.type !== 'normal' || !(t.allowSwipe || t.pgStateOnly) || t.automatic || !t.report.trusted || !read().enabled ||
-        t.floor < 0 || !ctx.chat[t.floor]?.is_user || spent.has(ctx.chat[t.floor])) return;
+    // 酒馆重新生成时会删掉旧助手楼，保留原来的玩家消息对象。只在已回到该玩家楼时开新一组。
+    // 自动重试走 swipe，不经过这个入口。切换已有候选、插件自动生成和重复渲染不能重置次数。
+    const user = ctx.chat[t.floor];
+    const fresh = t.pg && t.type === 'regenerate' && t.floor === ctx.chat.length - 1;
+    if ((!fresh && t.type !== 'normal') || !(t.allowSwipe || t.pgStateOnly || (t.pgDisplayOnly && t.pgStream && t.report.channel?.path==='pending')) || t.automatic || !t.report.trusted ||
+        !read().enabled || t.floor < 0 || !user?.is_user || (!fresh && spent.has(user))) return;
     try {
-      t.retrySource = { user: ctx.chat[t.floor], route: route(ctx), pg: t.pg, limit: t.pg ? 2 : 1,
+      t.retrySource = { user, route: route(ctx), pg: t.pg, limit: t.pg ? 2 : 1,
         stamps: [], reports: [t.report] };
+      if (fresh) spent.delete(user);
+      if (t.pgStream && t.report.channel?.path==='pending' && typeof ctx.getRequestHeaders==='function' &&
+          typeof W.fetch==='function' && W.TextDecoder && W.AbortController && W.URL &&
+          /^https?:$/.test(W.location?.protocol || '')) t.background=options=>background(t,options);
     } catch { /* 老版本缺少必要信息时，只显示原回复。 */ }
   }
 
-  const short = t => t.result.apologyOnly || (t.pg && t.result.pgNotice);
+  const serviceReply = o => o.apologyOnly || o.pgNotice || o.explanationOnly;
   const matches = (s, m) => s.stamps.every((stamp, i) => typeof m?.swipes?.[i] === 'string' &&
     heminiStamp(m.swipes[i]) === stamp);
   // 部分卡会给空结果附上玩家楼原封不动的变量。只读核对每个候选，绝不复制、恢复或改写状态。
@@ -49,13 +58,13 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     const reasons = [extra?.finish_reason, extra?.finishReason, extra?.stop_reason];
     return s.pg === t.pg && index < s.limit && read().enabled && t.ticket === read().ticket && t === active() &&
       t.report.trusted && (t.allowSwipe || t.pgStateOnly && (channel.form || filtered || Array.isArray(m?.variables))) &&
-      short(t) && o.rendered && o.ended && !o.stopped && !o.conflict && !o.failed && !o.tool &&
+      serviceReply(o) && o.rendered && o.ended && !o.stopped && !o.conflict && !o.failed && !o.tool &&
       !o.malformed.length && !o.suspectedLoss && !o.recoveredChars && !channel.external && !channel.incomplete &&
       (filtered || ['unknown', 'stop'].includes(completion)) &&
       reasons.every(r => !r || /^(stop|end_turn)$/i.test(r) || (ownReply && /^(tool_calls|tool_use)$/i.test(r)) ||
         (filtered && /^content_filter$/i.test(r))) &&
       !extra?.refusal && !extra?.blocked && !m?.refusal &&
-      !user?.mes?.includes(t.pg ? m?.mes?.replace(/<StatusPlaceHolderImpl\s*\/>\s*$/i, '').trim() : m?.mes) &&
+      !HeminiResponse.quoted(user?.mes, m?.mes || '') &&
       !ctx.groupId && ctx.mainApi === 'openai' && ctx.onlineStatus !== 'no_connection' &&
       ctx.powerUserSettings?.auto_swipe === false && ctx.powerUserSettings?.auto_continue?.enabled === false &&
       typeof ctx.swipe?.to === 'function' && typeof ctx.stopGeneration === 'function' &&
@@ -71,11 +80,143 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       !D.activeElement?.shadowRoot?.querySelector?.('dialog[open]');
   }
 
+  // 不重放任务事件，只在当前助手占位还属于本轮时重放相同的 PG 请求。
+  // 在回包还没进入酒馆之前排除变量变动、聊天切换和后台任务。
+  function canRepeat(t, c, stream, reply, signal) {
+    const s=t.retrySource, user=s.user;
+    if (t.pgDisplayOnly && (user.variables || user.extra?.variables || reply?.variables ||
+        HeminiTurnState.hasRecord(t.scope.chat[t.floor-1]))) return false;
+    return !signal.aborted && !stream.isStopped && !stream.isFinished && t.ticket===read().ticket &&
+      read().enabled && active()===t && c && c.chat===t.scope.chat && c.streamingProcessor===stream &&
+      c.chat[t.floor]===user && c.chat.at(-1)===reply && c.chat.length===t.floor+2 &&
+      stream.messageId===t.floor+1 && reply && !reply.is_user && !reply.is_system && !(reply.swipe_id>0) &&
+      !(reply.swipes?.length>1) && !reply.extra?.variables && !reply.extra?.media?.length &&
+      (!reply.variables && !reply.variables_initialized?.length || unchanged(user,reply,true,0)) &&
+      !c.groupId && c.mainApi==='openai' && c.onlineStatus!=='no_connection' &&
+      c.powerUserSettings?.auto_swipe===false && c.powerUserSettings?.auto_continue?.enabled===false &&
+      !D.querySelector('#send_textarea')?.value?.trim() && !D.querySelector('.mes .edit_textarea,.mes .reasoning_edit_textarea') &&
+      route(c)===s.route && c.chatCompletionSettings.function_calling===true;
+  }
+  async function* background(t,{source,decode,stream,signal,data,clearWait,toolName,canReplay}) {
+    const s=t.retrySource, r=t.report, ch=r.channel, o=t.result;
+    const reply=t.scope.chat[t.floor+1];
+    let current=source, last, timer, controller, deadline, why, interrupted=false;
+    const clear=()=>clearTimeout(timer);
+    const stop=()=>{ interrupted=true; controller?.abort(); };
+    const timed=()=>{ why='timeout'; controller?.abort(); };
+    const allowed=()=>{ try { return !interrupted && canRepeat(t,ctxNow(),stream,reply,signal); } catch { return false; } };
+    const trace=[];
+    const save=(reason)=>{
+      trace.push({ reason, usage:r.usage, finish:o.contentFilter?'content_filter':o.upstream });
+      r.attempts=trace;
+    };
+    const end=(status,reason)=>{
+      clear();
+      r.retry=status;
+      if (reason) r.retryCause=reason;
+      refresh();
+    };
+    signal.addEventListener('abort',stop,{once:true});
+    try {
+      for (let n=0;n<=s.limit;n++) {
+        let held, visible=false;
+        try {
+          for await (const frame of decode(current,n===0)) {
+            if (interrupted || signal.aborted) return;
+            const text=frame.text || '';
+            if (!visible && !frame.toolCalls?.length && !frame.swipes?.length && !frame.state?.images?.length &&
+                !frame.state?.signature && quiet.maybe(text)) {
+              held=frame;
+              continue;
+            }
+            if (text.trim() || frame.toolCalls?.length || frame.swipes?.length || frame.state?.images?.length) {
+              visible=true;
+              clear();
+              if (abortBackground===stop) abortBackground=null;
+            }
+            if (!held || visible) {
+              if (visible) held=null;
+              yield frame;
+            }
+          }
+        } catch (err) {
+          if (signal.aborted || interrupted) return;
+          if (!n || visible || held) {
+            if (held) yield held;
+            if (n) { save('connection'); end('failed','connection'); }
+            throw err;
+          }
+          why=why || 'connection';
+        } finally { clear(); }
+        if (interrupted || signal.aborted) return;
+        const reason=!visible && !why && quiet.brief(held?.text,o,ch,true);
+        if (!reason) {
+          if (n) {
+            const failure=why || (!visible && !held ? 'empty' : '');
+            save(failure || (o.contentFilter ? 'filter' : 'received'));
+            end(failure ? why==='timeout'?'timeout':'failed' : (o.contentFilter||o.failed?'failed':'received'),failure);
+          }
+          if (held) yield held;
+          else if (!visible && n && last) yield last;
+          return;
+        }
+        const quoted=HeminiResponse.quoted(s.user.mes, held.text);
+        if (n===s.limit || !allowed() || quoted || (t.pgStateOnly && !ch.form && !o.contentFilter && !reply?.variables)) {
+          if (n) { save(reason); end(n===s.limit?'repeat':'interrupted',reason); }
+          else { t.retryChecked=true; skipped(t,'当前楼层或输入状态不适合重试，已保留原回复'); }
+          yield held;
+          return;
+        }
+        let packet;
+        try {
+          if (!canReplay() || !data.stream || data.chat_completion_source!=='custom') throw Error();
+          packet=JSON.stringify({...data,type:'swipe'});
+        } catch {
+          t.retryChecked=true;
+          if (n) end('interrupted',reason);
+          yield held; return;
+        }
+        const now=Date.now();
+        deadline??=now+pgBudgetMs;
+        const remain=Math.min(pgBudgetMs,deadline-now);
+        save(reason);
+        if (remain<pgSilentMs) { end('budget','budget'); yield held; return; }
+        t.retryChecked=true; spent.add(s.user);
+        r.retry='running'; r.background=true; r.retryAttempt=n+1; r.retryLimit=s.limit;
+        last=held;
+        // 每个尝试的结束证据和计数分开保存。保留从原始发送开始的耗时。
+        for (const k of ['contentFilter','otherBlock','conflict','failed','tool']) delete o[k];
+        o.upstream='unknown';
+        for (const k of ['filtered','external','incomplete','repaired']) delete ch[k];
+        ch.path='pending'; delete r.usage;
+        refresh();
+        controller=new W.AbortController();
+        abortBackground=stop;
+        // PG 可能在整个工具结果就绪前不发送任何帧。两次重试共享绝对截止时间，入正文后撤销。
+        timer=setTimeout(timed,remain);
+        current=quiet.receive(ctxNow(),packet,toolName,controller.signal,
+          parsed=>protocolEngine.reportUsage(data,parsed));
+      }
+    } finally {
+      clear();
+      if (abortBackground===stop) abortBackground=null;
+      signal.removeEventListener('abort',stop);
+      if (r.retry==='running') end('interrupted');
+      clearWait(t);
+    }
+  }
   function cancelPending() {
     if (!pending) return;
     clearTimeout(pending.timer);
     if (pending.turn.retrySource.stamps.length) mark(pending.turn.retrySource, 'interrupted');
+    else skipped(pending.turn, '已取消，楼层或生成状态有变化');
     pending = null;
+  }
+  function skipped(t, message) {
+    view.clear();
+    if (t.report.retry || t.report.retrySkip) return;
+    t.report.retrySkip = message;
+    refresh();
   }
   function clearTimers(j) {
     clearTimeout(j.silent);
@@ -95,8 +236,11 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     clearTimers(j);
     job = null;
     mark(j.origin.retrySource, status);
+    if (status !== 'pending') view.update(j.turn?.reply ? j.turn : j.origin);
   }
   function cancel() {
+    abortBackground?.();
+    view.clear();
     cancelPending();
     finish(job, 'interrupted');
   }
@@ -108,15 +252,18 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       ctx.swipe?.state?.() === 'swiping' && m.swipe_id === t.retrySource.stamps.length && matches(t.retrySource, m);
   }
   function invalidate(event, id) {
+    abortBackground?.();
     cancelPending();
-    if (!job) return;
+    if (!job) { view.clear(); return; }
     if (event === 'MESSAGE_SWIPED' && !job.swiped && id === job.origin.floor + 1 && sameSwipe(job, ctxNow())) {
       job.swiped = true;
     } else finish(job, 'interrupted');
   }
   function started(req, ctx) {
+    abortBackground?.();
     cancelPending();
-    if (!job) return;
+    // GENERATION_STARTED 先于酒馆移除旧楼。等 MESSAGE_DELETED 再撤诊断，避免旧提示闪回。
+    if (!job) { if (req.type!=='regenerate' && req.type!=='quiet') view.clear(); return; }
     if (job.swiped && !job.ticket && req.type === 'swipe' && req.ticket === job.origin.ticket + 1 && sameSwipe(job, ctx)) {
       job.ticket = req.ticket;
     } else finish(job, 'interrupted');
@@ -126,6 +273,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       job.turn = t;
       job.buffered = t.report.channel?.path === 'pending';
       job.origin.retrySource.reports.push(t.report);
+      t.report.retryFirst=job.origin.retrySource.first;
       mark(job.origin.retrySource, 'running');
       t.automatic = true;
     } else {
@@ -134,6 +282,13 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     }
   }
   function progress(t, text) {
+    if (typeof text==='string' && text.trim() && (t.retrySource || job?.turn===t) && !t.paintDone) {
+      // 首轮工具流已在入楼前分流，常规长文不逐帧重扫全文。
+      const possible=quiet.maybe(text);
+      const item=possible && HeminiResponse.inspect(text,t.expected);
+      view.beforePaint(t,read().enabled && !!item && !!serviceReply(item));
+      if (!possible) t.paintDone=true;
+    }
     if (!job || job.receiving || job.turn !== t) return;
     if (text !== undefined && !text.trim()) {
       if (job.silent != null && t.pgStream && !t.result.stopped && !t.result.ended) {
@@ -147,9 +302,9 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   }
   function timeout(j, ms, allowBuffered = false) {
     if (j !== job || j.receiving) return;
-    // 只限真正接管且已有回传的工具正文。普通 PG 及中途让给其他工具的请求仍用原上限。
+    // 已接管的工具正文可能只在结束时一次返回。普通 PG 和外部工具仍走原上限。
     const channel = j.turn?.report.channel;
-    if (allowBuffered && j.buffered && channel?.path === 'pending' && channel.frames > 0) return;
+    if (allowBuffered && j.buffered && channel?.path === 'pending') return;
     try {
       const c = ctxNow(), t = j.turn;
       // stopGeneration 是宿主级接口。换聊天、新任务、进入编辑或已经收到文字，均不可代替用户点停。
@@ -172,12 +327,15 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       const c = ctxNow(), now = Date.now();
       if (job || now - p.at > 1800 || !c || !eligible(t, c)) {
         if (s.stamps.length) mark(s, 'interrupted');
+        else skipped(t, now - p.at > 1800 ? '等待过久，已取消' : '酒馆暂时无法安全切换候选，保留原回复');
         return;
       }
       // 两次重试共享首字预算。首轮原始生成不计时，已开始输出的正文不截断。
       if (s.deadline == null) s.deadline = now + pgBudgetMs;
       const remaining = Math.min(pgBudgetMs, s.deadline - now);
-      if (remaining < pgSilentMs) { mark(s, 'budget'); return; }
+      if (remaining < pgSilentMs) { mark(s, 'budget'); t.report.retryCause='budget'; view.update(t); return; }
+      s.first ??= view.reason(t.result);
+      t.report.retryFirst=s.first;
       spent.add(s.user);
       s.stamps.push(t.replyStamp);
       j = job = { origin: t, swiped: false, receiving: false };
@@ -185,14 +343,14 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       const limit = t.pgStream ? pgFirstTextMs : firstTextMs;
       j.timer = setTimeout(() => timeout(j, limit, t.pgStream), limit);
       if (t.pgStream) {
-        j.silent = setTimeout(() => timeout(j, pgSilentMs), pgSilentMs);
+        j.silent = setTimeout(() => timeout(j, pgSilentMs, true), pgSilentMs);
         // 与 20 / 40 秒计时一起开始，不按空帧重置，也不接管玩家手动生成的时限。
         j.toolTimer = setTimeout(() => timeout(j, remaining), remaining);
       }
       await c.swipe.to(null, 'right', { message: t.reply, forceDuration: 0 });
       if (job !== j) return;
       const next = j.turn, result = next?.result;
-      if (next && short(next)) {
+      if (next && serviceReply(next.result)) {
         // 必须等酒馆完成本次右滑并退出 swiping，下一次才重新检查楼层、变量和用户操作。
         if (s.stamps.length < s.limit && next === active() && next.reply === t.reply &&
             next.ticket === read().ticket && read().enabled && result.ended && result.rendered) {
@@ -208,9 +366,21 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   }
   function review(t) {
     if (job?.turn === t && t.result.received) progress(t);
-    if (t.retryChecked || !t.retrySource || !t.result.ended || !t.result.rendered || !short(t)) return;
+    if (t.result.received && (t.retrySource || job?.turn===t || t.report.background)) {
+      view.update(t, !t.report.background && !t.report.retrySkip &&
+        (!t.retryChecked || pending?.turn===t || job?.turn===t) && read().enabled);
+    }
+    if (t.retryChecked || !t.result.ended || !t.result.rendered || !serviceReply(t.result)) return;
+    if (!t.retrySource) {
+      if (!t.automatic) skipped(t, !read().enabled ? '本轮未开启' : t.type === 'swipe' ? '手动切换候选时不自动重试' :
+        '本轮不满足自动重试条件，保留原回复');
+      return;
+    }
     t.retryChecked = true;
-    if (job || pending || !read().enabled || t.ticket !== read().ticket) return;
+    if (job || pending || !read().enabled || t.ticket !== read().ticket) {
+      skipped(t, '设置或生成任务已变化，保留原回复');
+      return;
+    }
     const p = pending = { turn: t, at: Date.now() };
     p.timer = setTimeout(() => launch(p), delay);
   }

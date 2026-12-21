@@ -654,7 +654,7 @@ const guide = (() => {
           '<div class="f-copy"><b>开启自动总结<span class="tag">推荐开启</span></b></div>' +
           '<button type="button" class="sw-btn" role="switch" aria-checked="' + (form.autoEnabled ? 'true' : 'false') + '" aria-label="开启自动总结" data-g="auto"><span class="sw-knob" aria-hidden="true"></span></button>' +
         '</div>' +
-        '<p class="f-note"><b>提示</b>：开启后每累积 <b>' + batchSize + '</b> 条可归档旧楼会自动多发起一次总结请求，<b>会额外消耗一定 Token</b>；如果你额度较紧、想完全自己掌握节奏，保持关闭即可，随时点底栏「总结」手动跑。</p>' +
+        '<p class="f-note"><b>提示</b>：开启后每卷最多整理 <b>' + batchSize + '</b> 条旧消息。篇幅较长时会提前分卷，每卷自动多发起一次总结请求，<b>会额外消耗一定 Token</b>；如果你额度较紧、想完全自己掌握节奏，保持关闭即可，随时点底栏「总结」手动跑。</p>' +
         '<div class="f-sec" id="g-model-h">总结所用模型</div>' +
         '<div class="f-opts" role="radiogroup" aria-labelledby="g-model-h">' +
           modelOpt('main', '1', '跟随当前主模型（默认）', '零配置，直接用当前 API') +

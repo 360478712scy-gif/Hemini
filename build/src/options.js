@@ -176,6 +176,36 @@ function mountHeminiOptions(source, raw, live) {
       return source;
     }
   }
+  // 其他插件可能只替换 .mes_text，酒馆助手只观察整楼替换。仅在同一楼的
+  // 已渲染卡片变回完全相同的代码块时，请助手重新绘制一次。新代码不处理。
+  let repairTimer;
+  function recoverCard(change) {
+    const body=change.target;
+    if (!body.matches?.('.mes.last_mes > .mes_block > .mes_text') || !change.removedNodes.length) return;
+    const old=[...change.removedNodes].filter(n=>n.matches?.('.TH-render') && n.querySelector('iframe'));
+    if (!old.length || old.length>8 || !body.querySelector(':scope > pre')) return;
+    const ctx=adapter.getST(), chat=ctx?.chat, id=chat?.length-1, m=chat?.[id], raw=m?.mes;
+    if (!m || id<1 || m.is_user || m.is_system || typeof raw!=='string' || !/<StatusPlaceHolderImpl\s*\/>/i.test(raw) ||
+        /\x60{3}|~~~|<!doctype|<html\b/i.test(raw)) return;
+    const prior=old.map(n=>n.querySelector('pre code')?.textContent);
+    clearTimeout(repairTimer);
+    repairTimer=setTimeout(()=>{
+      try {
+        const live=adapter.getST(), ext=live?.extensionSettings, render=ext?.tavern_helper?.render;
+        const row=body.closest('.mes.last_mes');
+        if (!body.isConnected || row?.getAttribute('mesid')!==String(id) || !available(live) ||
+            live.chat!==chat || chat.length!==id+1 || chat[id]!==m || raw!==m.mes ||
+            !externalProtocol?.getConfig?.().formatRepair || !render?.enabled || render.allow_streaming!==false ||
+            !ext.character_allowed_regex?.includes(live.characters?.[live.characterId]?.avatar) ||
+            ext.disabledExtensions?.includes('regex') || row.querySelector('iframe,.TH-render,.TH-streaming,.edit_textarea') ||
+            (live.streamingProcessor && !live.streamingProcessor.isFinished)) return;
+        const blocks=[...row.querySelectorAll('pre')];
+        if (blocks.length!==prior.length || blocks.some((n,i)=>n.parentNode!==body || !prior[i] ||
+            n.querySelector('code')?.textContent!==prior[i])) return;
+        Promise.resolve(live.eventSource.emit('TH_REQUEST_RENDER_MESSAGE',id)).then(schedule,schedule);
+      } catch { /* 助手未加载时保留原样。 */ }
+    },220);
+  }
   function update() {
     pending = null;
     try {
@@ -200,7 +230,8 @@ function mountHeminiOptions(source, raw, live) {
           raw === m.mes && choice === m.swipe_id && original.isConnected && source.isConnected &&
           source.closest('.mes')?.getAttribute('mesid') === String(id);
       };
-      const view = mountHeminiOptions(source, raw, live);
+      const parsed = externalProtocol?.getConfig?.().formatRepair ? HeminiDisplay.boundaries(raw) : raw;
+      const view = mountHeminiOptions(source, parsed, live);
       if (view) mounted = { ...view, source, live };
     } catch { release(); }
   }
@@ -222,6 +253,7 @@ function mountHeminiOptions(source, raw, live) {
   const chat = D.getElementById('chat');
   if (W.MutationObserver && chat) {
     observer = new W.MutationObserver(changes => {
+      for (const change of changes) recoverCard(change);
       if (mounted && (!mounted.host.isConnected || !mounted.source.isConnected)) return schedule();
       for (const change of changes) {
         if (!change.target.matches?.('.mes.last_mes > .mes_block,.mes.last_mes .TH-streaming')) continue;
@@ -232,6 +264,6 @@ function mountHeminiOptions(source, raw, live) {
     });
     observer.observe(chat, { childList: true, subtree: true });
   }
-  cleanupFns.push(() => { clearTimeout(pending); observer?.disconnect(); release(); });
+  cleanupFns.push(() => { clearTimeout(pending); clearTimeout(repairTimer); observer?.disconnect(); release(); });
   schedule();
 })();

@@ -107,6 +107,7 @@ TAB_OF_PROMPT.hemini_echo_player = 'narrative';
 TAB_OF_PROMPT.hemini_pov_first = 'narrative';
 TAB_OF_PROMPT.hemini_pov_second = 'narrative';
 TAB_OF_PROMPT.hemini_pov_third = 'narrative';
+TAB_OF_PROMPT.hemini_pov_dual = 'narrative';
 TAB_OF_PROMPT.hemini_mind_end = 'reader';
 TAB_OF_PROMPT.hemini_mind_inline = 'reader';
 TAB_OF_PROMPT.hemini_mind_veil = 'reader';

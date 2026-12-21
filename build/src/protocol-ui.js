@@ -1,5 +1,5 @@
 // 潮痕 · 请求回执。沿用设置页票根、文字、纸纹与滑块，最长相同前缀用一把刻尺表示。
-function createProtocolUI() {
+function createProtocolUI(semantic) {
   const id = 'hemini-protocol-host';
   const tabs = { health: '本轮诊断', packet: '消息预览', routing: '资料去向' };
   const modes = { full: '满血', lite: '兼容', off: '原生' };
@@ -18,7 +18,7 @@ function createProtocolUI() {
     newMainChat: '对话起点', newChat: '对话起点', hemini_memory_summary: '剧情档案',
     hemini_slate_cot: '思维链', hemini_cot_full_mode: '完整思维链', hemini_dynamic_guard: '正文标记',
     hemini_high_dialogue: '对白', craft_character_stance_speech: '人物立场', craft_anti_cliche_kinematics: '自然文笔',
-    addon_guided_options: '行动选项', addon_scene_clock: '时间栏', addon_story_summary: '剧情摘要', addon_mvu_force: '状态栏',
+    addon_guided_options: '行动选项', addon_scene_clock: '时间栏', addon_story_summary: '剧情摘要', addon_mvu_force: '状态栏、插图与 MVU 同步', hemini_pov_dual: '双视角',
     hemini_echo_player: '复述玩家对话', hemini_word_count_2000: '篇幅',
   };
   const displayName = key => friendly[key] || (/^hemini_r18/.test(key) ? '亲密挡位' : /^hemini_pace/.test(key) ? '推进速度' :
@@ -51,7 +51,7 @@ function createProtocolUI() {
   const oldScriptNotice = () => HeminiToolBody?.legacyActive(adapter.getST()) ?
     '旧版独立脚本仍在运行，可能接管当前预设。请保存草稿，等本轮结束后刷新酒馆。' : '';
   function section(locked, page = 'engine') {
-    const { records, config: c, connected } = api.snapshot(true), r = records[0];
+    const { records, config: c, connected, canRepair } = api.snapshot(true), r = records[0];
     const full = c.mode === 'full', off = c.mode === 'off';
     const title = s => '<h3 class="sec-lbl">' + esc(s) + '<span class="tag teal">即时</span></h3>';
     const row = (key, desc, control, stack) => '<div data-setting="' + key + '">' +
@@ -59,7 +59,7 @@ function createProtocolUI() {
     const action = (name, text) => '<button type="button" class="quiet" data-act="protocol|' + name + '"' +
       (locked ? ' disabled' : '') + '>' + esc(text) + '</button>';
     const seg = (name, items, value, disabled = false) =>
-      '<div class="seg-switch" role="group" aria-label="' + esc(titleOf(name === 'mode' ? 'protocol' : 'clean')) + '">' +
+      '<div class="seg-switch" role="group" aria-label="' + esc(titleOf(name === 'mode' ? 'protocol' : name === 'memory' ? 'long' : 'clean')) + '">' +
       Object.entries(items).map(([k, v]) => '<button type="button" class="seg-chip" aria-pressed="' +
         (value === k) + '" data-act="protocol|' + name + '|' + k + '"' +
         (locked || disabled || (name === 'clean' && k === 'deep' && !full) ? ' disabled' : '') + '>' + esc(v) + '</button>').join('') + '</div>';
@@ -70,18 +70,30 @@ function createProtocolUI() {
       const status = oldScriptNotice() || (!connected ? '当前客户端沿用原生发送。' : off ? '原生发送' :
         [channelName(r), label(r), r?.lcp ? '开头相同 ' + r.lcp.percent + '%' : ''].filter(Boolean).join(' · '));
       return row('receipt', status, action('open|health', '查看详情')) + title('回复异常时') +
+        flag('formatRepair', 'formatRepair', !canRepair, canRepair ? hintOf('formatRepair') : '当前酒馆未提供显示接口，已沿用原排版。') +
         flag('apologyRetry', 'retry', !full, full ?
-          '只收到中英文模板道歉或特定 PG 提示时，在同一楼重试。PG Gemini 最多两次，其他连接一次，可能额外计费。左滑可查看原回复。' :
+          'PG Gemini 只收到模板道歉、拒答说明或特定服务提示时，最多重试两次。其他连接仅新发言遇到模板道歉时重试一次。每次都可能计费。' :
           '请先在「更多」将消息整理设为「满血」。') +
-        (full && c.apologyRetry ? '<p class="sec-note">重试等首字，普通连接最多等 12 秒。PG 流式无数据时等 20 秒，已有数据时等 40 秒。' +
-          (c.toolBody ? '工具开始回传后，两次重试共用 120 秒的等待时间。' : '') + '</p>' : '');
+        (full && c.apologyRetry ? '<p class="sec-note">重试等首字，普通连接最多等 12 秒。PG 直出无数据时等 20 秒，已有数据时等 40 秒。' +
+          (c.toolBody ? '工具正文两次重试共用 120 秒，收到正文后不再计时。' : '') + '</p>' : '');
     }
     if (page === 'memory') {
       const clean = c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c.clean;
       const desc = off ? '原生模式下沿用酒馆设置。' :
         hintOf(({ off:'cleanupOff', light:'cleanupLight', standard:'cleanupStandard', deep:'cleanupDeep' })[clean]) +
         (full ? '原始对话不变。' : '兼容模式最多清理到标准档。');
-      return title('发给模型的内容') + row('clean', desc, seg('clean', levels, off ? 'off' : clean, off), true);
+      const memory = full ? c.memory : 'all', models = semantic.state();
+      const status = [models.embed && titleOf('embed'), models.rank && titleOf('rank')].filter(Boolean).join(' · ');
+      return title('发给模型的内容') +
+        row('long', full ? hintOf(({auto:'balanced',focus:'lean',all:'whole'})[memory]) : '请先在「更多」将消息整理设为「满血」。',
+          seg('memory', {auto:'均衡',focus:'精简',all:'完整'}, memory, !full), true) +
+        row('clean', desc, seg('clean', levels, off ? 'off' : clean, off), true) +
+        flag('scenes', 'scenes', memory === 'all' || clean === 'off',
+          memory === 'all' || clean === 'off' ? '选择均衡或精简，开启「省略旧内容」后可用。' : hintOf('scenes')) +
+        title('检索模型') + row('semantic', !full ? '在「更多」将消息整理设为「满血」后生效。' :
+          status ? status + (models.embed ? ' · 已缓存 ' + models.size + ' 条向量' : '') +
+            (memory === 'all' ? '。完整模式已包含全部分卷，无需检索旧卷。' : '') : hintOf('semantic'),
+          action('models', status ? '管理连接' : '连接模型'));
     }
     if (page !== 'tools') return '';
     const desc = off ? '沿用酒馆设置，保留原有正则和总结。' :
@@ -91,18 +103,22 @@ function createProtocolUI() {
       const calling = adapter.getST()?.chatCompletionSettings?.function_calling;
       const state = calling === true ? '酒馆函数调用已开启。' : calling === false ? '酒馆函数调用已关闭。' : '未能读取酒馆的函数调用设置。';
       const notice = oldScriptNotice();
-      tool = title('工具调用') +
+      tool = flag('toolForms', 'toolForms', !full || c.clean === 'off',
+          '所有聊天补全模型都可用。核对开场表单后，只从发送副本省去样式和脚本。无需工具调用，需在「记忆」启用「省略旧内容」。') +
+        title('工具调用') +
         flag('toolBody', 'toolBody', !full, state + (full ? '' : '需将消息整理设为「满血」。') +
           '适用于 PG Gemini 自定义流式连接。部分渠道会一次显示全文，可能多用一些输出额度。') +
         (calling === false ? line('启用酒馆工具', '会启用当前预设的酒馆函数调用。', action('enableCalling', '开启函数调用'), true) : '') +
         (notice ? '<p class="sec-note">' + esc(notice) + '</p>' : '') +
-        title('PG Gemini 4 Neon 专用') +
-        flag('toolForms', 'toolForms', !full || !c.toolBody || c.clean === 'off',
-          '将开场表单与填写内容配对发送，省去样式和脚本。需开启工具正文，并在「记忆」启用「省略旧内容」。') +
+        flag('toolSession', 'toolSession', !full || !c.toolBody,
+          'Neon 和 Helium 默认开启。分开发送开场、历史与本轮资料，系统规则保留原位。关闭后仍可精简开场表单。') +
         flag('toolContext', 'toolContext', !full || !c.toolBody,
-          '将紧跟你发言、标为用户消息的世界书单独传给工具。需开启工具正文，可能增加等待时间。') +
+          '将紧跟你发言、标为用户消息的世界书单独传给工具。适用 PG Gemini 工具正文，可能增加等待时间。') +
         flag('forwardEffort', 'forwardEffort', !full,
-          '普通回复和工具正文都可使用手选档位。自动档不改动，最高档按 high 发送。');
+          '为 PG Gemini 补传手选档位，最高档按 high 发送。自动档、自定义请求参数和其他连接沿用酒馆设置。') +
+        title('实验功能') +
+        flag('toolHistory', 'toolHistory', !full || !c.toolBody,
+          '从第二轮起，将上一条回复和你的发言配成工具记录。分层对话优先。可能影响语气和用量，默认关闭。');
     }
     return title('对话处理') + row('protocol', desc, seg('mode', modes, c.mode), true) +
       flag('isolate', 'isolate', off) +
@@ -123,6 +139,21 @@ function createProtocolUI() {
       '<svg aria-hidden="true" focusable="false" stroke-width="1"><line x1="0" x2="100%" y1="18" y2="18" stroke="var(--line3)"/>' +
       ticks + '<line x1="' + pos + '%" x2="' + pos + '%" y1="0" y2="22" stroke-width="3" stroke="var(--k)"/></svg></div>';
   }
+  function meter(r) {
+    const m = r.metrics, u = r.usage;
+    const labels = { preset:'预设', history:'过往对话', memory:'剧情档案', lore:'世界书与资料',
+      card:'角色与开场', turn:'本轮发言', other:'其他' };
+    const parts = Object.entries(m.breakdown).sort((a,b) => b[1] - a[1]);
+    const fmt = n => Number(n).toLocaleString('zh-CN');
+    const reported = u ? group(u.input != null ? '输入 ' + fmt(u.input) : '', u.output != null ? '输出 ' + fmt(u.output) : '',
+      u.cached == null ? '缓存未提供' : '缓存读取 ' + fmt(u.cached) + (u.input ? ' · ' + (u.cached / u.input * 100).toFixed(1) + '%' : '')) : '';
+    return (r.words ? note('本轮正文目标 ' + r.words.min + '～' + r.words.max + ' 字') : '') + head('本轮输入 · 约 ' + fmt(m.estimate) + ' Token') +
+      (parts.length ? '<div class="p-meter" aria-hidden="true">' + parts.map(([k,n]) =>
+        '<i class="p-' + k + '" style="flex:' + n + '"></i>').join('') + '</div>' +
+        '<div class="p-legend">' + parts.map(([k,n]) =>
+          '<span><i class="p-' + k + '"></i>' + labels[k] + ' <b>' + fmt(n) + '</b></span>').join('') + '</div>' : '') +
+      (reported ? head(r.background?'最后一次服务商回执 · Token':'服务商回执 · Token') + reported : note(hintOf('noUsage')));
+  }
   function health(r) {
     const o = r.result, m = r.metrics, first = r.lcp?.first;
     const seconds = ms => ms < 100 ? '不足 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
@@ -131,10 +162,23 @@ function createProtocolUI() {
     const result = o.classification === 'missing_optional' ? '缺少' + o.missing.map(k => part[k] || k).join('、') : label(r);
     return '<div class="p-status"><h3>' + esc(result) + '</h3>' + (['received', 'complete', 'empty'].includes(o.classification) ? '' : flag) + '</div>' +
       group(channelName(r), r.effort ? '已附上思考强度 ' + r.effort : '') +
+      (o.variableBlock || o.variableRecord ? group(
+        o.variableBlock === 'incomplete' ? 'MVU · 变量块未闭合' : o.variableBlock ? 'MVU · 已收到变量块' : 'MVU',
+        o.variableRecord ? '本候选已有变量记录' : '暂未看到本候选的变量记录') : '') +
+      ((o.variableBlock === 'received' || o.variableRecord) && o.variableProcessing === false && o.ended && !o.stopped && !o.failed ?
+        note('尚未确认 MVU 处理了这条回复。已有记录可能是初始值。请等解析结束，若最新回复的状态仍不对，可点「重新处理变量」。') : '') +
+      (o.variableProcessing && !o.variableRecord && o.ended && !o.stopped && !o.failed ?
+        note('MVU 已开始处理。若解析结束后最新回复仍没有记录，可点「重新处理变量」。') : '') +
+      (r.channel?.session ? group('分层对话 · 已使用', (r.channel.session.opening ? '含开场 · ' : '') +
+        '历史 ' + r.channel.session.archived + ' 组' + (r.channel.session.live ? ' · 已同步世界书' : '')) :
+        r.channel?.sessionSkip ? group('分层对话 · 本轮未使用', r.channel.sessionSkip) : '') +
+      (r.channel?.pairs ? group('对话配对 · ' + r.channel.pairs + ' 组', '保留原提示词位置') :
+        r.channel?.pairSkip ? group('对话配对 · 本轮未使用', r.channel.pairSkip) : '') +
+      (r.channel?.formHistory ? group('开场表单 · 已精简历史', '保留原页面') : '') +
       (r.channel?.form ? group('开场表单 · 已识别提交', '保留原页面') :
-        r.channel?.sources ? group('本轮世界书 · 单独传递', '保留原对话') : '') +
+        r.channel?.sources && !r.channel.session ? group('本轮世界书 · 单独传递', '保留原对话') : '') +
       (o.upstream === 'blocked' ? note((r.channel?.filtered ? '上游返回了内容过滤标记（content_filter）。' : '上游返回了拦截标记。') +
-        (r.retry ? '原回复保留在候选中。' : '已保留收到的内容。')) :
+        (r.background ? '已保留最后收到的提示或文字。' : r.retry ? '原回复保留在候选中。' : '已保留收到的内容。')) :
         r.channel?.path === 'text' && !r.channel.incomplete ? note('本轮已要求使用正文工具。酒馆没有识别到对应参数，已保留普通文字。') : '') +
       (r.channel?.path === 'pending' && !r.channel.updates ?
         note('有些连接会在完成时一次交回全文。中途断开时，只能保留已经收到的文字。') : '') +
@@ -144,16 +188,26 @@ function createProtocolUI() {
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
       (r.retry ? field('道歉重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
-        (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryLabels[r.retry]) : '') +
+        (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryLabels[r.retry]) :
+        r.retrySkip ? field('道歉重试', r.retrySkip) :
+        o.ended && o.contentFilter && !o.apologyOnly && !o.pgNotice && !o.explanationOnly ?
+          field('道歉重试', '无法确认只有服务提示，已保留原回复') : '') +
+      (r.attempts?.length ? fold('各次结果',r.attempts.map(({reason,usage},i)=>
+        field(i?'重试 '+i:'首次',reason==='received'?'收到回复':HeminiRetryCopy[reason] || '未确认') +
+        (usage ? group(usage.input!=null?'输入 '+usage.input:'',usage.output!=null?'输出 '+usage.output:'',
+          usage.cached!=null?'缓存读取 '+usage.cached:'') : '')).join('')) : '') +
       (o.recoveredChars ? note('中断前有 ' + o.recoveredChars + ' 个字符未写入聊天。已临时显示在本楼，换楼前可选中复制。') : '') +
       (o.malformed.length ? note('未闭合或格式异常　' + o.malformed.map(k => part[k] || k).join('、')) : '') +
-      head('与上次相比 · 开头相同的部分') + (r.lcp ? scale(r.lcp.percent) +
+      meter(r) + head('与上次相比 · 开头相同的部分') + (r.lcp ? scale(r.lcp.percent) +
         group(r.lcp.bytes + ' / ' + r.lcp.previous + ' 字节', r.streak ? '前部稳定 ' + r.streak + ' 轮' : '') +
         field('首处变化', first ? '第 ' + first.index + ' 条 · ' + displayName(first.source) : '消息完全相同') :
         note('收到两次可比较的纯文本请求后显示。')) +
-      head('本轮发送') + group('共 ' + r.layout.length + ' 条', '节省 ' + r.saved + ' 字符', '约 ' + m.estimate + ' Token') +
+      head('本轮发送') + group('共 ' + r.layout.length + ' 条', '节省 ' + r.saved + ' 字符') +
       (r.prefixed ? note('已将 ' + r.prefixed + ' 条固定规则移到历史之前，保留全部原文。') : '') +
-      r.notes.map(note).join('') + fold('统计口径', field('旧楼清理', r.cleaned + ' 条') + field('处理时间', r.ms ? r.ms + ' 毫秒' : '不足 1 毫秒') +
+      r.notes.map(note).join('') + fold('统计口径', field('旧楼清理', r.cleaned + ' 条') +
+        (m.capacity ? field('对话容量', m.capacity.toLocaleString('zh-CN') + ' Token') : '') +
+        (m.outputLimit ? field('输出上限', m.outputLimit.toLocaleString('zh-CN') + ' Token') : '') +
+        field('处理时间', r.ms ? r.ms + ' 毫秒' : '不足 1 毫秒') +
         note('按酒馆发送前的消息比较。渠道可能再次转换，缓存和费用以服务端为准。Token 按文字估算。'));
   }
 
@@ -174,7 +228,23 @@ function createProtocolUI() {
     const iso = state.isolation, plan = r?.context, delta = r?.delta;
     const kinds = { character: '人物', place: '场景', item: '物品', memory: '记忆', promise: '约定', rule: '设定', event: '事件' };
     const changes = delta && [['新增', delta.added], ['变动', delta.changed], ['移除', delta.removed]].filter(x => x[1].length);
-    return head('后台隔离') + group('静默 ' + (iso.quiet || 0) + ' 次', '代写 ' + (iso.impersonate || 0) + ' 次', '变量 ' + (iso.mvu || 0) + ' 次') +
+    const mem = r?.memory, scenes = r?.scenes;
+    return (r?.semantic ? head('语义检索') + group('候选 ' + r.semantic.pool + ' 条',
+        '已有向量 ' + r.semantic.reused + ' 条', '重排 ' + r.semantic.ranked + ' 条', r.semantic.ms + ' 毫秒') +
+        (r.semantic.promoted === 0 && r.semantic.used ? note('重排未给出明确结果，沿用向量召回。') : '') +
+        (r.semantic.timeout ? note('等待超时，沿用已有结果。') : r.semantic.embedFailed || r.semantic.rankFailed ?
+          note('部分接口未返回可用结果，已按现有资料继续。') : '') : '') + (mem || scenes ? head('长聊记忆') : '') +
+      (mem ? group('共 ' + mem.total + ' 卷', '常驻 ' + mem.resident + ' 卷', '其中固定 ' + mem.pinned + ' 卷',
+        '调回 ' + mem.recalled.length + ' 卷') +
+        (mem.overflow ? note('固定卷较多，留给其他内容的空间会减少。') : '') +
+        (mem.recalled.length ? mem.recalled.map(v => field('第 ' + v.number + ' 卷',
+          '第 ' + v.from + '～' + v.to + ' 楼 · ' + v.reason)).join('') +
+          field('调回用量', '约 ' + mem.used + ' / ' + mem.budget + ' Token') :
+          mem.total > mem.resident ? note(!mem.budget ? '本轮没有剩余空间。' :
+            mem.matches ? '相关旧卷已带上或放不下。' : '这轮没有找到相关的旧卷。') : '') : '') +
+      (scenes?.reduced ? field('摘取原句', scenes.reduced + ' 条旧回复 · 近 ' + scenes.protected + ' 轮保留原文') +
+        field('摘录节省', '约 ' + scenes.saved + ' Token') : '') +
+      head('后台隔离') + group('静默 ' + (iso.quiet || 0) + ' 次', '代写 ' + (iso.impersonate || 0) + ' 次', '变量 ' + (iso.mvu || 0) + ' 次') +
       field('移除叙事规则', (iso.stripped || 0) + ' 条') + (state.skipped ? note('有 ' + state.skipped + ' 次未关联或异常，沿用原请求。') : '') +
       (delta ? head(r.base == null ? '首次记录' : '与第 ' + r.base + ' 楼相比') +
         (changes.length ? changes.map(([k, v]) => field(k, v.map(displayName).join('、'))).join('') : note('条目未变。')) +

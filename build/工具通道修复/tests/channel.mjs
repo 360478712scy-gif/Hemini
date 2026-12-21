@@ -2,13 +2,15 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { checkSession } from './session.mjs';
 import { checkFormHistory } from './form-history.mjs';
 const read = file => fs.readFileSync(new URL(file,import.meta.url), 'utf8');
-const source = read('../channel.js') + '\n' + read('../form-history.js');
-const W = {};
+const source = read('../channel.js') + '\n' + read('../turn-history.js') + '\n' + read('../form-history.js') + '\n' + read('../session.js');
+const W = {}, usageCalls = [];
+const protocolEngine = {reportUsage: (data,usage) => usageCalls.push({data,usage})};
 const channel = vm.runInNewContext(read('../../src/advanced.js') + '\n' + read('../../src/context.js') + '\n' +
   read('../../src/response.js') + '\n' +
-  source.replace('return { configure, clear:', 'return { configure, reader, clear:') + '\nHeminiToolBody', { W });
+  source.replace('return { configure, clear:', 'return { configure, reader, clear:') + '\nHeminiToolBody', { W, protocolEngine });
 const { reader } = channel;
 const tool = 'soliumbra_reply';
 const body = '他说：“在这儿。”\n换行 \\ " 划线 / 😀 🌧️\r\n\t\b\f\u0001还有引号"}]，结尾。';
@@ -93,7 +95,7 @@ const skip = [
     'responseMimeType','toolConfig','tool_config','parallel_tool_calls'].map(k=>x=>x.data[k]={}),
   ...['quiet','impersonate','continue','background'].map(type=>x=>x.turn.type=x.stream.type=type),
 ];
-checkFormHistory({fixture,assert,channel});
+checkFormHistory({fixture,assert,channel,checkSession,pairFixture});
 for (const mutate of skip) {
   const x=fixture(); mutate(x);
   const before=JSON.stringify(x.data);
@@ -103,6 +105,75 @@ for (const mutate of skip) {
   assert(!Object.hasOwn(x.stream,'generate'));
 }
 console.log('原路保留',skip.length,'种请求，含其他工具、群聊、附件、已有格式和只读对象。');
+// 从酒馆传入的最终副本取值，不能把本机存档中已被正则删去的内容带回请求。
+function pairFixture(){
+  const x=fixture(),{ctx,config,turn,draft,data}=x;
+  config.toolHistory=true;
+  ctx.chatCompletionSettings.openai_max_context=100000;
+  const messages=data.messages=['总纲<narrative_charter>','开场','你好','收起茶杯。','下雨了。',
+    '木门“吱呀”一声，开了。\n\\"','看看院子。','本轮系统规则'].map((content,i)=>({
+      content,role:!i||i===7?'system':i%2?'assistant':'user'}));
+  ctx.chat=messages.slice(1,-1).map(m=>({mes:m.content,is_user:m.role==='user'}));
+  ctx.chat[4].mes+='<options>不能复活</options>';
+  turn.floor=5;
+  draft.valid=true;
+  draft.pairRows=messages.map((msg,i)=>({msg,id:'chatHistory-'+i}));
+  turn.report.layout=messages.map(m=>({role:m.role,category:'history',chars:m.content.length,tokens:10}));
+  turn.report.metrics={chars:messages.reduce((n,m)=>n+m.content.length,0),estimate:80,tools:0,breakdown:{history:80}};
+  turn.report.preview={messages:structuredClone(messages)};
+  turn.report.lcp={percent:98};turn.report.bytes=1200;x.snap.wire=new Uint8Array(5);
+  return x;
+}
+for (const type of ['normal','swipe','regenerate']){
+  const x=pairFixture(), {turn,data,ctx,snap}=x, before=data.messages, local=structuredClone(ctx.chat);
+  const pristine=structuredClone(before);
+  turn.type=x.stream.type=type;
+  x.attach();
+  assert.equal(turn.report.channel.pairs,2);
+  assert.deepEqual(before,pristine);assert.deepEqual(ctx.chat,local);
+  for(const i of [0,1,2,7])assert.equal(data.messages[i],before[i]);
+  for(const i of [3,5]){
+    const call=data.messages[i].tool_calls[0], result=data.messages[i+1];
+    assert.equal(call.id,result.tool_call_id);
+    assert.equal(call.function.name,'hemini_history');assert.equal(result.name,call.function.name);
+    assert.equal(data.tools[0].function.name,'soliumbra_reply');
+    assert.equal(JSON.parse(call.function.arguments).game_content,before[i].content);
+    assert.deepEqual(JSON.parse(result.content),{role:'user',user_input:before[i+1].content});
+  }
+  assert.notEqual(data.messages[3].tool_calls[0].id,data.messages[5].tool_calls[0].id);
+  assert.equal(data.tools.length,1);assert.equal(data.tool_choice,'required');
+  assert(!JSON.stringify(data).includes('不能复活'));
+  assert(!snap.wire && !turn.report.lcp && !turn.report.bytes && turn.report.metrics.tools===4);
+  assert(!JSON.stringify(turn.report).includes('院子'));
+  assert.equal(turn.report.metrics.breakdown.history,turn.report.metrics.estimate);
+}
+const avoidPair = [
+  x=>x.ctx.ToolManager.tools.push({name:'hemini_history'}),
+  x=>x.config.toolHistory=false,x=>x.config.toolBody=false,x=>x.turn.floor=1,x=>x.draft.valid=false,
+  x=>delete x.draft.pairRows,x=>x.draft.pairRows[6].id='customDepthWI_0_1',
+  x=>x.draft.pairRows[5].id='chatHistory-40',x=>x.draft.pairRows[6].world=true,
+  x=>x.draft.pairRows[5].owner='custom',x=>x.ctx.chat[5].mes='不同的发言',x=>x.ctx.chat[4].is_system=true,
+  x=>x.data.messages[5].name='NPC',x=>x.data.messages[5].content=' ',x=>x.data.messages[5].content='<script>doNothing()</script>',
+  x=>x.data.messages[5].role='system',x=>x.ctx.chat[5].extra={media:[{}]},
+  x=>x.ctx.chatCompletionSettings.openai_max_context=66536,
+  x=>x.data.messages[5]={...x.data.messages[5]},x=>Object.defineProperty(x.data,'messages',{writable:false}),
+  x=>x.data.messages[5].content='\\'.repeat(36000),
+];
+for(const mutate of avoidPair){
+  const x=pairFixture();mutate(x);
+  const before=x.data.messages, pristine=structuredClone(before);
+  x.attach();
+  assert(!x.turn.report.channel.pairs,String(mutate));
+  assert.equal(x.data.messages,before);assert.deepEqual(x.data.messages,pristine);
+}
+{
+  const x=pairFixture();
+  x.data.messages[4].role='system';
+  x.attach();
+  assert.equal(x.turn.report.channel.pairs,1);
+  assert.equal(x.data.messages[4].role,'system');
+}
+console.log('对话配对三种生成方式、历史脱敏、插入深度、预览和',avoidPair.length,'种原样回退通过。');
 // 同一轮世界书在 PROMPT_READY 和 SETTINGS_READY 间经模板展开，原来的对象身份不变。
 function worldFixture() {
   const x=fixture(),{ctx,data,turn,config,draft}=x;
@@ -125,6 +196,8 @@ function worldFixture() {
 }
 for (const type of ['normal','regenerate','swipe']) {
   const x=worldFixture(),{data,stream,turn,source,input}=x;
+  if(type==='regenerate') data.model='pg-gemini-helium';
+  if(type==='swipe') data.model='pg-gemini-other';
   stream.type=turn.type=type;
   const base=data.messages, copy=structuredClone(base);
   x.attach(); x.attach();
@@ -151,7 +224,7 @@ for (const type of ['normal','regenerate','swipe']) {
 }
 const worldSkip=[
   x=>x.config.toolContext=false,x=>x.ctx.chat[4].mes='别的发言',x=>x.ctx.chat[4].is_system=true,
-  x=>x.data.model='pg-gemini-other',x=>delete x.ctx.extensionPrompts.customDepthWI_0_1,
+  x=>delete x.ctx.extensionPrompts.customDepthWI_0_1,
   x=>x.wi.role=2,x=>x.wi.position=0,x=>x.wi.depth=2,x=>x.wi.value+='外部条目',
   x=>x.draft.worlds=[],x=>x.draft.worlds[0].role=0,x=>x.draft.worlds[0].depth=1,
   x=>x.draft.packets=[{}],x=>x.draft.pins.delete(x.input),x=>x.draft.pins.delete(x.source),
@@ -301,6 +374,8 @@ const conflict=fixture();conflict.stream.generate=()=>0;conflict.attach();assert
 for(const [choice,resolved,expected] of [['auto',undefined,''],['min','low','minimal'],['low','low','low'],
   ['medium','medium','medium'],['high','high','high'],['max','high','high'],['high','low','']]){
   const x=fixture();
+  if(choice==='medium') x.data.model='pg-gemini-helium';
+  if(choice==='high') x.data.model='pg-gemini-other';
   x.ctx.chatCompletionSettings.reasoning_effort=choice;
   Object.assign(x.data,{reasoning_effort:resolved,custom_include_body:'',custom_exclude_body:''});
   x.attach();
@@ -308,7 +383,7 @@ for(const [choice,resolved,expected] of [['auto',undefined,''],['min','low','min
   assert.equal(x.ctx.chatCompletionSettings.reasoning_effort,choice);
   assert.equal(x.data.reasoning_effort,resolved);
 }
-for(const patch of [{custom_include_body:'other: 1'},{custom_exclude_body:'temperature'},{model:'pg-gemini-other'}]){
+for(const patch of [{custom_include_body:'other: 1'},{custom_exclude_body:'temperature'},{model:'unrelated'},{chat_completion_source:'openai'}]){
   const x=fixture();
   x.ctx.chatCompletionSettings.reasoning_effort='low';
   Object.assign(x.data,{reasoning_effort:'low',custom_include_body:'',...patch});
@@ -326,7 +401,8 @@ console.log('通道生命周期通过，覆盖停止、异常、迟到工具、�
 
 // 每个生成器独享一个数组，只有解析和回传使用同一个对象才有结束证据。
 for (const mode of ['same','parallel','early','abort','replace','frozen','nonstandard','omit-index',
-                     'index-one','multi','bad-frame','throw','reset','native','native-and-parser','unrecognized']) {
+                     'index-one','multi','bad-frame','throw','reset','native','native-and-parser','unrecognized','usage-only','meta','usage-getter']) {
+  usageCalls.length=0;
   class ToolManager {
     static tools=[];
     static parseToolCalls(calls, parsed, extra={}) {
@@ -353,6 +429,10 @@ for (const mode of ['same','parallel','early','abort','replace','frozen','nonsta
     if (mode==='unrecognized') choices[0].finish_reason='未知服务说明';
     const parsed=mode==='bad-frame' ? {get choices(){throw Error('拒绝观察');}} : {choices,testThrow:mode==='throw'};
     if (mode==='native-and-parser') choices[0].finish_reason='stop';
+    if (mode==='usage-only') { parsed.choices=[]; parsed.usage={prompt_tokens:42}; }
+    else if (mode==='meta') { delete parsed.choices; parsed.usageMetadata={promptTokenCount:42}; }
+    else if (mode==='usage-getter') Object.defineProperty(parsed,'usage',{get(){throw Error('不可用');}});
+    else parsed.usage={prompt_tokens:42};
     const dest=mode==='parallel'||mode==='native'?spare:calls;
     const b=ToolManager.parseToolCalls(dest,parsed,{flag:23});
     assert.equal(b,dest);
@@ -366,9 +446,15 @@ for (const mode of ['same','parallel','early','abort','replace','frozen','nonsta
   else {
     assert.equal((await stream.generate(17))[0].text,'原文字');
     assert.equal(turn.result.upstream,mode.startsWith('native')?'length':
-      ['same','omit-index','replace'].includes(mode)?'blocked':'unknown',mode);
+      ['same','omit-index','replace','usage-getter'].includes(mode)?'blocked':'unknown',mode);
+    const offered = ['same','omit-index','replace','usage-only','meta','unrecognized','native-and-parser'].includes(mode);
+    assert.equal(usageCalls.length,Number(offered),'回执归属 '+mode);
+    if (offered) {
+      assert.equal(usageCalls[0].data,x.data);
+      assert.deepEqual(usageCalls[0].usage,mode==='meta'?{promptTokenCount:42}:{prompt_tokens:42});
+    }
   }
   if (mode==='replace') assert.equal(ToolManager.parseToolCalls,other);
   else assert.deepEqual(Object.getOwnPropertyDescriptor(ToolManager,'parseToolCalls'),saved);
 }
-console.log('16 种结束码解析与清理路径通过，含并发、只读、替换、原生码、点停与切换。');
+console.log('19 种结束码、用量解析与清理路径通过，含并发、只读、替换、原生码、点停与切换。');

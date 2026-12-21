@@ -4,11 +4,33 @@ const HeminiDiagnostics = (() => {
     'scenario', 'worldInfoAfter', 'dialogueExamples', 'chatHistory', 'newMainChat', 'newChat', SUMMARY_EXT_KEY]);
   const roleOf = m => ['user', 'system', 'assistant', 'tool'].includes(m.role) ? m.role : 'other';
   const isHistory = r => /^chatHistory(?:-\d+)?$/.test(r.id);
-  const source = r => r.owner || (isHistory(r) ? '历史对话' : native.has(r.id) ? r.id :
-    /^worldInfo(Before|After)\/active$/.test(r.id) ? '触发世界书' : r.id === '@card' ? '分级资料' : '其他来源');
+  const source = r => r.owner || r.layer || (isHistory(r) ? '历史对话' : native.has(r.id) ? r.id :
+    /^worldInfo(Before|After)\/active$/.test(r.id) ? '触发世界书' : r.id === '@card' ? '分级资料' :
+      r.id === '@recall' ? '旧卷召回' : '其他来源');
   const tagOf = r => AstraContext.sourceTag(r.id, r.msg.content);
   const encoder = typeof TextEncoder === 'undefined' ? null : new TextEncoder();
   const simpleKeys = new Set(['role', 'content', 'name']);
+  // 只接受本轮转交的原始计数字段。不补零，不从字节相似度或显示长度推算实际缓存。
+  function usage(value) {
+    if (!value || typeof value !== 'object') return null;
+    const v = value.usage ?? value.usageMetadata ?? value;
+    const count = n => Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+    const input = count(v.prompt_tokens ?? v.promptTokenCount ?? v.input_tokens);
+    const output = count(v.completion_tokens ?? v.candidatesTokenCount ?? v.output_tokens);
+    const cached = count(v.prompt_tokens_details?.cached_tokens ?? v.cachedContentTokenCount ?? v.input_tokens_details?.cached_tokens);
+    if (input == null && output == null) return null;
+    const result = {};
+    if (input != null) result.input = input;
+    if (output != null) result.output = output;
+    if (cached != null && input != null && cached <= input) result.cached = cached;
+    return result;
+  }
+  const category = (r, lastInput) => r.owner ? 'preset' : r.category ? r.category :
+    r.world ? 'lore' :
+    r.id === '@recall' || r.id === SUMMARY_EXT_KEY ? 'memory' :
+    r.id === '@card' || /^worldInfo/.test(r.id) ? 'lore' :
+    isHistory(r) ? r === lastInput ? 'turn' : 'history' :
+    native.has(r.id) ? 'card' : 'other';
   const safeText = s => s
     .replace(/(?:https?:\/\/|data:|blob:)[^\s"'<>]*/gi, '〔链接已省略〕')
     .replace(/(?:bearer\s+|sk-|AIza)[\w./+=-]{6,}/gi, '〔已遮蔽〕')
@@ -26,28 +48,32 @@ const HeminiDiagnostics = (() => {
       p?.type === 'text' ? { type: 'text', text: take(p.text) } : { type: 'media', omitted: true }) : take(msg.content);
     return { role, content };
   }
-  function describe(rows, data, report, capture) {
+  function describe(rows, data, report, capture, capacity) {
     const layout = [], view = [], markers = new Set(), parts = [], used = { n: 64000 };
     let zone = 1, total = 2, prefixCount = 0, exact = report.mode === 'full', chars = 0, media = 0, estimate = 0;
     let tools = 0, latestUser = null, lastHistory = rows.findLastIndex(isHistory);
     const dynamic = new Map(), seen = new Set();
+    const lastInput = rows.findLast(r => isHistory(r) && !r.world && r.msg.role === 'user');
+    const breakdown = {};
     for (let i = 0; i < rows.length; ++i) {
       const r = rows[i], m = r.msg, role = roleOf(m), id = source(r);
       const t = typeof m.content === 'string' ? m.content : '';
       if (isHistory(r)) zone = 2;
       if (r.tail || (lastHistory >= 0 && i > lastHistory)) zone = 3;
       if (zone === 1) prefixCount++;
-      let n = t.length;
+      let n = t.length, tokens = r.estimate ?? AstraContext.cost(t);
       if (Array.isArray(m.content)) {
         for (const part of m.content) {
-          if (part?.type === 'text' && typeof part.text === 'string') { n += part.text.length; estimate += AstraContext.cost(part.text); }
+          if (part?.type === 'text' && typeof part.text === 'string') { n += part.text.length; tokens += AstraContext.cost(part.text); }
           else media++;
         }
       }
       if (m.tool_calls || role === 'tool') tools++;
       if (role === 'user') latestUser = n || (Array.isArray(m.content) && m.content.length);
       chars += n;
-      estimate += r.estimate ?? AstraContext.cost(t);
+      estimate += tokens;
+      const key = category(r, lastInput);
+      if (tokens) breakdown[key] = (breakdown[key] || 0) + tokens;
       const marker = r.owner || role === 'user' ? '' : tagOf(r);
       if (marker) markers.add(marker);
       if (r.owner && seen.has(r.owner)) markers.add('重复规则');
@@ -57,7 +83,7 @@ const HeminiDiagnostics = (() => {
         const stamp = r.factory?.text === t ? r.factory.stamp : heminiStamp(t);
         dynamic.set(id, dynamic.has(id) ? dynamic.get(id) + '|' + stamp : stamp);
       }
-      layout.push({ zone, role, source: id, chars: n });
+      layout.push({ zone, role, source: id, chars: n, category: key, tokens });
       if (capture) view.push(preview(m, used));
       // 含媒体、签名、工具参数、未知对象时只统计形状。不缓存原对象或媒体的任何片段。
       if (!exact || typeof m.content !== 'string' || chars > 256000 || Object.keys(m).some(k => !simpleKeys.has(k))
@@ -71,14 +97,17 @@ const HeminiDiagnostics = (() => {
     if (latestUser === 0) report.notes.push('最近一条用户消息为空。');
     const limit = AstraContext.outputLimit(data);
     if (limit > 0 && limit < 512) report.notes.push('输出上限较低，本轮可能写不完。');
-    else if (data.chat_completion_source === 'custom' && data.model === 'pg-gemini-4-neon' &&
-        limit >= 512 && limit <= 4096 && rows.some(r => r.owner === 'hemini_word_count_2000'))
-      report.notes.push('当前输出上限可能容不下约 2000 字正文和附加内容。若经常截断，可在酒馆把回复上限调到 8192 或更高。');
+    else if (limit >= 512 && limit <= 4096 && rows.some(r => r.owner === 'hemini_word_count_2000'))
+      report.notes.push(report.words ?
+        '本轮正文目标为 ' + report.words.min + '～' + report.words.max + ' 字。若经常截断，可在「生成」调高输出上限。' :
+        '当前输出上限可能容不下约 2000 字正文和附加内容。若经常截断，可在酒馆把回复上限调到 8192 或更高。');
     if (data.stop?.length) report.notes.push('当前渠道设置了停止词。');
     if (markers.has('重复规则')) report.notes.push('检查到重复的 Hemini 条目，建议核对预设。');
     if (data.tools || tools || media) report.notes.push('估算仅含可见文本，未计媒体、工具定义和非文本开销。');
     report.layout = layout;
-    report.metrics = { chars, estimate, media, tools, prefixCount, markers: [...markers] };
+    report.metrics = { chars, estimate, media, tools, prefixCount, markers: [...markers], breakdown,
+      capacity: Number.isSafeInteger(capacity) && capacity > 0 ? capacity : null,
+      outputLimit: Number.isSafeInteger(limit) && limit > 0 ? limit : null };
     if (capture) report.preview = { type: report.type, stream: !!data.stream, messages: view };
     if (report.mode !== 'full') return { dynamic, wire: null };
     if (!exact || total > 320000 || !encoder) {
@@ -134,5 +163,5 @@ const HeminiDiagnostics = (() => {
     if (prev) for (const k of prev.keys()) if (!current.has(k)) removed.push(k);
     return { added, changed, removed };
   }
-  return { describe, compare, delta, isHistory, safeText };
+  return { describe, compare, delta, isHistory, safeText, usage };
 })();

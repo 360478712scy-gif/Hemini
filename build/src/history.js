@@ -70,8 +70,16 @@ const HeminiHistory = (() => {
       const hasCurrent = textParts(m).some(s => typeof s === 'string' && clocks.test(s));
       const oldClock = hasClock;
       if (hasCurrent) hasClock = true;
-      if (i === history.length - 1) continue;
-      const clean = s => cleanText(s, standard && oldClock, enabled, deep, standard && stateReady);
+      const latest = i === history.length - 1;
+      let repaired=false;
+      const clean = s => {
+        const fixed=cfg.formatRepair && !Array.isArray(m.content) ? HeminiDisplay.boundaries(s) : s;
+        repaired ||= fixed!==s;
+        if (latest && !repaired) return s;
+        // 最新楼仅在补全后处理原本授权清理的思考和选项。状态、时间和其他结构不动。
+        return latest ? cleanText(fixed,false,new Set([...enabled].filter(k=>k==='001'||k==='002')),false,false)
+          : cleanText(fixed,standard && oldClock,enabled,deep,standard && stateReady);
+      };
       const parts = Array.isArray(m.content);
       let saved = 0;
       const content = parts ? m.content.map(p => {
@@ -81,11 +89,12 @@ const HeminiHistory = (() => {
         return text === p.text ? p : { ...p, text };
       }) : clean(m.content);
       if (!parts && typeof content === 'string') saved = m.content.length - content.length;
-      if (saved > 0) {
+      if (saved > 0 || repaired) {
         r.msg = { ...m, content };
-        report.saved += saved; report.cleaned++;
+        report.saved += Math.max(0,saved); report.cleaned++;
       }
     }
+    return true;
   }
   return { clean };
 })();

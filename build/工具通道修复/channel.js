@@ -1,4 +1,4 @@
-// @hemini-tool-body 1
+// @hemini-tool-body 2
 // 工具正文只负责本轮传输。酒馆负责发包、停止、流式渲染、候选、事件和存档。
 // 对应 ST 1.19 public/scripts/openai.js sendOpenAIRequest 和 script.js StreamingProcessor.generate。
 const HeminiToolBody = (() => {
@@ -16,6 +16,38 @@ const HeminiToolBody = (() => {
       }) === true;
     } catch { return false; }
   }
+  // 早期独立脚本把回调挂在酒馆主窗口。它的 dispose 使用 off，本机 ST 只有
+  // removeListener，重复加载会累积多个旧回调。只清理核对过的本项目旧实现。
+  function retireLegacy(ctx) {
+    try {
+      const old = W.__heminiToolChannelRuntime;
+      if (!old || typeof old.handler !== 'function' || typeof old.dispose !== 'function' ||
+          (ctx.streamingProcessor && !ctx.streamingProcessor.isFinished)) return false;
+      const scripts = ctx.chatCompletionSettings?.extensions?.tavern_helper?.scripts;
+      if (!Array.isArray(scripts) || !scripts.some(s => s?.enabled !== false &&
+          typeof s.content === 'string' && /^\/\/ @hemini-tool-body 2\r?$/m.test(s.content)) ||
+          scripts.some(s => s?.enabled !== false && /^\s*const RUNTIME_KEY = '__heminiToolChannelRuntime';\s*$/m.test(s?.content))) return false;
+      const es = ctx.eventSource, key = ctx.eventTypes?.CHAT_COMPLETION_SETTINGS_READY;
+      const list = es?.events?.[key], remove = es?.removeListener || es?.off;
+      const stampFn = fn => heminiStamp(Function.prototype.toString.call(fn).replace(/\r\n?/g,'\n'));
+      if (!Array.isArray(list) || !list.includes(old.handler) || typeof remove !== 'function' ||
+          stampFn(old.handler) !== '604.1961529900.2147844958' || stampFn(old.dispose) !== '131.315902356.1728267604') return false;
+      const tools = ctx.ToolManager?.tools;
+      if (!Array.isArray(tools)) return false;
+      const matches = tools.filter(t => (t.name || t.toFunctionOpenAI?.()?.function?.name) === name);
+      if (matches.length > 1) return false;
+      const tool = matches[0];
+      if (tool && (tool.displayName !== 'Hemini · 工具通道' || tool.stealth !== true ||
+          heminiStamp(JSON.stringify(tool.toFunctionOpenAI().function)) !== '267.698011685.237060167' ||
+          typeof ctx.unregisterFunctionTool !== 'function')) return false;
+      const stale = list.filter(fn => typeof fn === 'function' && stampFn(fn) === '604.1961529900.2147844958');
+      for (const fn of stale) remove.call(es, key, fn);
+      if (es.events[key]?.some(fn => stale.includes(fn))) return false;
+      if (tool && ctx.ToolManager.tools.includes(tool)) ctx.unregisterFunctionTool(name);
+      if (W.__heminiToolChannelRuntime === old) delete W.__heminiToolChannelRuntime;
+      return true;
+    } catch { return false; }
+  }
   const definition = () => ({
     type: 'function', function: {
       name, description: '返回本轮完整回复。',
@@ -26,9 +58,9 @@ const HeminiToolBody = (() => {
   });
 
   // ST 1.19 对自定义渠道只给白名单模型透传顶层 reasoning_effort。
-  // 只把 Neon 的手选档位写到本轮空白的自定义请求体。已有配置、自动档和其余模型保持原样。
+  // 只把 PG Gemini 的手选档位写到本轮空白的自定义请求体。已有配置、自动档和其余模型保持原样。
   function forwardEffort(settings, data, report) {
-    if (data.model !== 'pg-gemini-4-neon') return;
+    if (data.chat_completion_source !== 'custom' || !/^pg-gemini-[\w.-]+$/i.test(data.model || '')) return;
     const selected = settings.reasoning_effort;
     if (!['min', 'low', 'medium', 'high', 'max'].includes(selected)) return;
     const resolved = selected === 'min' ? 'minimal' : selected === 'max' ? 'high' : selected;
@@ -154,8 +186,14 @@ const HeminiToolBody = (() => {
           const choices = parsed?.choices;
           const c = Array.isArray(choices) && choices.length === 1 ? choices[0] : null;
           const reason = c?.finish_reason;
-          if (c && (c.index === 0 || c.index == null) && typeof reason === 'string' && reason.length <= 48)
-            ends.set(toolCalls, reason);
+          const single = c && (c.index === 0 || c.index == null);
+          const frame = {};
+          if (single && typeof reason === 'string' && reason.length <= 48) frame.reason = reason;
+          if (single || choices == null || (Array.isArray(choices) && !choices.length)) {
+            // 用量可单独出现在最后一帧。与原生解析器返回的同一工具数组配对后再交给本轮。
+            ends.set(toolCalls, frame);
+            frame.usage = parsed?.usage || parsed?.usageMetadata;
+          }
         }
       } catch { /* 观察失败不影响原生解析。 */ }
       return result;
@@ -177,14 +215,14 @@ const HeminiToolBody = (() => {
       signal.addEventListener?.('abort', release, { once: true });
       return { release, take(calls) {
         if (!listening) return;
-        const reason = ends.get(calls);
+        const frame = ends.get(calls);
         ends.delete(calls);
-        return reason;
+        return frame;
       } };
     } catch { release(); }
   }
 
-  async function* convert(source, turn, otherNames, signal, clearWait, manager) {
+  async function* convert(source, turn, otherNames, signal, clearWait, manager, data) {
     const decoder = reader(), status = turn.report.channel;
     const foreignSlots = new Map();
     let slot = -1, id, story = '', plain = '', unexpected = false, external = false;
@@ -195,7 +233,10 @@ const HeminiToolBody = (() => {
         status.frames++;
         try {
           const parsed = end?.take(frame.toolCalls);
-          const reason = frame.finish_reason ?? frame.finishReason ?? parsed;
+          const reason = frame.finish_reason ?? frame.finishReason ?? parsed?.reason;
+          if (parsed?.usage && !signal.aborted && !turn.result.stopped) {
+            try { protocolEngine.reportUsage(data, parsed.usage); } catch { /* 不影响结束原因和正文。 */ }
+          }
           if (reason && !signal.aborted && !turn.result.stopped &&
               HeminiResponse.evidence(turn.result, { finishReason: reason }) &&
               typeof reason === 'string' && reason.trim().toLowerCase() === 'content_filter') status.filtered = true;
@@ -273,9 +314,12 @@ const HeminiToolBody = (() => {
     if (!['normal', 'swipe', 'regenerate'].includes(turn.type)) return '续写或特殊任务沿用酒馆原通道';
     if (turn.automatic && turn.type === 'normal' || turn.floor < 0) return '没有可对应的玩家发言';
     if (ctx.groupId != null) return '群聊保留原有格式';
-    if (ctx.mainApi !== 'openai' || !turn.pgStream)
-      return data.stream ? '仅适配 PG Gemini 自定义流式连接' : '酒馆未开启流式输出';
-    if ('tools' in data || 'tool_choice' in data) return '本轮已使用其他工具';
+    if (ctx.mainApi !== 'openai') return '保留酒馆原通道';
+    if ('tools' in data || 'tool_choice' in data) {
+      if (Array.isArray(data.tools) && data.tools.some(t => /^mvu_VariableUpdate(?:_[\w-]+)?$/.test(t?.function?.name || '')))
+        return '本轮已使用其他工具（MVU 变量更新），由酒馆处理';
+      return '本轮已使用其他工具';
+    }
     if (data.n > 1 || data.request_images || data.enable_web_search) return '本轮包含多候选、图片生成或联网';
     if (HeminiAdvanced.hasFormat(data) || data.toolConfig != null || data.tool_config != null ||
         data.parallel_tool_calls != null) return '本轮已有指定的输出格式';
@@ -294,7 +338,7 @@ const HeminiToolBody = (() => {
   // 只接受同一轮已触发的整块资料。用展开前的原文核对来源，发送模板展开后的结果。
   // 玩家原话和本轮资料必须能逐项认领。不同发送方式共用这次核对。
   function worldPair(ctx, data, turn, draft) {
-    if (!draft?.valid || draft.packets?.length || data.model !== 'pg-gemini-4-neon' ||
+    if (!draft?.valid || draft.packets?.length ||
         !Object.getOwnPropertyDescriptor(data, 'messages')?.writable) return;
     const wi = ctx.extensionPrompts?.customDepthWI_0_1;
     if (wi?.position !== 1 || wi.depth !== 0 || wi.role !== 1 || typeof wi.value !== 'string' ||
@@ -345,8 +389,21 @@ const HeminiToolBody = (() => {
     // 手选思考强度独立控制。不依赖工具开关，不接管其他渠道、插件或格式任务。
     if (!why && config.forwardEffort) forwardEffort(ctx.chatCompletionSettings, data, report);
     snap.effort = report.effort || '';
-    if (!config.toolBody) return;
-    direct.reason = why || attach(ctx, data, turn, snap, clearWait, draft, config);
+    if (why) { if (config.toolBody) direct.reason = why; return; }
+    if (config.toolBody) {
+      if (turn.pgStream) direct.reason = attach(ctx, data, turn, snap, clearWait, draft, config);
+      else direct.reason = data.stream ? '工具正文适配 PG Gemini 自定义流式连接' : '酒馆未开启流式输出';
+    }
+    // 工具未参与时，沿用原通道，仅替换已核对的开场副本。写入失败时原路返回。
+    if (snap.toolBody || !config.toolForms || config.clean === 'off' ||
+        !Object.getOwnPropertyDescriptor(data, 'messages')?.writable) return;
+    const pair = turn.floor === 1 && worldPair(ctx, data, turn, draft);
+    const copy = HeminiFormHistory.compact(ctx, data.messages, turn, draft, pair);
+    if (!copy) return;
+    const before = data.messages;
+    try { data.messages = copy.messages; }
+    catch { if (data.messages === copy.messages) data.messages = before; return; }
+    if (data.messages === copy.messages) HeminiFormHistory.describeFollow(report, snap, copy);
   }
 
   function attach(ctx, data, turn, snap, clearWait, draft, config) {
@@ -369,15 +426,41 @@ const HeminiToolBody = (() => {
     const status = { path: 'pending', frames: 0, updates: 0 };
     let packed;
     try {
-      const forms = config.toolForms && config.clean !== 'off' && turn.floor === 1;
-      const pair = (forms || config.toolContext) && worldPair(ctx, data, turn, draft);
-      if (pair && forms) packed = HeminiFormHistory.plan(ctx, data.messages, turn, draft, pair);
+      const supported = HeminiSession.supported(data.model);
+      const cleanForms = config.toolForms && config.clean !== 'off';
+      const forms = cleanForms && turn.floor === 1;
+      const pair = (forms || (config.toolSession && supported) || config.toolContext) &&
+        worldPair(ctx, data, turn, draft);
+      const form = supported && pair && forms && HeminiFormHistory.plan(ctx, data.messages, turn, draft, pair);
+      // 先保存旧通道的结果。实验模式若不能核对来源，仍按玩家原有设置发送。
+      if (form) packed = form;
       if (!packed && pair && config.toolContext) packed = worldRequest(ctx, data.messages, pair);
+      if (config.toolSession) {
+        if (packed?.context) status.sessionSkip = '优先单独传递世界书';
+        else {
+          try { packed = HeminiSession.plan(ctx, data, turn, draft, pair, form, status, config) || packed; }
+          catch { status.sessionSkip = '无法完成本轮核对'; }
+        }
+      }
+      if (config.toolHistory && !packed?.session) {
+        if (packed) status.pairSkip = packed.form ? '优先使用开场表单' : '优先单独传递世界书';
+        else packed = HeminiTurnHistory.plan(ctx, data, turn, draft, status);
+      }
+      if (cleanForms && !packed?.session && !packed?.form && Object.getOwnPropertyDescriptor(data,'messages')?.writable) {
+        const follow = HeminiFormHistory.compact(ctx, packed?.messages || data.messages, turn, draft, pair);
+        if (follow) packed = { ...packed, messages: follow.messages, follow };
+      }
     } catch { /* 来源不确定时沿用普通工具正文。 */ }
     const originalMessages = packed && Object.getOwnPropertyDescriptor(data, 'messages');
     const choice = packed?.context ? { type: 'function', function: { name } } : 'required';
     if (packed?.context) tools.push(packed.context);
-    if (packed) status.sources = 1;
+    if (packed?.form || packed?.context) status.sources = 1;
+    // 世界书只有本轮已核实的只读记录。只重放原始两个定义和指定的正文目标，插件新增或替换工具即退出。
+    const toolSpec = JSON.stringify([tools,choice]);
+    const canReplay = () => {
+      try { return data.tools === tools && data.tool_choice === choice && JSON.stringify([tools,choice]) === toolSpec; }
+      catch { return false; }
+    };
     function release() {
       if (stream.generate === start) delete stream.generate;
       signal.removeEventListener?.('abort', cancel);
@@ -404,7 +487,12 @@ const HeminiToolBody = (() => {
       const otherNames = new Set(finalTools.map(t => t?.function?.name).filter(n => n && n !== name && (!packed?.context || n !== 'context')));
       const generate = stream.generator;
       const wrapped = function (...values) {
-        return convert(generate.apply(this, values), turn, otherNames, signal, clearWait, ctx.ToolManager);
+        const source = generate.apply(this, values);
+        if (turn.background && !otherNames.size && canReplay()) {
+          const decode = (input, first) => convert(input, turn, otherNames, signal, () => {}, first ? ctx.ToolManager : null, data);
+          return turn.background({ source, decode, stream, signal, data, clearWait, toolName:name, canReplay });
+        }
+        return convert(source, turn, otherNames, signal, clearWait, ctx.ToolManager, data);
       };
       try {
         stream.generator = wrapped;
@@ -434,16 +522,21 @@ const HeminiToolBody = (() => {
       return '请求只读，未能附上工具';
     }
     snap.toolBody = true;
-    snap.toolContext = !!packed;
+    snap.toolContext = !!(packed?.form || packed?.context || packed?.session?.live);
     turn.report.channel = status;
     const order = turn.report.prefixed || turn.report.moved ? '按本轮协议顺序发送' : '保留原消息顺序';
-    if (packed?.form) {
+    if (packed?.session) {
+      HeminiSession.describe(turn.report, snap, packed);
+    } else if (packed?.changes) {
+      HeminiTurnHistory.describe(turn.report, snap, packed.changes);
+    } else if (packed?.form) {
       HeminiFormHistory.describe(turn.report, snap, packed);
-    } else if (packed) {
+    } else if (packed?.context) {
       const item = turn.report.layout?.[packed.at];
       if (item) item.source = '本轮世界书';
       turn.report.notes.push('已把紧随玩家发言的世界书单独交给工具。预览和用量按转换前统计，不含工具定义。');
     } else turn.report.notes.push('本轮启用工具正文，' + order + '。估算不含工具定义。');
+    if (packed?.follow) HeminiFormHistory.describeFollow(turn.report, snap, packed.follow);
   }
-  return { configure, clear: () => releaseParser?.(), legacyActive };
+  return { configure, clear: () => releaseParser?.(), legacyActive, retireLegacy };
 })();

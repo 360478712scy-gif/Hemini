@@ -2,9 +2,14 @@
 const HeminiAdvanced = (() => {
   const originals = /* @own-text */{};
   const switches = {
-    prefix: ['固定规则前移', '在支持的 Neon 连接上让开头更稳定，可能影响文风。能否命中缓存由渠道决定。'],
+    prefix: ['固定规则前移', '在消息顺序可核对时将固定规则移到历史前，可能影响文风。能否命中缓存由渠道决定。'],
     hooks: ['卡片核对项', '让模型参考卡片作者的检查清单，会增加本轮指令。'],
     world: ['世界书分流', '把临时触发的资料放到对话后面，可能改变模型关注的重点。'],
+    worldDelta: ['世界书增量更新', '将触发条目放在对话之后，新增或改动的条目排在同组末尾。每轮保留全部有效资料。可以单独开启。'],
+    stableCache: ['稳定对话前缀', '比较相邻两轮开头相同的消息数。开启分层对话时，沿用同一格式传递历史。能否命中缓存由服务商决定。'],
+    pluginSplit: ['插件资料分流', '将能核对来源的摘要和检索资料放在对话之后，按用途分开发送卡片资料。可能改变模型关注的重点。'],
+    deepWorld: ['加深世界书扫描', '普通关键词最多回看 6 楼。尊重单条深度、关闭扫描和更深的全局设置。可能触发更多条目。'],
+    keepState: ['保留最近状态', '总结时保留最近可识别的状态栏、插图、变量更新和当前候选的变量记录。出现新记录后，旧楼可正常归档。'],
     depth: ['深度条目后移', '让自带的第二层提醒更靠近本轮回复，可能影响原有节奏。'],
     structured: ['卡片指定结构', '按卡片约定的格式回复，方便读取数据。渠道不支持时可能报错。'],
     retrieval: ['本地检索提示', '接受适配器已算好的条目编号调整排序。不加载模型，也不联网。'],
@@ -58,7 +63,7 @@ const HeminiAdvanced = (() => {
     'hemini_pace_normal', 'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'style_1_bright_shuangwen',
     'addon_guided_options', 'addon_scene_clock', 'hemini_slate_cot'];
   function prefix(rows, data, report) {
-    if (data.chat_completion_source !== 'custom' || data.model !== 'pg-gemini-4-neon' || data.stream !== true ||
+    if (data.custom_prompt_post_processing || data.stream !== true ||
         !Number.isFinite(data.max_tokens) || data.max_tokens < 8192 || data.stop?.length ||
         !['normal', 'swipe', 'regenerate'].includes(report.type) || rows.at(-1)?.owner !== 'hemini_dynamic_guard') return rows;
     const first = rows.findIndex(r => r.id === 'newMainChat');
@@ -90,20 +95,21 @@ const HeminiAdvanced = (() => {
     const join = parts => parts.map(e => e.content).join('\n');
     if (join(group) !== row.msg.content || group.some(e => typeof e.constant !== 'boolean')) return null;
     const fixed = group.filter(e => e.constant), active = group.filter(e => !e.constant);
-    if (!active.length) return null;
+    if (!active.length) return {entries:group,active:null};
     const part = (list, suffix) => ({ ...row, id: row.id + suffix, msg: { ...row.msg, content: join(list) } });
-    return { fixed: fixed.length ? part(fixed, '') : null, active: part(active, '/active') };
+    return { fixed: fixed.length ? part(fixed, '') : null, active: part(active, '/active'), entries: group };
   }
 
-  function relocate(rows, entries, cfg, report) {
+  function relocate(rows, entries, cfg, report, group) {
     const head = [], world = [], depth = [];
     for (const r of rows) {
       if (cfg.depth && r.depth && r.owner) { depth.push(r); continue; }
-      if (cfg.world && /^worldInfo(Before|After)$/.test(r.id)) {
+      if ((cfg.world || group) && /^worldInfo(Before|After)$/.test(r.id)) {
         const parts = splitWorld(r, entries);
-        if (parts) {
+        const active = parts && (group?.(r,parts) || (cfg.world && parts.active));
+        if (active) {
           if (parts.fixed) head.push(parts.fixed);
-          world.push(parts.active);
+          world.push(active);
           continue;
         }
         report.notes.push('世界书含常驻项、宏、插件内容或来源未完全匹配，保留原位置。');
@@ -149,5 +155,5 @@ const HeminiAdvanced = (() => {
       !/<(?:UpdateVariable|StatusPlaceHolderImpl|tool_|events|options|summary|tableEdit|JSONPatch)\b/i.test(last.mes) &&
       !D.querySelector('#send_textarea')?.value?.trim() && !D.getElementById('mes_stop')?.offsetParent;
   }
-  return { switches, catalog, identify, prefix, relocate, hasFormat, schema, canContinue };
+  return { switches, factoryText, catalog, identify, prefix, splitWorld, relocate, hasFormat, schema, canContinue };
 })();

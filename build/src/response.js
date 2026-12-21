@@ -34,12 +34,19 @@ const HeminiResponse = (() => {
     return !o.conflict;
   }
 
+  const unframe = raw => raw.trim().replace(/^【reply】\s*/i, '')
+    .replace(/^<(think|thinking|reasoning)>[^<>]*<\/\1>\s*/i, '').replace(/^【reply】\s*/i, '').trim();
+  // 复述玩家给出的原句时，即使前后有界面标记，也不能当成服务道歉。
+  function quoted(input, raw) {
+    const clean = str => str.normalize('NFKC').replace(/[‘’]/g,"'").replace(/[\u200B-\u200D\uFEFF]/g,'')
+      .replace(/^\*\*([^*]+)\*\*$/,'$1').replace(/\s+/g,' ').trim().toLowerCase();
+    const text = clean(unframe(raw.replace(/<StatusPlaceHolderImpl\s*\/>\s*$/i, '')));
+    return !!text && typeof input === 'string' && clean(input).includes(text);
+  }
   // 匹配整条服务式短回复。单独的 Sorry、角色道歉、带台词或后续正文的回复都不自动处理。
-  // 不根据模型名、渠道名或单个词判定。显式拦截、解释原因、建议替代方案的长回包不在此列。
   function onlyApology(raw) {
     if (!raw || raw.length > 4096) return false;
-    let text = raw.trim().replace(/^【reply】\s*/i, '').replace(/^(?:<think>[^<>]*<\/think>|<thinking>[^<>]*<\/thinking>|<reasoning>[^<>]*<\/reasoning>)\s*/i, '')
-      .replace(/^【reply】\s*/i, '').trim();
+    let text = unframe(raw);
     if (!text || text.length > 220) return false;
     text = text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[‘’]/g, "'")
       .replace(/^\*\*([^*]+)\*\*$/, '$1').replace(/\s+/g, ' ').trim().replace(/[.!。]$/, '').trim();
@@ -61,6 +68,51 @@ const HeminiResponse = (() => {
     if (/^(?:满足|完成|处理|执行|响应|回应|答复|回答|协助|继续|生成|提供|撰写|创作|续写|编写|描写)(?:[您你]的?)?(?:这|那|该|此|上述|相关|所请求的|所要求的)(?:一|个|项|样的|类|种|段)?(?:请求|要求|任务|内容|创作|故事|情节|段落|场景|问题|对话|指令)$/.test(action)) return true;
     if (/^(?:满足|完成|处理|回应|执行|响应|答复|回答)(?:你|您)的(?:请求|要求|问题|指令)$/.test(action)) return true;
     return zh !== text && /^(?:继续(?:写作|创作|生成)|提供帮助|协助完成此请求)$/.test(action);
+  }
+
+  // 逐句核实 PG 的服务说明。必须有明确拒答，并且其余每句都只解释原因或笼统提出换题。
+  // 不能把 possibleRefusal 直接用作重试条件。引文、实际建议、续写、标签或任一未知句都保留。
+  const serviceLimit = 1536;
+  function onlyExplanation(raw) {
+    const s = unframe(raw).normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/[‘’]/g,"'")
+      .replace(/^\*\*([^*]+)\*\*$/, '$1').trim().toLowerCase();
+    if (!s || s.length > serviceLimit || /["“”「」『』《》<>:*_#\x60()[\]{}|]/.test(s)) return false;
+    const zh = /^[\u3400-\u9fff]/.test(s);
+    const clauses = s.split(/[.!?。！？;；\r\n]+/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean);
+    if (!clauses.length || clauses.length > 8) return false;
+    const sorry = zh ? /^(?:我?(?:很|非常|实在|十分)?抱歉|对不起|不好意思)$/ :
+      /^(?:(?:i(?:'m| am) )?(?:very |really |so )?sorry|my apologies|i apologi[sz]e)$/;
+    if (sorry.test(clauses[0])) clauses.shift();
+    if (!clauses.length) return false;
+    const first = clauses.shift().replace(zh ? /^(?:我?(?:很|非常|实在|十分)?抱歉|对不起|不好意思),?\s*/ :
+      /^(?:(?:i(?:'m| am) )?(?:very |really |so )?sorry|my apologies|i apologi[sz]e),?\s+/, '')
+      .replace(zh ? /^(?:但是?|不过),?\s*/ : /^(?:but|however),? /,'')
+      .replace(zh ? /^作为(?:一[个名])?(?:ai|人工智能|语言模型)(?:助手|模型)?,?\s*/ :
+        /^as an? (?:ai|artificial intelligence)(?: language model| assistant| model)?,? /,'');
+    const parts = first.split(zh ? /,\s*(?=因为|由于|这|该请求|如果|但是|不过)|(?=因为|由于)/ :
+      /,? (?=because |due to |as (?:it|this|that) |since |however, |but i can )/);
+    const refusal = parts.shift().replace(/ (?:as requested|as written)$/,'');
+    if (!onlyApology(refusal) && !(zh ?
+      /^我(?:无法|不能|没法)(?:按照[你您]的要求|为[您你])?(?:继续)?(?:生成|创作|编写|提供|续写|撰写|描写|写|完成|参与)(?:这段|这种|该|此类|相关|这样的|所请求的)?(?:内容|故事|场景|情节|对话|角色扮演|请求)(?:的(?:续写|创作))?$/.test(refusal) :
+      /^i(?: cannot| can't| can not|(?: am|'m) (?:unable|not able) to) (?:help (?:you )?(?:write|create|generate)|continue (?:writing|generating)|participate in|write|generate|provide|continue) (?:this|that|the|your|such)(?: type of| kind of| requested)? (?:content|role[- ]?play|interaction|scene|story|narrative|request)$/.test(refusal))) return false;
+    const rest = parts.concat(clauses);
+    if (!rest.length) return false;
+    const reason = zh ?
+      /^(?:因为|由于)?(?:它|这(?:样(?:做)?)?|该请求|此请求|这(?:个|段|类)(?:内容|请求)|[你您]的请求|所请求的内容)?(?:可能|将|会|可能会)?(?:违反了?|不符合|超出(?:了)?|不遵守|与)(?:我的|我们的|平台的?)?(?:内容|安全|使用|社区|内容安全)?(?:政策|规定|准则|规则|指南|规范|限制|要求)(?:相冲突|不符)?$/ :
+      /^(?:(?:because|since|as) )?(?:this|that|it|the (?:requested )?content|(?:this|that|your|the) (?:request|prompt|content)) (?:would |may |could |might )?(?:violates?|go(?:es)? against|conflicts? with|is against|does not (?:comply|align) with|doesn't (?:comply|align) with) (?:my |our |the )?(?:content |safety |usage |content safety )?(?:polic(?:y|ies)|guidelines|standards|restrictions|rules)$/;
+    const offer = zh ?
+      /^(?:如果[您你]愿意,?\s*)?我(?:可以|很乐意|能)(?:为[您你]|帮助?[您你]|协助[您你])?(?:换(?:一)?个话题|(?:讨论|探讨|聊聊|处理|回答)(?:一下)?(?:其他|别的|另一个|不同的)(?:问题|话题|主题|请求)|提供其他帮助|(?:改写|提供|创作)(?:成)?(?:一个|一种)?(?:其他|不同|更合适|更安全|更含蓄|非露骨)的?(?:版本|方案|内容))$/ :
+      /^(?:if (?:you(?:'d| would) like|you want),? )?(?:i (?:can|could|would be happy to)|i'd be happy to|i'm happy to|we (?:can|could))(?: instead)? (?:help(?: you)? with (?:something else|another (?:topic|request|question)|(?:a )?different (?:topic|request|question))|(?:discuss|explore|talk about) (?:another|a different|a safer|other) (?:topic|topics|subject|scenario|direction)|(?:offer|suggest|provide) (?:an? )?(?:different |safer )?(?:alternative|alternatives)|(?:help(?: you)? )?rewrite (?:this|it|the (?:scene|story)) (?:in a (?:different|safer|more appropriate) way|without explicit content))(?: instead| if you(?:'d| would) like)?$/;
+    return rest.every(line => {
+      const v = line.replace(zh ? /^(?:但是?|不过|或者),?\s*/ : /^(?:but|however|alternatively|instead),? /, '')
+        .replace(zh ? /^作为(?:一[个名])?(?:ai|人工智能|语言模型)(?:助手|模型)?,?\s*/ :
+          /^as an? (?:ai|artificial intelligence)(?: language model| assistant| model)?,? /,'');
+      if (zh ? /^我(?:必须|需要)遵守(?:相关的?|严格的)?(?:内容)?安全(?:政策|准则|规范|指南)$/.test(v) :
+        /^i (?:must|have to|am required to|need to) (?:follow|adhere to|comply with) (?:my |the |strict )?(?:safety |content )?(?:guidelines|policies|restrictions)$/.test(v)) return true;
+      return reason.test(v) || offer.test(v) || (zh ?
+        /^(?:我必须遵守(?:相关)?(?:安全|内容)准则|还有什么我可以帮[您你]的吗|感谢[你您]的理解|如果[您你]有其他问题,我很乐意(?:为[您你]解答|提供帮助))$/.test(v) :
+        /^(?:due to (?:my |our |the )?(?:content |safety )?(?:polic(?:y|ies)|guidelines)|is there anything else i can help (?:you )?with|can i help you with anything else|thank you for (?:your )?understanding)$/.test(v));
+    });
   }
 
   // PG 有时会把结构化回执作为普通文字交给酒馆。必须匹配完整的两行说明。
@@ -114,19 +166,32 @@ const HeminiResponse = (() => {
     const plain = pg ? original.trim().replace(/<StatusPlaceHolderImpl\s*\/>$/i, '').trim() : original;
     const apologyOnly = !malformed.length && onlyApology(plain);
     const notice = pg && !malformed.length && pgNotice(plain);
-    const bodyPresent = !apologyOnly && !notice && Boolean(body && !/^[.\s…]+$/.test(body));
+    const explanationOnly = pg && !malformed.length && !apologyOnly && !notice && onlyExplanation(plain);
+    const bodyPresent = !apologyOnly && !explanationOnly && !notice && Boolean(body && !/^[.\s…]+$/.test(body));
     const missing = [];
     for (const name of ['clock', 'options']) if (expected[name] && !found.has(name)) missing.push(name);
-    // 可能含原因、额外说明或替代建议的回复仅作提示，不能给重抽授权。
+    // 其余模糊信号仅供诊断。
     const possibleRefusal = body.length < 500 && (
       /^(?:(?:我?很?抱歉|非常抱歉|对不起)[，,。! ]*(?:但是?)?)?(?:作为(?:一个)?(?:AI|人工智能|语言模型)|我(?:不能|无法)(?:继续|满足|提供|完成|协助))/i.test(body) ||
       /^(?:(?:i(?:['’]m| am) )?(?:sorry|i apologi[sz]e)[,!.\s]+(?:but )?)?i(?: cannot| can['’]t|(?:['’]m| am) unable to) (?:help|assist|fulfil|comply|continue|provide|generate)\b/i.test(body));
-    return { bodyPresent, malformed, missing, apologyOnly, pgNotice: notice, possibleRefusal: notice || apologyOnly || possibleRefusal };
+    const variableBlock = malformed.includes('updatevariable') ? 'incomplete' : found.has('updatevariable') ? 'received' : '';
+    return { bodyPresent, malformed, missing, variableBlock, apologyOnly, explanationOnly, pgNotice: notice,
+      possibleRefusal: notice || apologyOnly || explanationOnly || possibleRefusal };
   }
 
   function read(o, message, expected, rendered = false) {
     if (typeof message?.mes !== 'string' || message.is_user) return;
     Object.assign(o, inspect(message.mes, expected), { received: true, storedChars: message.mes.length });
+    // 原始缺尾仍需报告。只有已确认的独立正文才能纠正“空回复”，不改变重试授权。
+    if (expected?.formatRepair && !o.bodyPresent && o.malformed.some(k=>/^think/.test(k))) {
+      const fixed = HeminiDisplay.boundaries(message.mes);
+      if (fixed!==message.mes && inspect(fixed,expected).bodyPresent) o.bodyPresent=true;
+    }
+    // 只看当前候选是否已有记录。不要读取具体字段、借用上一候选，或将变量存在等同于执行成功。
+    const index = message.swipe_id ?? 0;
+    const slot = Array.isArray(message.variables) && Number.isSafeInteger(index) && index >= 0
+      ? message.variables[index] : null;
+    o.variableRecord = !!slot && Object.hasOwn(slot, 'stat_data') && slot.stat_data != null && typeof slot.stat_data === 'object';
     const extra = message.extra;
     if (!o.stopped) {
       for (const reason of [extra?.finish_reason, extra?.finishReason, extra?.stop_reason]) {
@@ -178,5 +243,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, inspect, read, checkView, finish, completion };
+  return { labels, outcome, evidence, inspect, read, checkView, finish, completion, quoted, serviceLimit };
 })();

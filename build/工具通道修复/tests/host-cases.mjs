@@ -10,6 +10,12 @@ export function sendTool(route, d, text, scenario) {
     return sendTool(route,d,next.text,next.scenario);
   }
   const frame=(delta,finish_reason=null)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+  if (scenario==='no-content'||scenario==='corrupt') return route.fulfill({contentType:'text/event-stream',
+    body:(scenario==='corrupt'?'data: {"choices":[\n\n':'')+'data: [DONE]\n\n'});
+  if (scenario==='delayed') return new Promise(resolve=>setTimeout(resolve,1250)).then(()=>
+    sendTool(route,d,text,'batch').catch(()=>{}));
+  if (scenario==='pieces') return route.fulfill({contentType:'text/event-stream',body:
+    [...text].map(content=>frame({content})).join('')+frame({},'stop')+'data: [DONE]\n\n'});
   if (scenario==='filtered') return route.fulfill({contentType:'text/event-stream',
     body:frame({role:'assistant',content:text},'content_filter')+'data: [DONE]\n\n'});
   const start = {index:0,id:'fixture-body',type:'function',function:{name:tool,arguments:''}};
@@ -20,7 +26,10 @@ export function sendTool(route, d, text, scenario) {
     frame({},'tool_calls'),'data: [DONE]\n\n'].join('')});
   const body = [frame({role:'assistant',tool_calls:[start]}),
     ...raw.match(/[\s\S]{1,4}/g).map(part=>frame({tool_calls:[{index:0,function:{arguments:part}}]})),
-    frame({},scenario==='broken'?'length':'tool_calls'),'data: [DONE]\n\n'].join('');
+    frame({},scenario==='broken'?'length':'tool_calls'),
+    ...(scenario==='usage' ? ['data: '+JSON.stringify({choices:[],usage:{
+      prompt_tokens:900,completion_tokens:71,prompt_tokens_details:{cached_tokens:540},extra:'不得保留'}})+'\n\n'] : []),
+    'data: [DONE]\n\n'].join('');
   return route.fulfill({contentType:'text/event-stream',body});
 }
 export async function testChannel({page,calls,errors,data,inspect,generate,respond,useHelper}) {
@@ -57,7 +66,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
       }
     });
     ctx.eventSource.on(ctx.eventTypes.TOOL_CALLS_PERFORMED,()=>probe.actions++);
-    window.__heminiPanelRuntime.getProtocol().setConfig({mode:'full',apologyRetry:true,reconnect:false});
+    window.__heminiPanelRuntime.getProtocol().setConfig({mode:'full',apologyRetry:true,reconnect:false,toolSession:false});
     const id=String.fromCharCode(36)+'panel-character',e=document.createElement('i');
     e.id=id; let invalid=false;
     try { document.querySelector('#'+id); } catch(err) { invalid=err.name==='SyntaxError'; }
@@ -77,11 +86,14 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
     return JSON.parse(fs.readFileSync(f,'utf8').trim().split('\n').at(-1));
   };
   const primary='雨线落在窗台上，风把窗帘吹得鼓了起来。\n她举起杯子，轻声说：“趁热喝吧。”🌧️';
-  respond(primary);
+  respond(primary,'usage');
   const first=await generate('看一眼窗外。',true);
   const s=await state(), req=calls.at(-1);
   assert.equal(first.channel?.path,'tool');
   assert.equal(first.result.upstream,'tool');
+  assert.deepEqual(first.usage,{input:900,output:71,cached:540});
+  assert(!JSON.stringify(first).includes('不得保留'));
+  console.log('原生流式解析器的独立用量帧已归属当前请求，实报 540/900，输出 71。');
   assert(first.trusted && first.result.received && first.result.rendered && first.result.bodyPresent);
   assert.equal(req.tools?.length,1);
   assert.equal(req.tools[0].function.name,tool);
@@ -187,7 +199,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().open('health'));
   const noticeText=await page.locator('#hemini-protocol-host .detail').innerText();
   assert(noticeText.includes('content_filter') && noticeText.includes('已请求工具') &&
-    noticeText.includes('服务端拦截') && !noticeText.includes('有正文'));
+    noticeText.includes('服务端拦截') && noticeText.includes('无法确认只有服务提示') && !noticeText.includes('有正文'));
   await shot('19-服务端结束标记');
   await page.locator('#hemini-protocol-host [data-p="close"]').click();
   console.log('有后文的道歉和非模板过滤说明保留原文，不重试、不记成功楼，解析器已还原。');
@@ -208,10 +220,10 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(calls.length,n+2);
   assert.deepEqual(calls.slice(n).map(x=>x.type),['normal','swipe']);
   assert(calls.slice(n).every(x=>x.tools?.[0].function.name===tool));
-  assert.deepEqual((await state()).swipes,[apology,more]);
+  assert.deepEqual((await state()).swipes,[more]);
   assert.equal((await state()).actions,0);
   await page.evaluate(()=>window.SillyTavern.getContext().reloadCurrentChat());
-  assert.deepEqual((await state()).swipes,[apology,more]);
+  assert.deepEqual((await state()).swipes,[more]);
   assert.equal((await state()).txt,more);
   console.log('纯文本、截断保留、原有一次同楼重试、重载存档均通过。');
   await page.evaluate(()=>{window.__bodyProbe.stop=true;});
@@ -357,11 +369,11 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   const close = () => page.locator('#hemini-protocol-host [data-p="close"]').click();
   await tools();
   assert.match(await page.locator('#hm-detail [data-setting="toolBody"] small').innerText(), /酒馆函数调用已开启/);
-  assert.equal(await page.locator('#hm-detail .sec-lbl').filter({hasText:/Neon/}).count(),1);
-  // 生成结束后面板仍会刷新。一次读取当前四个开关，避免下一次取尺寸时复用已移除的按钮。
-  const flags={toolBody:true,toolForms:true,toolContext:false,forwardEffort:true};
+  assert.equal(await page.locator('#hm-detail .sec-lbl').filter({hasText:/Neon/}).count(),0);
+  // 生成结束后面板仍会刷新。一次读取当前五个开关，避免下一次取尺寸时复用已移除的按钮。
+  const flags={toolBody:true,toolForms:true,toolSession:false,toolContext:false,forwardEffort:true};
   const shown=await page.locator('#hm-detail').evaluate((body,keys)=>{
-    body.querySelector('[data-setting="toolForms"]').scrollIntoView({block:'center',behavior:'instant'});
+    body.querySelector('[data-setting="toolSession"]').scrollIntoView({block:'center',behavior:'instant'});
     const box=body.getBoundingClientRect();
     return keys.map(key=>{
       const btn=body.querySelector('[data-act="protocol|flag|'+key+'"]'), rect=btn.getBoundingClientRect();
@@ -371,7 +383,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.deepEqual(shown,Object.entries(flags).map(([key,on])=>[key,String(on),true]));
   await shot('20-工具正文开关');
   await toggle('toolBody');
-  assert(!await settingButton('protocol|flag|toolForms').isEnabled());
+  assert(await settingButton('protocol|flag|toolForms').isEnabled(),'表单精简独立于工具正文');
   assert(!await settingButton('protocol|flag|toolContext').isEnabled());
   await closeTools();
   assert.equal((await inspect()).config.toolBody,false);
@@ -452,7 +464,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
         const empty=new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{}}]}\n\n');
         return new Response(new ReadableStream({
           start(ctrl){
-            const timers=[500,15000,30000,45000].map(ms=>setTimeout(()=>ctrl.enqueue(empty),ms));
+            const timers=[45000].map(ms=>setTimeout(()=>ctrl.enqueue(empty),ms));
             timers.push(setTimeout(()=>{ctrl.enqueue(bytes);ctrl.close();},60000));
             init.signal?.addEventListener('abort',()=>{timers.forEach(clearTimeout);ctrl.error(new DOMException('Stopped','AbortError'));},{once:true});
           }
@@ -463,13 +475,13 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
       await generate('在窗前等雨停。',true);
       await page.waitForFunction(()=> {
         const r=window.__heminiPanelRuntime.getProtocol().snapshot().records[0];
-        return r.type==='swipe' && ['received','timeout','failed','interrupted'].includes(r.retry);
+        return r.background && ['received','timeout','failed','interrupted'].includes(r.retry);
       },null,{timeout:75000});
       const result=(await inspect()).records[0];
       assert(result.retry==='received' && result.channel.path==='tool' && result.result.firstTextMs>=59000,
         JSON.stringify([result.retry,result.channel,result.result]));
       assert.equal(calls.length,start+2);assert.equal(saved().mes,slowText);
-      assert.deepEqual(saved().swipes,[apology,slowText]);
+      assert.deepEqual(saved().swipes,[slowText]);
       assert.equal(await page.locator('[data-hemini-wait]').count(),0);
       console.log('实时时钟下的同楼自动重抽到达并写入原候选组，首帧、首字毫秒',result.result.firstFrameMs,result.result.firstTextMs);
     } finally { await page.evaluate(()=>window.restoreSlowFixture()); }

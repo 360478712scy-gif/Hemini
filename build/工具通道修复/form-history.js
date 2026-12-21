@@ -46,6 +46,10 @@ const HeminiFormHistory = (() => {
   }
   const plain = msg => typeof msg?.content === 'string' &&
     Object.keys(msg).every(k => k === 'role' || k === 'content');
+  // MVU 在 SETTINGS_READY 清除行尾状态栏占位。仅容许末尾这一次删除，
+  // 实际发包仍取酒馆的最终内容，不能从原楼补回已被其他插件删除的内容。
+  const sameOpening = (pinned, current) => pinned === current ||
+    (typeof pinned === 'string' && pinned === current + '\n<StatusPlaceHolderImpl/>');
   // ST 把开场前的深度规则计入 chatHistory。仅接受原位、可逐条核实的系统消息。
   function openingOffset(messages, pins, index) {
     for (let i = index - 1; i >= 0; --i) {
@@ -61,15 +65,68 @@ const HeminiFormHistory = (() => {
     }
     return -1;
   }
-  function plan(ctx, messages, turn, draft, pair) {
+  // 后续轮次可能已经隐藏表单提交。只验证仍在发包里的开场，不读取或补回首次提交。
+  function earlier(ctx, messages, draft, index) {
+    const page = messages[index], pin = draft.pins?.get(page), origin = ctx.chat?.[0];
+    if (!pin || page.role !== 'assistant' || !plain(page) || pin.role !== 'assistant' ||
+        !sameOpening(pin.text,page.content) || !origin || origin.is_user || origin.is_system ||
+        origin.extra?.media?.length || (origin.swipes?.length && origin.swipes[origin.swipe_id ?? 0] !== origin.mes)) return;
+    const offset = openingOffset(messages,draft.pins,index);
+    if (offset < 0 || pin.id !== 'chatHistory-' + (offset+1)) return;
+    const saved = readForm(origin.mes), current = saved && readForm(page.content);
+    if (current && current.fields === saved.fields) return current.compact;
+  }
+  // 第二轮起表单提交可能已由角色卡隐藏。只精简仍在请求里的原开场；
+  // 不重新配对，不恢复历史，不移动中间的系统条目。
+  function follow(ctx, messages, turn, draft) {
+    const player = ctx.chat?.[turn.floor];
+    if (!(turn.floor > 1) || !player?.is_user || player.is_system || player.extra?.media?.length ||
+        turn.automatic || !draft?.valid || draft.packets?.length ||
+        draft.automatic || draft.mixed || draft.ambiguous) return;
+    const index = messages.findIndex(m => m.role !== 'system');
+    const page = messages[index];
+    if (!page || page.role !== 'assistant' || page.content?.length < 4096) return;
+    const compact = earlier(ctx, messages, draft, index);
+    if (!compact || compact.length >= page.content.length) return;
+    const copy = messages.slice();
+    copy[index] = { ...page, content: compact };
+    return { messages: copy, index, saved: page.content.length - compact.length };
+  }
+  function describeFollow(report, snap, follow) {
+    const {index, messages, saved} = follow;
+    if (follow.first) report.channel.form = true;
+    else report.channel.formHistory = true;
+    report.saved = (report.saved || 0) + saved;
+    snap.toolForm = true;
+    snap.wire = null;
+    delete report.lcp;
+    delete report.bytes;
+    const row = report.layout?.[index], m = report.metrics;
+    if (row && m) {
+      const text = messages[index].content, tokens = AstraContext.cost(text);
+      const delta = tokens - (row.tokens || 0);
+      m.chars = Math.max(0, m.chars - saved);
+      m.estimate = Math.max(0, m.estimate + delta);
+      if (m.breakdown) m.breakdown[row.category] = (m.breakdown[row.category] || 0) + delta;
+      Object.assign(row, {source:'开场表单', chars:text.length, tokens});
+    }
+    const view = report.preview?.messages;
+    if (Array.isArray(view) && view[index]?.role === 'assistant' && (!follow.first || view[index+1]?.role === 'user')) {
+      view[index] = { role:'assistant', content:'〔表单内容已省略〕' };
+      if (follow.first) view[index+1] = { role:'user', content:'〔玩家提交已省略〕' };
+    } else if (report.preview) delete report.preview;
+    report.notes.push('已从本轮开场表单副本省去样式和脚本，原页面和历史顺序保留。');
+  }
+
+  function verify(ctx, messages, turn, draft, pair) {
     if (!pair || turn.floor !== 1 || turn.automatic || draft.mixed || draft.ambiguous ||
         ctx.chat.length > (turn.type === 'normal' ? 2 : 3) || ctx.chat[2]?.is_user || ctx.chat[2]?.is_system) return;
     const { input, source, at } = pair, index = at - 2, page = messages[index];
     const origin = ctx.chat[0], first = draft.pins.get(page);
     const offset = openingOffset(messages, draft.pins, index);
-    if (offset < 0 || page?.role !== 'assistant' || !plain(page) || !plain(input) || !plain(source) ||
-        first?.id !== 'chatHistory-' + (offset + 1) || first.role !== 'assistant' || first.text !== page.content ||
-        draft.pins.get(input)?.id !== 'chatHistory-' + (offset + 2) || draft.pins.get(source)?.id !== 'chatHistory-' + (offset + 3) ||
+    if (offset < 0 || page?.role !== 'assistant' || !plain(page) || !plain(input) || (source && !plain(source)) ||
+        first?.id !== 'chatHistory-' + (offset + 1) || first.role !== 'assistant' || !sameOpening(first.text, page.content) ||
+        draft.pins.get(input)?.id !== 'chatHistory-' + (offset + 2) || (source && draft.pins.get(source)?.id !== 'chatHistory-' + (offset + 3)) ||
         messages.some((m, i) => (i < index || i > at) && m.role !== 'system') ||
         !origin || origin.is_user || origin.is_system || origin.extra?.media?.length || ctx.chat[1].extra?.media?.length ||
         (origin.swipes?.length && origin.swipes[origin.swipe_id ?? 0] !== origin.mes)) return;
@@ -77,13 +134,38 @@ const HeminiFormHistory = (() => {
     if (!original || !submitted(input.content, original.script)) return;
     const outgoing = readForm(page.content);
     if (!outgoing || outgoing.fields !== original.fields) return;
+    return { index, page, outgoing };
+  }
+
+  // 所有聊天补全连接均可原位精简。没有深度世界书时，末条必须正是玩家本轮提交。
+  // 不合并消息，不写入工具或改变角色。已识别的配对继续使用工具通道原有格式。
+  function compact(ctx, messages, turn, draft, pair) {
+    if (!draft?.valid || draft.packets?.length || draft.automatic || draft.ambiguous || draft.mixed) return;
+    if (turn.floor > 1) return follow(ctx, messages, turn, draft);
+    if (turn.floor !== 1) return;
+    if (!pair) {
+      const last = messages.findLastIndex(m => m.role !== 'system');
+      const input = messages[last], player = ctx.chat?.[1], pin = draft.pins?.get(input);
+      if (input?.role !== 'user' || !player?.is_user || player.is_system || player.mes !== input.content ||
+          pin?.role !== 'user' || pin.text !== input.content) return;
+      pair = { input, at:last + 1 };
+    }
+    const match = verify(ctx, messages, turn, draft, pair);
+    if (!match) return;
+    const {index, page, outgoing} = match;
+    const copy = messages.slice();
+    copy[index] = { ...page, content:outgoing.compact };
+    return { messages:copy, index, saved:page.content.length - outgoing.compact.length, first:true };
+  }
+
+  function plan(ctx, messages, turn, draft, pair) {
+    if (!pair?.source) return;
+    const match = verify(ctx, messages, turn, draft, pair);
+    if (!match) return;
+    const {input, source, at} = pair, {index, page, outgoing} = match;
     // 第一条非系统消息仍须是酒馆的 user 消息。只允许已核实的本轮资料在此处起头。
     // 历史仅配对一次，工具返回显式标注发言人。绝不对已保存的表单再次执行动作。
-    const id = 'turn_form_1', name = 'soliumbra_reply';
-    const args = JSON.stringify({ game_content: outgoing.compact });
-    const response = JSON.stringify({ role: 'user', user_input: input.content });
-    const opening = { role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] };
-    const result = { role: 'tool', name, tool_call_id: id, content: response };
+    const { opening, result, args, response } = HeminiTurnHistory.pair('soliumbra_reply', 'turn_form_1', outgoing.compact, input.content);
     const saved = page.content.length + input.content.length - args.length - response.length;
     if (saved < 1024 || JSON.stringify([page, input]).length <= JSON.stringify([opening, result]).length) return;
     const copy = messages.slice();
@@ -104,9 +186,9 @@ const HeminiFormHistory = (() => {
     const layout = report.layout;
     if (Array.isArray(layout) && layout[packed.at]) {
       layout.splice(index, 3,
-        { zone: 2, role: 'user', source: '本轮世界书', chars: world.content.length },
-        { zone: 2, role: 'assistant', source: '开场表单', chars: args.length },
-        { zone: 2, role: 'tool', source: '玩家提交', chars: result.content.length });
+        { zone: 2, role: 'user', source: '本轮世界书', chars: world.content.length, category: 'lore', tokens: AstraContext.cost(world.content) },
+        { zone: 2, role: 'assistant', source: '开场表单', chars: args.length, category: 'history', tokens: AstraContext.cost(args) },
+        { zone: 2, role: 'tool', source: '玩家提交', chars: result.content.length, category: 'turn', tokens: AstraContext.cost(result.content) });
     }
     const view = report.preview?.messages;
     if (Array.isArray(view) && view[packed.at]?.role === 'user') {
@@ -117,9 +199,14 @@ const HeminiFormHistory = (() => {
     if (m) {
       m.chars = Math.max(0, (m.chars || 0) - saved);
       m.tools = (m.tools || 0) + 2;
+      if (m.breakdown && Array.isArray(layout)) {
+        m.breakdown = {};
+        for (const { category, tokens } of layout)
+          if (tokens && category) m.breakdown[category] = (m.breakdown[category] || 0) + tokens;
+      }
       m.estimate = packed.messages.reduce((sum, item) => sum + AstraContext.cost(item === page ? args : item.content), 0);
     }
     report.notes.push('本轮已核对开场表单和玩家提交，原页面保留在聊天中。用量估算未计工具定义和封装。');
   }
-  return { plan, describe };
+  return { plan, earlier, describe, compact, describeFollow };
 })();

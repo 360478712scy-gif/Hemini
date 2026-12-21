@@ -18,9 +18,10 @@ const summaryEngine = (() => {
   const sourceStamp = m => heminiStamp(JSON.stringify([m?.is_user, m?.name, m?.mes, m?.swipe_id]));
   const storeStamp = s => heminiStamp(JSON.stringify(s || null));
   let autoTimer = null;
-  let modalHost = null, releaseTheme, restoreFocus;
-  let modalRoot = null;
-  let modalStatus = { text: '', err: false };
+  let memoryPlan = null;
+  let archiveSource;
+  const capacity = ctx => [ctx.chatCompletionSettings?.openai_max_context,
+    ctx.chatCompletionSettings?.openai_max_tokens].join('/');
 
   function emptyLedger() {
     return { timePlace: '', relations: '', inventory: '', promises: '', blindspots: '' };
@@ -113,7 +114,9 @@ const summaryEngine = (() => {
     const leaked = [];
     for (const v of active) {
       const ids = Array.isArray(v.hiddenIds) ? v.hiddenIds : [];
+      const kept = new Set(Array.isArray(v.stateKeptIds) ? v.stateKeptIds : []);
       for (const idx of ids) {
+        if (kept.has(idx)) continue;
         if (idx > 0 && idx < chat.length && chat[idx] && !chat[idx].is_system) leaked.push(idx);
       }
     }
@@ -134,10 +137,24 @@ const summaryEngine = (() => {
     return visibleOld.slice(0, visibleOld.length - keepRecent);
   }
 
+  const volumeChars = 24000;
+  // 给下一条长回复留位置。按旧楼实际长度触发，不改玩家选的条数和保留楼数。
+  function autoThreshold() {
+    const cfg = externalProtocol?.getConfig?.(), ctx = getCtx(), settings = ctx?.chatCompletionSettings;
+    if (!settings || !cfg || cfg.mode === 'off' || !(cfg.wordMax > 2400)) return volumeChars;
+    const id = HeminiWords.id, enabled = adapter.readPromptMapFromOai(settings,ctx.characterId);
+    const rule = settings.prompts?.find?.(p => p?.identifier === id);
+    if (!enabled[id] || typeof rule?.content !== 'string' || rule.injection_position === 1 ||
+        HeminiAdvanced.catalog(settings,{[id]:true},'',new Set()).get(rule.content.trim()) !== rule)
+      return volumeChars;
+    const {max} = HeminiWords.fit(cfg,settings.openai_max_tokens);
+    return max > 2400 ? volumeChars - Math.min(max,volumeChars/2) : volumeChars;
+  }
   // 以整楼为最小单位，保留超长楼、媒体及工具记录。自动总结一次只请求一批。
   function candidates(cfg, chat, countAll = false) {
     const batch = [], old = collectBatch(cfg.keepRecent);
-    let size = 0, eligible = 0;
+    const threshold = autoThreshold();
+    let size = 0, eligible = 0, full = false;
     for (const i of old) {
       const m = chat[i];
       if (m.extra?.media?.length || m.extra?.files?.length ||
@@ -150,22 +167,29 @@ const summaryEngine = (() => {
         lengths.set(m, info);
       }
       const length = info.length + String(m.name || '').length + 24;
-      if (!info.length || length > 24000) continue;
+      if (!info.length || length > volumeChars) continue;
       eligible++;
-      size += length;
-      if (size <= 24000 && eligible <= cfg.batchSize) batch.push(i);
-      if (!countAll && eligible >= cfg.batchSize) break;
+      if (full) continue;
+      // 下一楼放不下时不拆楼、不越过它去捡后面的短句。
+      if (size + length > volumeChars) full = true;
+      else {
+        batch.push(i);
+        size += length;
+        full = size === volumeChars || batch.length === cfg.batchSize;
+      }
+      if (full && !countAll) break;
     }
-    return { batch, eligible, skipped: old.length - eligible };
+    return { batch, eligible, skipped: old.length - eligible, threshold, size, ready: full || size >= threshold };
   }
   function nextBatch(cfg, chat, requireFull = false) {
-    const { batch, eligible } = candidates(cfg, chat);
-    return requireFull && eligible < cfg.batchSize ? [] : batch;
+    const { batch, ready } = candidates(cfg, chat);
+    return requireFull && !ready ? [] : batch;
   }
 
   function stripDirtyTags(raw) {
     // 扫描一次，只移走完整模块。未闭合的标签不会吞掉后面的剧情。
-    const src = String(raw || '');
+    const text = String(raw || '');
+    const src = externalProtocol?.getConfig?.().formatRepair ? HeminiDisplay.boundaries(text) : text;
     const re = /<(\/?)(think(?:ing)?|reasoning|options|mind(?:_log|_veil)?|clock|UpdateVariable|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     let last = 0, open, depth = 0;
     const pieces = [];
@@ -196,9 +220,8 @@ const summaryEngine = (() => {
     return pieces.join('').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  function buildArchiveText(store, chatLen) {
+  function buildArchiveText(store, chatLen, vols = getActiveVolumes(store, chatLen)) {
     if (!store) return '';
-    const vols = getActiveVolumes(store, chatLen);
     const l = effectiveLedger(store, chatLen);
     const hasLedger = LEDGER_FIELDS.some(([k]) => String(l[k] || '').trim());
     if (!vols.length && !hasLedger) return '';
@@ -223,19 +246,53 @@ const summaryEngine = (() => {
     return lines.join('\n');
   }
 
-  function syncInjection() {
+  function syncInjection(cfg = externalProtocol?.getConfig?.()) {
     const ctx = getCtx();
+    memoryPlan = null;
     if (!ctx || typeof ctx.setExtensionPrompt !== 'function') return;
     const chat = Array.isArray(ctx.chat) ? ctx.chat : [];
     const store = getStore();
-    const xml = isHemini(ctx) ? buildArchiveText(store, chat.length) : '';
-    revision = heminiStamp(xml);
-    for (const v of getActiveVolumes(store, chat.length)) if (!bindings.has(v)) {
+    const vols = getActiveVolumes(store, chat.length);
+    archiveSource = { key: chatKey(ctx), chat, store: ctx.chatMetadata?.hemini_summary, capacity: capacity(ctx),
+      length: store?.volumes.length, chatLength: chat.length, metadata: ctx.chatMetadata,
+      mode: cfg?.mode, memory: cfg?.memory, future: getStaleFutureVolumes(store, chat.length).length > 0 };
+    const active = isHemini(ctx), all = active ? buildArchiveText(store, chat.length, vols) : '';
+    let xml = all;
+    if (active && vols.length && cfg && HeminiMemory.limitsFor(cfg)) {
+      const plan = HeminiMemory.stage(vols, buildArchiveText(store, chat.length, []), ctx.chatCompletionSettings, cfg);
+      xml = buildArchiveText(store, chat.length, plan.kept);
+      memoryPlan = { ...plan, xml, chat, key: chatKey(ctx), metadata: ctx.chatMetadata };
+    }
+    revision = heminiStamp(all) + (all !== xml ? '/' + heminiStamp(xml) : '');
+    for (const v of vols) if (!bindings.has(v)) {
       const ids = Array.isArray(v.hiddenIds) ? v.hiddenIds : [];
       bindings.set(v, ids.map(i => ({ row: chat[i], stamp: sourceStamp(chat[i]) })));
     }
-    // position=0 (IN_PROMPT) 注入在 main 之后、chatHistory 之前的稳定系统区，不干扰近因规则且享前缀缓存
-    try { ctx.setExtensionPrompt(SUMMARY_EXT_KEY, xml, 0, 0, false, 0); } catch { }
+    // position=0 (IN_PROMPT) 放到聊天历史前的系统区，缓存命中由服务商回执确认。
+    try { ctx.setExtensionPrompt(SUMMARY_EXT_KEY, xml, 0, 0, false, 0); } catch { memoryPlan = archiveSource = null; }
+  }
+
+  // 宿主分配历史窗口之前，先让档案跟上模型和上下文长度的变化。
+  function prepareArchive(ctx, cfg) {
+    const last = archiveSource, store = ctx.chatMetadata?.hemini_summary;
+    if (!store && !last?.store) return;
+    if (!last || last.key !== chatKey(ctx) || last.chat !== ctx.chat || last.store !== store ||
+        last.metadata !== ctx.chatMetadata || last.length !== store?.volumes?.length || last.capacity !== capacity(ctx) ||
+        last.mode !== cfg.mode || last.memory !== cfg.memory || ctx.chat.length < last.chatLength ||
+        (last.future && ctx.chat.length !== last.chatLength)) {
+      validateSources();
+      syncInjection(cfg);
+    }
+  }
+
+  function getMemoryPlan(ctx, rows) {
+    const p = memoryPlan;
+    if (!ctx || !p || p.chat !== ctx.chat || p.metadata !== ctx.chatMetadata || p.key !== chatKey(ctx)) return null;
+    if (p.xml && rows && !rows.some(r => r.id === SUMMARY_EXT_KEY && r.msg.role === 'system' && r.msg.content === p.xml)) return null;
+    return p;
+  }
+  function recall(ctx, rows, options) {
+    return HeminiMemory.recall(getMemoryPlan(ctx, rows), options);
   }
 
   function getBadge() {
@@ -259,6 +316,9 @@ const summaryEngine = (() => {
       autoEnabled: cfg.autoEnabled,
       batchSize: cfg.batchSize,
       keepRecent: cfg.keepRecent,
+      batchChars: pending.size, autoThreshold: pending.threshold, autoReady: pending.ready,
+      protectedCount: activeVols.reduce((n,v) => n+(Array.isArray(v.stateKeptIds)
+        ? v.stateKeptIds.filter(i => chat[i] && !chat[i].is_system).length : 0),0),
       pendingCount: pending.eligible, skippedCount: pending.skipped, batchCount: pending.batch.length,
       volumeCount: activeVols.length,
       staleCount: staleVols.length,
@@ -410,6 +470,31 @@ const summaryEngine = (() => {
 
   // 新卷持久化短指纹。删楼、编辑或换分支时从第一处不一致开始失效，不能靠楼数长回来自动复活。
   // 旧卷无指纹时只信任当前页已观察到的楼层，不把重排后的索引当作所有权。
+  function restoreState(chat,store) {
+    const pc=externalProtocol?.getConfig?.();
+    if (pc?.mode!=='full' || !pc.keepState) return;
+    // 每卷只记对应状态最后一次出现的楼号，不缓存状态值。能恢复的必须仍是本卷亲自隐藏的原候选。
+    const owned=new Map();
+    let first=chat.length;
+    for (const v of getActiveVolumes(store,chat.length)) {
+      if (!v.id || !Array.isArray(v.stateCandidates) || !Array.isArray(v.sources) || !Array.isArray(v.hiddenIds)) continue;
+      for (const i of v.stateCandidates) {
+        if (!Number.isInteger(i) || i<v.from || i>v.to) continue;
+        const row=chat[i], n=v.hiddenIds.indexOf(i);
+        if (n<0 || !row?.is_system || row.is_user || row.extra?.hemini_archive!==v.id || sourceStamp(row)!==v.sources[n]) continue;
+        owned.set(i,v);
+        first=Math.min(first,i);
+      }
+    }
+    if (!owned.size) return;
+    for (const i of HeminiTurnState.protect(chat,first,owned)) {
+      const v=owned.get(i);
+      if (!v) continue;
+      v.stateKeptIds=[...new Set([...(Array.isArray(v.stateKeptIds)?v.stateKeptIds:[]),i])];
+      updateHidden(chat[i],i,false);
+    }
+  }
+
   function validateSources() {
     const ctx = getCtx(), chat = ctx?.chat, store = getStore();
     if (!isHemini(ctx) || !store || !Array.isArray(chat)) return;
@@ -432,6 +517,7 @@ const summaryEngine = (() => {
       const row = chat[i];
       if (row && (restore.has(row.extra?.hemini_archive) || old.has(row) && row.is_system)) updateHidden(row, i, false);
     }
+    restoreState(chat,store);
   }
 
   async function applyChange(task, patch, ids = [], owner = '') {
@@ -473,6 +559,43 @@ const summaryEngine = (() => {
       }
       throw error;
     }
+  }
+
+  // 状态楼照常入卷和校验来源。只推迟隐藏，避免跳过旧楼，日后把旧事件当成新进展再次归档。
+  // 新一卷保存时，只有原卷、原楼和当前候选仍完全匹配，才允许让位给更新的可见记录。
+  function stateRetention(chat, prior, vol) {
+    const pc=externalProtocol?.getConfig?.();
+    const waiting = new Map();
+    let first=vol.from;
+    for (const v of prior) {
+      if (!Array.isArray(v.stateKeptIds) || !Array.isArray(v.hiddenIds) || !Array.isArray(v.sources)) continue;
+      for (const i of v.stateKeptIds) {
+        const m=chat[i], n=v.hiddenIds.indexOf(i);
+        if (!Number.isInteger(i) || i<1 || i>=vol.from || n<0 || !m || m.is_user || m.is_system ||
+            m.extra?.hemini_archive || sourceStamp(m)!==v.sources[n]) continue;
+        waiting.set(i,v);
+        first=Math.min(first,i);
+      }
+    }
+    const keep=pc?.mode==='full' && pc.keepState ? HeminiTurnState.protect(chat,first) : new Set();
+    if (pc?.mode==='full' && pc.keepState) {
+      const local=HeminiTurnState.protect(chat,vol.from,null,vol.to);
+      vol.stateCandidates=vol.hiddenIds.filter(i=>local.has(i));
+    }
+    const held=vol.hiddenIds.filter(i=>keep.has(i));
+    if (held.length) vol.stateKeptIds=held;
+    const hide=vol.hiddenIds.filter(i=>!keep.has(i));
+    const volumes=prior.map(v=>{
+      if (!Array.isArray(v.stateKeptIds)) return v;
+      const active=[];
+      for (const i of v.stateKeptIds) if (waiting.get(i)===v) {
+        if (keep.has(i)) active.push(i);
+        else hide.push(i);
+      }
+      const priorCandidates=Array.isArray(v.stateCandidates)?v.stateCandidates:[];
+      return {...v,stateKeptIds:active,stateCandidates:[...new Set([...priorCandidates,...v.stateKeptIds])]};
+    });
+    return {volumes:[...volumes,vol],hide,held:held.length};
   }
 
   async function summarizeNow(isAuto) {
@@ -545,11 +668,13 @@ const summaryEngine = (() => {
         createdAt: Date.now(),
         sources: batch.map(i => sourceStamp(chat[i])),
       };
-      await applyChange(task, { volumes: [...getActiveVolumes(store, chat.length), vol], ledger: mergedLedger }, batch, vol.id);
+      const {volumes,hide,held}=stateRetention(chat,getActiveVolumes(store,chat.length),vol);
+      await applyChange(task,{volumes,ledger:mergedLedger},hide,true);
       lastFailedBatch = '';
       if (!isCurrent(task)) return { ok: true, msg: '已提交原聊天的归档' };
 
-      const okMsg = '已归档并隐藏第 ' + batch[0] + '～' + batch[batch.length - 1] + ' 楼（共 ' + batch.length + ' 条）';
+      const okMsg = (held ? '已归档第 ' : '已归档并隐藏第 ') + batch[0] + '～' + batch[batch.length - 1] +
+        ' 楼（共 ' + batch.length + ' 条）' + (held ? '，其中 ' + held + ' 条保留最新状态' : '');
       setModalStatus(okMsg, false);
       if (isAuto) {
         try { quickBar.flash('自动总结完成：' + batch[0] + '～' + batch[batch.length - 1] + ' 楼已隐藏'); } catch { }
@@ -581,7 +706,10 @@ const summaryEngine = (() => {
       const change = make({ store, volumes, ledger, chat });
       if (!change) return;
       await applyChange(task, { volumes, ledger, ...change.patch }, change.ids, change.owner);
-      if (isCurrent(task)) setModalStatus(change.text, false);
+      if (isCurrent(task)) {
+        change.onSaved?.();
+        setModalStatus(change.text, false);
+      }
     } catch {
       if (isCurrent(task)) setModalStatus('档案未能保存，已保留原设置。', true);
     } finally { finishTask(task); }
@@ -611,286 +739,47 @@ const summaryEngine = (() => {
       return { text: '已清理 ' + (store.volumes.length - volumes.length) + ' 条失效卷并回退账本' };
     });
   }
-  function saveManualEdits() {
-    if (!modalRoot) return;
+  const volumeKey = v => JSON.stringify([v.id ?? null, v.from, v.to]);
+  // 模型写入与手工编辑共用同一处存盘及回滚。界面仅提交改过的字段，允许翻页后合并保存。
+  function saveManualEdits(edits, onSaved) {
+    if (!edits.size) return;
     return editArchive(({ volumes, ledger }) => {
       for (const [k] of LEDGER_FIELDS) {
-        const ta = modalRoot.querySelector('textarea[data-ledger="' + k + '"]');
-        if (ta) ledger[k] = ta.value.trim();
+        const key = 'ledger/' + k;
+        if (edits.has(key)) ledger[k] = edits.get(key).trim();
       }
-      const fields = [...modalRoot.querySelectorAll('textarea[data-vol]')];
+      let restored = false;
       const updated = volumes.map(v => {
-        const ta = fields.find(el => el.dataset.vol === String(v.id));
-        return ta ? { ...v, summary: ta.value.trim() } : v;
-      });
-      return { patch: { volumes: updated }, text: '修改已提交，下轮会使用新档案。' };
-    });
-  }
-
-  function setModalStatus(text, err) {
-    modalStatus = { text: text || '', err: !!err };
-    if (!modalRoot) return;
-    const el = modalRoot.getElementById('sum-msg');
-    if (el) {
-      el.className = 'sum-msg' + (modalStatus.err ? ' err' : '');
-      el.textContent = modalStatus.text;
-    }
-  }
-
-  function closeModal() {
-    if (modalHost) {
-      try {
-        const d = modalRoot && modalRoot.querySelector('dialog');
-        if (d && d.open) d.close();
-      } catch { }
-      try { modalHost.remove(); } catch { }
-      releaseTheme?.(); releaseTheme = null;
-      modalHost = null;
-      modalRoot = null;
-      restoreFocus?.(); restoreFocus = null;
-    }
-  }
-
-  function renderModal() {
-    if (!modalHost || !modalRoot) return;
-    const cfg = readCfg();
-    const badge = getBadge();
-    const ctx = getCtx();
-    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
-    const store = getStore() || { ledger: emptyLedger(), volumes: [] };
-    const vols = getActiveVolumes(store, chat.length);
-    const effLedger = effectiveLedger(store, chat.length);
-    const profiles = listConnectionProfiles();
-    const count = badge.batchCount;
-    // 控件刷新不能丢掉同一聊天内正在改的账本和纪要。按卷 ID 匹配，不按位置覆盖新卷。
-    const keyOf = el => el?.dataset?.ledger ? 'ledger/' + el.dataset.ledger :
-      el?.dataset?.vol ? 'vol/' + el.dataset.vol : el?.dataset?.sa;
-    const focused = modalRoot.activeElement, focusKey = keyOf(focused);
-    const edits = new Map();
-    for (const ta of modalRoot.querySelectorAll('textarea')) {
-      if (ta.value !== ta.defaultValue) edits.set(keyOf(ta), ta.value);
-    }
-
-    const sub = modalRoot.getElementById('sum-sub');
-    if (sub) {
-      sub.textContent = '已归档 ' + badge.volumeCount + ' 卷 · 已隐藏 ' + badge.hiddenCount + ' 楼 · 活跃 ' + badge.activeCount + ' 楼 · 待总结 ' + badge.pendingCount + '/' + badge.batchSize + ' 楼' +
-        (badge.skippedCount ? ' · 跳过 ' + badge.skippedCount + ' 楼（附件、工具、空白或过长）' : '');
-    }
-
-    const banners = [];
-    if (badge.leakCount > 0) {
-      banners.push(
-        '<div class="sum-banner"><span>检测到 ' + badge.leakCount + ' 条已总结旧楼处于可见状态，可能与摘要重复发给模型。</span>' +
-        '<button type="button" class="quiet" data-sa="repair">重新隐藏</button></div>'
-      );
-    }
-    if (badge.staleCount > 0) {
-      banners.push(
-        '<div class="sum-banner"><span>旧楼已变动，已停用 ' + badge.staleCount + ' 卷过期纪要。</span>' +
-        '<button type="button" class="quiet grave" data-sa="prune">清理过期卷</button></div>'
-      );
-    }
-
-    const selVal = cfg.modelMode === 'profile' && cfg.profileId
-      ? ('profile:' + cfg.profileId)
-      : (cfg.modelMode === 'custom' ? 'custom' : 'main');
-    const missingProfile = cfg.modelMode === 'profile' && !profiles.some(pr => pr.id === cfg.profileId);
-    const profOpts =
-      (missingProfile ? '<option value="" selected disabled>原连接不可用，请重选</option>' : '') +
-      '<option value="main"' + (selVal === 'main' && !missingProfile ? ' selected' : '') + '>跟随当前主模型（默认）</option>' +
-      '<option value="custom"' + (selVal === 'custom' ? ' selected' : '') + '>同渠道自定义模型 ID…</option>' +
-      profiles.map(pr => {
-        const val = 'profile:' + pr.id;
-        const lbl = '连接配置：' + pr.name + (pr.model ? (' (' + pr.model + ')') : '');
-        return '<option value="' + esc(val) + '"' + (selVal === val ? ' selected' : '') + '>' + esc(lbl) + '</option>';
-      }).join('');
-
-    const ledgerHtml = LEDGER_FIELDS.map(([k, label, ph]) =>
-      '<div class="sum-field">' +
-        '<label for="field-' + k + '">' + esc(label) + '</label>' +
-        '<textarea id="field-' + k + '" data-ledger="' + k + '" placeholder="' + esc(ph) + '">' + esc(effLedger[k] || '') + '</textarea>' +
-      '</div>'
-    ).join('');
-
-    const volsHtml = vols.length
-      ? vols.map((v, i) =>
-          '<div class="sum-vol">' +
-            '<div class="sum-vol-hd"><b>第 ' + (i + 1) + ' 卷 · 第 ' + v.from + '～' + v.to + ' 楼</b><small>已隐藏 ' + ((v.hiddenIds && v.hiddenIds.length) || (v.to - v.from + 1)) + ' 条旧消息</small></div>' +
-            '<textarea aria-label="第 ' + (i + 1) + ' 卷纪要" data-vol="' + esc(v.id) + '">' + esc(v.summary || '') + '</textarea>' +
-          '</div>'
-        ).join('')
-      : '<div class="sum-empty">当前聊天尚无归档分卷。保留近期原文后，攒够 ' + cfg.batchSize + ' 楼旧消息即可自动归档，需先开启自动总结。</div>';
-
-    const body = modalRoot.getElementById('sum-body');
-    const scroll = body?.scrollTop || 0;
-    if (body) {
-      body.innerHTML =
-        banners.join('') +
-        '<div class="sec-lbl">总结设置</div>' +
-        '<div class="sum-cfg">' +
-          '<div class="set-row">' +
-            '<div class="set-copy"><span class="set-title"><b>自动总结</b></span><small>每归档一批，额外调用一次模型。</small></div>' +
-            '<button type="button" class="sw-btn' + (cfg.autoEnabled ? ' active' : '') + '" role="switch" aria-checked="' + (cfg.autoEnabled ? 'true' : 'false') + '" data-sa="toggleAuto" aria-label="自动总结"><span aria-hidden="true" class="sw-knob"></span></button>' +
-          '</div>' +
-          '<div class="set-row stack-sm">' +
-            '<div class="set-copy"><span class="set-title"><b>总结模型</b></span><small>可用主模型，也可以单独指定。</small></div>' +
-            '<div class="sum-model-col">' +
-              '<select class="sum-select" data-sa="modelSel" aria-label="总结模型">' + profOpts + '</select>' +
-              (cfg.modelMode === 'custom'
-                ? '<input type="text" class="sum-input" data-sa="customModel" aria-label="自定模型 ID" value="' + esc(cfg.customModel) + '" placeholder="填模型 ID，如 gemini-helium">'
-                : '') +
-            '</div>' +
-          '</div>' +
-          '<div class="set-row">' +
-            '<div class="set-copy"><span class="set-title"><b>每批楼数</b></span><small>每批 6～40 楼。</small></div>' +
-            '<div class="sum-step">' +
-              '<button type="button" class="plain" data-sa="stepBatch|-2" aria-label="减少触发楼数">−</button>' +
-              '<span>' + cfg.batchSize + '</span>' +
-              '<button type="button" class="plain" data-sa="stepBatch|2" aria-label="增加触发楼数">+</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="set-row">' +
-            '<div class="set-copy"><span class="set-title"><b>保留近期原文</b></span><small>开场白和最近 4～20 楼保留原文。</small></div>' +
-            '<div class="sum-step">' +
-              '<button type="button" class="plain" data-sa="stepKeep|-1" aria-label="减少保留楼数">−</button>' +
-              '<span>' + cfg.keepRecent + '</span>' +
-              '<button type="button" class="plain" data-sa="stepKeep|1" aria-label="增加保留楼数">+</button>' +
-            '</div>' +
-          '</div>' +
-        '</div>' +
-        '<div class="sec-lbl">长期账本</div>' +
-        '<div class="sum-ledger">' + ledgerHtml + '</div>' +
-        '<div class="sec-lbl">分卷纪要</div>' +
-        volsHtml;
-    }
-
-    const ft = modalRoot.getElementById('sum-ft');
-    const hint = !busy && !count ? badge.skippedCount ? '旧楼中含附件、工具、空白或过长内容，已保留原文。' : '开场白和最近 ' + cfg.keepRecent + ' 楼保留原文，暂无可归档的旧楼。' : '';
-    if (ft) {
-      ft.innerHTML =
-        '<span id="sum-msg" role="status" class="sum-msg' + (modalStatus.err ? ' err' : '') + '">' + esc(modalStatus.text || hint) + '</span>' +
-        '<div class="sum-acts">' +
-          (vols.length ? '<button type="button" class="quiet grave" data-sa="undo"' + (busy ? ' disabled' : '') + '>撤销上卷</button>' : '') +
-          '<button type="button" class="plain" data-sa="saveManual"' + (busy ? ' disabled' : '') + '>保存修改</button>' +
-          '<button type="button" class="primary" data-sa="runNow"' + (busy || !count ? ' disabled' : '') + '>' + (busy ? '正在总结…' : (count ? '立即总结（' + count + ' 楼）' : '立即总结')) + '</button>' +
-        '</div>';
-    }
-    for (const ta of modalRoot.querySelectorAll('textarea')) {
-      const val = edits.get(keyOf(ta));
-      if (val !== undefined && val.trim() !== ta.defaultValue) ta.value = val;
-    }
-    if (focusKey) {
-      const next = [...modalRoot.querySelectorAll('[data-sa],textarea')].find(el => keyOf(el) === focusKey);
-      if (next && !next.disabled) {
-        next.focus({ preventScroll: true });
-        if (next.tagName === 'TEXTAREA') next.setSelectionRange(focused.selectionStart, focused.selectionEnd);
-      }
-    }
-    if (body) body.scrollTop = scroll;
-  }
-
-  function openModal() {
-    if (modalHost) { closeModal(); return; }
-    syncInjection();
-    modalStatus = { text: '', err: false };
-    const stale = D.getElementById(SUMMARY_HOST_ID);
-    if (stale) stale.remove();
-    restoreFocus = sheetReturnFocus();
-    modalHost = D.createElement('div');
-    modalHost.id = SUMMARY_HOST_ID;
-    releaseTheme = sheetTheme(modalHost);
-    modalRoot = modalHost.attachShadow({ mode: 'open' });
-    const st = D.createElement('style');
-    st.textContent = WINDOW_CSS;
-    const dlg = D.createElement('dialog');
-    dlg.className = 'hm-sheet hm-archive';
-    dlg.setAttribute('aria-label', 'Hemini 剧情总结与防遗忘档案');
-    dlg.innerHTML =
-      '<div class="dialogue">' +
-        '<header><div class="hd-title"><h2 id="sum-title" tabindex="-1">剧情总结档案</h2><span id="sum-sub" class="hd-meta"></span></div><button type="button" class="close-btn" data-sa="close" aria-label="关闭">×</button></header>' +
-        '<main id="sum-body" class="detail"></main>' +
-        '<footer id="sum-ft" class="modal-foot"></footer>' +
-      '</div>';
-    modalRoot.append(st, dlg);
-    D.body.appendChild(modalHost);
-
-    dlg.addEventListener('pointerdown', () => { modalHost.dataset.input = 'pointer'; });
-    dlg.addEventListener('keydown', () => { modalHost.dataset.input = 'keyboard'; });
-    dlg.addEventListener('cancel', e => { e.preventDefault(); closeModal(); });
-    dlg.addEventListener('click', e => {
-      if (e.target === dlg) { closeModal(); return; }
-      const btn = e.target && e.target.closest ? e.target.closest('[data-sa]') : null;
-      if (!btn || btn.disabled) return;
-      const act = btn.getAttribute('data-sa') || '';
-      if (act === 'close') { closeModal(); return; }
-      if (act === 'toggleAuto') {
-        const c = readCfg();
-        c.autoEnabled = !c.autoEnabled;
-        writeCfg(c);
-        setModalStatus(c.autoEnabled ? '已开启自动总结（达标后静默归档并隐藏旧楼）' : '已关闭自动总结', false);
-        try { quickBar.renderOnly(); } catch { }
-        renderModal();
-        return;
-      }
-      if (act.startsWith('stepBatch|')) {
-        const c = readCfg();
-        c.batchSize = clampNum(c.batchSize + Number(act.split('|')[1]), 6, 40, 1, 0);
-        writeCfg(c);
-        try { quickBar.renderOnly(); } catch { }
-        renderModal();
-        return;
-      }
-      if (act.startsWith('stepKeep|')) {
-        const c = readCfg();
-        c.keepRecent = clampNum(c.keepRecent + Number(act.split('|')[1]), 4, 20, 1, 0);
-        writeCfg(c);
-        try { quickBar.renderOnly(); } catch { }
-        renderModal();
-        return;
-      }
-      if (act === 'runNow') { summarizeNow(false); return; }
-      if (act === 'undo') { undoLastVolume(); return; }
-      if (act === 'repair') { repairHiddenFloors(); return; }
-      if (act === 'prune') { pruneFutureVolumes(); return; }
-      if (act === 'saveManual') { saveManualEdits(); return; }
-    });
-    dlg.addEventListener('change', e => {
-      const sel = e.target && e.target.matches && e.target.matches('select[data-sa="modelSel"]') ? e.target : null;
-      if (sel) {
-        const v = String(sel.value || 'main');
-        const c = readCfg();
-        if (v === 'main') {
-          c.modelMode = 'main';
-          c.profileId = '';
-          setModalStatus('已切回跟随当前主模型', false);
-        } else if (v === 'custom') {
-          c.modelMode = 'custom';
-          c.profileId = '';
-          setModalStatus('请填写同渠道轻量模型 ID（如 gemini-helium）', false);
-        } else if (v.startsWith('profile:')) {
-          c.modelMode = 'profile';
-          c.profileId = v.slice(8);
-          setModalStatus('已切换 Connection Manager 独立总结连接', false);
+        const key = volumeKey(v), note = 'vol/' + key, pin = 'pin/' + key;
+        if (!edits.has(note) && !edits.has(pin)) return v;
+        const next = { ...v };
+        if (edits.has(note)) {
+          const text = edits.get(note).trim();
+          if (text) next.summary = text;
+          else restored = true;
         }
-        writeCfg(c);
-        renderModal();
-        return;
-      }
-      const inp = e.target && e.target.matches && e.target.matches('input[data-sa="customModel"]') ? e.target : null;
-      if (inp) {
-        const c = readCfg();
-        c.customModel = String(inp.value || '').trim();
-        writeCfg(c);
-        setModalStatus(c.customModel ? ('总结模型已设为：' + c.customModel) : '填入模型 ID 后生效', false);
-      }
+        if (edits.has(pin)) {
+          if (edits.get(pin)) next.pinned = true;
+          else delete next.pinned;
+        }
+        return next;
+      });
+      return { patch: { volumes: updated }, text: restored ? hintOf('blank') : '已保存修改。', onSaved };
     });
-
-    renderModal();
-    dlg.showModal();
-    watchHeminiScroll(dlg);
-    const titleEl = modalRoot.getElementById('sum-title');
-    if (titleEl) titleEl.focus({ preventScroll: true });
   }
+  function archiveView() {
+    const cfg = readCfg(), ctx = getCtx(), chat = ctx?.chat || [];
+    const store = getStore(), vols = getActiveVolumes(store, chat.length);
+    const plan = ctx && getMemoryPlan(ctx);
+    const badge = getBadge();
+    return { cfg, badge, vols, ledger:effectiveLedger(store,chat.length),
+      pool:new Set((plan?.pool || []).map(item => item.vol)), count:badge.batchCount, busy };
+  }
+  const { openModal, closeModal, renderModal, setModalStatus } = createArchiveUI({
+    fields: LEDGER_FIELDS, volumeKey, view: archiveView, profiles: listConnectionProfiles,
+    prepare: () => syncInjection(), updateCfg, setModel: customModel => writeCfg({ ...readCfg(), customModel }), save: saveManualEdits, run: () => summarizeNow(false),
+    undo: undoLastVolume, repair: repairHiddenFloors, prune: pruneFutureVolumes,
+  });
 
   function scheduleAutoCheck() {
     if (autoTimer) { try { clearTimeout(autoTimer); } catch { } autoTimer = null; }
@@ -924,9 +813,25 @@ const summaryEngine = (() => {
         syncInjection();
         try { quickBar.renderOnly(); } catch { }
       };
-      const onAiRendered = () => {
+      // MVU 更新变量时会重绘同一楼。只让新收件对应的候选触发一次自动总结。
+      let pendingRender;
+      const onReceived = id => {
+        const msg = getCtx()?.chat?.[id];
+        pendingRender = msg && !msg.is_user && !msg.is_system ? { msg, swipe: msg.swipe_id } : null;
+      };
+      if (et.MESSAGE_RECEIVED) {
+        es.on(et.MESSAGE_RECEIVED, onReceived);
+        cleanupFns.push(() => { try { (es.removeListener || es.off)?.call(es, et.MESSAGE_RECEIVED, onReceived); } catch { } });
+      }
+      const onAiRendered = id => {
         syncInjection();
         try { quickBar.renderOnly(); } catch { }
+        if (et.MESSAGE_RECEIVED) {
+          const chat = getCtx()?.chat, msg = chat?.[id];
+          if (!pendingRender || pendingRender.msg !== msg || pendingRender.swipe !== msg.swipe_id ||
+              id !== chat.length - 1) return;
+          pendingRender = null;
+        }
         scheduleAutoCheck();
       };
       if (et.CHARACTER_MESSAGE_RENDERED) {
@@ -934,6 +839,7 @@ const summaryEngine = (() => {
         cleanupFns.push(() => { try { (es.removeListener || es.off)?.call(es, et.CHARACTER_MESSAGE_RENDERED, onAiRendered); } catch { } });
       }
       const onSwitch = () => {
+        pendingRender = null;
         clearTimeout(autoTimer); autoTimer = null;
         cancelTask(); closeModal(); lastFailedBatch = '';
         onChatSync();
@@ -957,5 +863,5 @@ const summaryEngine = (() => {
     });
   }
 
-  return { start, syncInjection, getRevision: () => revision, getBadge, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
+  return { start, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, getBadge, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
 })();

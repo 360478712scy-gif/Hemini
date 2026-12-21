@@ -35,13 +35,20 @@ page.on('response', r => {
   if (r.status() >= 400 || r.url().includes('JS-Slash')) resources.push([r.status(), new URL(r.url()).pathname.slice(0,120)]);
 });
 page.on('requestfailed', r => resources.push(['fail', r.url().startsWith('http') ? new URL(r.url()).pathname.slice(0,100) : '<local>']));
-const logs = [], errors = [], calls = [];
+const logs = [], errors = [], calls = [], retrievalCalls = [];
+const useLocal = process.env.HEMINI_LOCAL_RETRIEVAL === 'http://127.0.0.1:17331', localCalls = [];
 let reply = '茶香从木窗里飘了出来。';
 let candidate = null, swipeDelay = 0, damagedFrame = false;
 page.on('pageerror', e => errors.push(String(e.message).slice(0, 220)));
 page.on('console', e => { if (e.type() === 'error' || process.env.HOST_DEBUG) logs.push(e.text().slice(0, 160)); });
 await page.route('**/*', async route => {
   const request = route.request(), u = new URL(request.url());
+  if (useLocal && u.origin === process.env.HEMINI_LOCAL_RETRIEVAL &&
+      ['/v1/embeddings','/v2/rerank'].includes(u.pathname)) {
+    assert(!request.headers().authorization && !request.headers().cookie && !request.headers().referer);
+    if (request.method() === 'POST') localCalls.push(request.postDataJSON());
+    return route.continue();
+  }
   if (u.origin !== url) {
     // 酒馆助手的消息 iframe 默认请求 CDN。离线试验只用宿主附带的 jQuery 文件，其他外联全部拒绝。
     const libs = new Map([['/npm/jquery/dist/jquery.min.js', 'jquery-3.5.1.min.js'],
@@ -49,6 +56,18 @@ await page.route('**/*', async route => {
     if (u.hostname === 'testingcf.jsdelivr.net' && libs.has(u.pathname))
       return route.fulfill({ path: path.join(tmp, 'public/lib', libs.get(u.pathname)), contentType: 'text/javascript' });
     return route.abort();
+  }
+  if (u.pathname.startsWith('/fixture/')) {
+    const data = request.postDataJSON(), embed = u.pathname === '/fixture/v1/embeddings';
+    assert(embed || u.pathname === '/fixture/v2/rerank');
+    assert.equal(data.model, embed ? 'test-embed' : 'test-rank');
+    assert.equal(request.headers().authorization, 'Bearer test-local-' + data.model);
+    assert(!request.headers().cookie && !request.headers().referer);
+    retrievalCalls.push(data);
+    if (embed) return route.fulfill({ json: { data: data.input.map((t, index) =>
+      ({ index, embedding: /锡制虎符|码头/.test(t) ? [1,0] : [0,1] })).reverse() } });
+    return route.fulfill({ json: { results: data.documents.map((t,index) =>
+      ({ index, relevance_score: /锡制虎符|渡船/.test(t) ? 0.97 : 0.04 })).slice(0,data.top_n) } });
   }
   if (u.pathname === '/api/backends/chat-completions/generate') {
     const d = request.postDataJSON();
@@ -112,7 +131,11 @@ try {
       await ctx.generate(type);
       return [st.online_status, st.isChatSaving, st.main_api, ctx.chat.length, document.querySelector('#toast-container')?.innerText.slice(0,230)];
     }, { text, stream, type });
-    assert.equal(calls.length, before + 1, '本轮没有恰好发出一次请求 ' + JSON.stringify([type, state]));
+    const inside = calls.length > before + 1 ? (await inspect()).records[0] : null;
+    if (inside?.background) {
+      assert(inside.retryAttempt>=1 && inside.retryAttempt<=2 && calls.length===before+1+inside.retryAttempt);
+      assert(calls.slice(before+1).every(d=>d.type==='swipe'));
+    } else assert.equal(calls.length, before + 1, '本轮没有恰好发出一次请求 ' + JSON.stringify([type, state]));
     await page.waitForTimeout(220);
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];
   }
@@ -182,7 +205,8 @@ try {
       const b = d.getBoundingClientRect();
       const footer = d.querySelector('.modal-foot')?.getBoundingClientRect();
       return { fits: (!footer || footer.bottom <= b.bottom + 1) && b.left >= -1 && b.right <= innerWidth + 1 && b.top >= -1 && b.bottom <= innerHeight + 1,
-        spill: [d, ...d.querySelectorAll('.p-tabs,.modal-foot,.detail,.set-row,.p-row,.g-sheet,.p-scale,.p-caption,.scheme-grid,.ruler-grid,.staff,.style-row,.seg-switch,.lab-search,.lab-results')].filter(x => x.scrollWidth > x.clientWidth + 2).map(x => x.className) };
+        spill: [d, ...d.querySelectorAll('.p-tabs,.modal-foot,.detail,.set-row,.p-row,.g-sheet,.p-scale,.p-caption,.scheme-grid,.ruler-grid,.staff,.style-row,.seg-switch,.lab-search,.lab-results')].filter(x => x.scrollWidth > x.clientWidth + 2 &&
+          !(innerWidth <= 720 && x.matches('.hub .staff') && getComputedStyle(x).overflowX === 'auto')).map(x => x.className) };
     });
     assert(data.fits && !data.spill.length, name + JSON.stringify(data));
     await page.screenshot({ path: path.join(shots, name + '.png') });
@@ -196,9 +220,13 @@ try {
     for (const name of sections) {
       await action('tab|' + name);
       assert.equal(await control('tab|' + name).getAttribute('aria-current'), 'page');
+      assert(await control('tab|' + name).evaluate(tab => {
+        const rect = tab.getBoundingClientRect(), bar = tab.parentElement.getBoundingClientRect();
+        return rect.left >= bar.left - 1 && rect.right <= bar.right + 1 && tab.scrollWidth <= tab.clientWidth + 1;
+      }), '窄屏横滑后当前栏目可见 ' + name);
       assert.equal(await page.locator('#hm-detail .banner.warn').count(), 0, name);
       assert(await page.locator('#hm-detail button:visible').count() > 0, name);
-      assert.equal(await control('protocol|models').count(), 0, '未引入实验版检索模型');
+      assert.equal(await control('protocol|models').count(), name === 'memory' ? 1 : 0, '检索模型只在记忆页提供');
       await shot(label + '-' + name);
     }
     assert(await control('checkUpdate').isEnabled() && await control('checkUpdate').isVisible());
@@ -299,16 +327,23 @@ try {
   await shot('12-高级-横屏');
   await page.setViewportSize({ width: 390, height: 844 });
   await action('tab|memory'); await action('openSummary'); await shot('13-档案-手机');
+  const archiveAction = key => page.locator('#hemini-summary-host [data-sa="' + key + '"]').click();
+  await archiveAction('tab|ledger');
   const draftField = page.locator('textarea[data-ledger="promises"]');
   await draftField.fill('还没有保存的账本草稿');
+  await archiveAction('tab|settings');
   await page.locator('button[data-sa="stepBatch|2"]').click();
+  await archiveAction('tab|ledger');
   assert.equal(await draftField.inputValue(), '还没有保存的账本草稿');
+  await archiveAction('tab|settings');
   await page.locator('button[data-sa="stepBatch|-2"]').click();
+  await archiveAction('tab|ledger');
   assert.equal(await draftField.inputValue(), '还没有保存的账本草稿');
   await page.keyboard.press('Escape');
   assert.equal(await page.evaluate(() => document.activeElement?.shadowRoot?.activeElement?.dataset.act), 'openSummary');
   await page.setViewportSize({ width: 1240, height: 868 });
   await action('openSummary');
+  await archiveAction('tab|ledger');
   assert.equal(await draftField.inputValue(), '');
   await shot('14-档案-浅色'); await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -378,7 +413,14 @@ try {
   const volume = page.locator('textarea[data-vol]');
   assert.equal(await volume.inputValue(), '测试中，木窗已打开。');
   await volume.fill('修改纪要，茶室的木窗已打开。');
+  const pin = page.locator('[data-sa="pin"]');
+  await pin.click();
+  assert.equal(await pin.innerText(), '取消固定');
+  assert(!await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.hemini_summary.volumes[0].pinned));
+  await archiveAction('tab|settings');
   await page.locator('[data-sa="stepKeep|1"]').click();
+  await archiveAction('tab|volumes');
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true');
   assert.equal(await volume.inputValue(), '修改纪要，茶室的木窗已打开。');
   await page.locator('[data-sa="saveManual"]').click();
   await page.waitForFunction(() => window.SillyTavern.getContext().chatMetadata.hemini_summary?.volumes[0]?.summary.includes('修改纪要') &&
@@ -389,10 +431,169 @@ try {
   await page.evaluate(() => window.SillyTavern.getContext().reloadCurrentChat());
   const edited = await page.evaluate(() => window.SillyTavern.getContext().extensionPrompts.hemini_memory_summary?.value);
   assert(edited.includes('修改纪要，茶室的木窗已打开。'));
+  assert(await page.evaluate(() => window.SillyTavern.getContext().chatMetadata.hemini_summary.volumes[0].pinned));
   console.log('重载后修改分卷、保存、再次重载并核对注入');
   await page.evaluate(() => window.__heminiPanelRuntime.getSummaryEngine().undoLastVolume());
   assert.deepEqual(onDisk(), { count: 0, hidden: 0 });
   console.log('已核对测试聊天 JSONL 的归档与撤销');
+  // 仅给临时聊天装入合成分卷，走酒馆自己的扩展提示与最终发送事件。
+  const prior = await page.evaluate(() => {
+    const ctx = window.SillyTavern.getContext(), rt = window.__heminiPanelRuntime;
+    const prior = structuredClone(ctx.chatMetadata.hemini_summary);
+    const volumes = Array.from({ length: Math.min(14, ctx.chat.length - 1) }, (_, i) => ({
+      id: 'lab-' + i, from: i + 1, to: i + 1, pinned: i === 1,
+      summary: (i === 0 ? '乌鹊渡换来的是半块锡制虎符。' : i === 1 ? '红绳结上有三颗珠子。' : '书店里放着旧报纸。') +
+        '雨水浸透门前的青砖路，檐下的白猫绕着桌腿转了好几圈。'.repeat(21),
+    }));
+    ctx.chatMetadata.hemini_summary = { version: 1, volumes, ledger: { timePlace: '茶室' } };
+    rt.getProtocol().setConfig({ memory: 'focus' });
+    return prior;
+  });
+  const memoryTurn = await generate('乌鹊渡换来了什么？');
+  const memoryOut = calls.at(-1).messages;
+  console.log('宿主实际分卷', memoryTurn.memory, memoryTurn.notes);
+  assert.equal(memoryTurn.memory?.recalled[0]?.number, 1);
+  assert.equal(memoryTurn.memory.pinned, 1);
+  assert.equal(memoryOut.filter(m => m.content.includes('半块锡制虎符')).length, 1);
+  assert(memoryOut.some(m => m.content.includes('红绳结上有三颗珠子') && !m.content.includes('半块锡制虎符')));
+  await page.evaluate(async () => await window.__heminiPanelRuntime.open());
+  await action('tab|engine'); await action('protocol|open|health'); await diagAction('tab|routing');
+  assert((await page.locator('#hemini-protocol-host .detail').innerText()).includes('第 1 卷'));
+  await shot('16-调取旧卷');
+  await diagAction('close');
+  assert.equal(retrievalCalls.length, 0);
+  await action('tab|memory'); await action('protocol|models');
+  for (const [kind, suffix] of [['embed','/v1'],['rank','/v2/rerank']]) {
+    await page.locator('[data-model-toggle="' + kind + '"]').click();
+    for (const [field,value] of [['url',url + '/fixture' + suffix], ['model','test-' + kind], ['key','test-local-test-' + kind]]) {
+      await page.locator('[data-connection="' + kind + '-' + field + '"]').fill(value);
+    }
+    await page.locator('[data-test="' + kind + '"]').click();
+    await page.locator('[data-response="' + kind + '"]').filter({hasText:'已连接'}).waitFor({timeout:4500});
+  }
+  assert.deepEqual(retrievalCalls[0].input,['旧渡口']);
+  assert.equal(retrievalCalls[1].query, '旧渡口');
+  assert.equal(retrievalCalls.length,2);
+  await page.locator('[data-model="save"]').click();
+  assert.match(await page.locator('#models-msg').innerText(), /已保存/);
+  await page.locator('[data-model="index"]').click();
+  await page.locator('#models-msg').filter({hasText:'索引已更新'}).waitFor({timeout:4000});
+  assert.equal(retrievalCalls[2].input.length, 2, '重复分卷应合并为同一份索引');
+  const privateValues = await page.evaluate(() => JSON.stringify([localStorage,sessionStorage,
+    window.__heminiPanelRuntime.getProtocol().snapshot(),document.querySelector('#hemini-models-host').shadowRoot.innerHTML]));
+  assert(!privateValues.includes('test-local-test-'));
+  await shot('18-模型连通');
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.__heminiPanelRuntime.close());
+  const byMeaning = await generate('码头得到的旧信物还有印象吗？');
+  console.log('宿主按语义找回旧卷', byMeaning.semantic, byMeaning.memory?.recalled);
+  assert.equal(byMeaning.memory?.recalled[0]?.number,1);
+  assert.equal(byMeaning.memory.recalled[0].reason,'模型重排');
+  assert.equal(byMeaning.semantic?.ranked,2);
+  assert.equal(byMeaning.semantic.reused,12);
+  assert.equal(retrievalCalls.length,5);
+  assert.deepEqual(retrievalCalls[3].input,['码头得到的旧信物还有印象吗？']);
+  assert.equal(retrievalCalls[4].documents.length,2);
+  assert(!JSON.stringify(retrievalCalls).includes('红绳结'));
+  assert.equal(calls.at(-1).messages.filter(m => m.content.includes('半块锡制虎符')).length, 1);
+  await page.evaluate(async () => await window.__heminiPanelRuntime.open());
+  await action('tab|memory'); await action('protocol|models');
+  await page.locator('[data-model="clear"]').click();
+  assert(!await page.evaluate(() => localStorage.getItem('hemini-retrieval-v1').includes('test-')));
+  if (useLocal) {
+    assert.equal(localCalls.length,0);
+    const examples = read(path.join(root,'tests/retrieval-fixtures.json'));
+    const saved = await page.evaluate(examples => {
+      const ctx = window.SillyTavern.getContext(), rt = window.__heminiPanelRuntime;
+      const store = ctx.chatMetadata.hemini_summary, saved = structuredClone(store);
+      const bodies = examples.flatMap(x=>[x.memory,x.decoy]);
+      for (const v of store.volumes) {
+        if (!v.pinned && bodies.length) v.summary = bodies.shift();
+      }
+      // 只用临时话题和固定卷占满常驻额度，腾出 12 篇纯文字纪要供检索。
+      store.ledger.timePlace = '茶室。'.repeat(340);
+      rt.getSummaryEngine().syncInjection();
+      return saved;
+    },examples);
+    await action('protocol|models');
+    await page.locator('[data-model="local"]').click();
+    assert.match(await page.locator('.lab-notice').innerText(),/检索在本机完成/);
+    assert.equal(localCalls.length,0);
+    for (const kind of ['embed','rank']) {
+      assert.equal(await page.locator('[data-connection="'+kind+'-key"]').inputValue(),'');
+      await page.locator('[data-test="'+kind+'"]').click();
+      await page.locator('[data-response="'+kind+'"]').filter({hasText:'已连接'}).waitFor({timeout:6000});
+    }
+    assert.deepEqual(localCalls[0].input,['旧渡口']);
+    assert.equal(localCalls[1].query,'旧渡口');
+    await page.locator('[data-model="save"]').click();
+    await page.locator('[data-model="index"]').click();
+    await page.locator('#models-msg').filter({hasText:'索引已更新'}).waitFor({timeout:5000});
+    assert(localCalls[2].input.includes(examples[0].memory));
+    assert(!JSON.stringify(localCalls).includes('红绳结'));
+    await page.locator('#hemini-models-host main').evaluate(el=>el.scrollTop=0);
+    await shot('21-本机模型');
+    await page.setViewportSize({ width:1240, height:868 });
+    await shot('22-本机模型-桌面');
+    await page.setViewportSize({ width:390, height:844 });
+    await page.keyboard.press('Escape');
+    await page.evaluate(()=>window.__heminiPanelRuntime.close());
+    const live = await generate(examples[0].query);
+    console.log('本机双模型与宿主',live.semantic,live.memory?.recalled);
+    assert.equal(live.memory?.recalled.find(x=>x.number===1)?.reason,'模型重排');
+    assert.equal(calls.at(-1).messages.filter(m=>m.content.includes(examples[0].answer)).length,1);
+    assert.equal(localCalls.length,5);
+    assert.deepEqual(localCalls[3].input,[examples[0].query]);
+    assert(localCalls[4].documents.includes(examples[0].memory));
+    await page.evaluate(async()=>await window.__heminiPanelRuntime.open());
+    await action('tab|memory'); await action('protocol|models');
+    await page.locator('[data-model="clear"]').click();
+    await page.evaluate(saved=>{
+      window.SillyTavern.getContext().chatMetadata.hemini_summary = saved;
+      window.__heminiPanelRuntime.getSummaryEngine().syncInjection();
+    },saved);
+  }
+  await action('openSummary');
+  assert.equal(await volume.count(),6);
+  assert.equal(await volume.first().getAttribute('aria-label'),'第 14 卷纪要');
+  await shot('19-档案分卷');
+  await archiveAction('page|1');
+  assert.equal(await volume.first().getAttribute('aria-label'),'第 8 卷纪要');
+  await volume.first().fill('待保存的第八卷。');
+  await archiveAction('page|1');
+  assert.equal(await volume.count(),2);
+  const lookup = page.locator('[data-sa="lookup"]');
+  await lookup.fill('虎符');
+  assert.equal(await volume.count(),1);
+  assert.equal(await volume.getAttribute('aria-label'),'第 1 卷纪要');
+  await pin.click();
+  await lookup.fill('');
+  await archiveAction('pins');
+  assert.equal(await volume.count(),2);
+  await shot('20-固定筛选');
+  await archiveAction('pins');
+  await lookup.fill('第 8 卷');
+  assert.equal(await volume.inputValue(),'待保存的第八卷。');
+  await archiveAction('tab|ledger');
+  await draftField.fill('合成账本的约定');
+  await archiveAction('saveManual');
+  await page.waitForFunction(() => {
+    const s = window.SillyTavern.getContext().chatMetadata.hemini_summary;
+    return s.ledger.promises === '合成账本的约定' && s.volumes[0].pinned && s.volumes[7].summary === '待保存的第八卷。' &&
+      !window.__heminiPanelRuntime.getSummaryEngine().getBadge().busy;
+  });
+  await archiveAction('tab|volumes');
+  await volume.fill('');
+  await archiveAction('saveManual');
+  await page.waitForFunction(() => !window.__heminiPanelRuntime.getSummaryEngine().getBadge().busy);
+  assert.equal(await volume.inputValue(),'待保存的第八卷。');
+  await page.keyboard.press('Escape');
+  console.log('分卷分页、跨页草稿、卷号与全文搜索、固定筛选、账本合并保存和空白还原通过');
+  await page.evaluate(prior => {
+    const ctx = window.SillyTavern.getContext(), rt = window.__heminiPanelRuntime;
+    rt.close(); ctx.chatMetadata.hemini_summary = prior;
+    rt.getProtocol().setConfig({ memory: 'all' });
+  }, prior);
   const wiFixed = '茶室在旧街拐角。', wiHit = '窗边的小柜里放着一只铜铃。';
   await page.evaluate(async ({ wiFixed, wiHit }) => {
     const wi = await import('/scripts/world-info.js');
@@ -801,6 +1002,7 @@ try {
   assert(await native.isVisible());
   assert(await page.locator('#hemini-settings-host,#hemini-protocol-host,#hemini-guide-host,#hemini-native-view,' + parsedHost).count() === 0);
   assert(!errors.length, JSON.stringify(errors));
+  assert.equal(localCalls.length,useLocal ? 5 : 0,'断开连接后不再发出检索请求');
   console.log('宿主、隔离、流式与页面均通过', calls.length, '次模拟生成');
 } catch (e) {
   if (process.env.HOST_DEBUG) console.log('末尾日志',logs.slice(-24));

@@ -1,0 +1,86 @@
+// 正文篇幅是玩家本机的写作偏好。只替换已核实的原条目在本轮的副本。
+const HeminiWords = (() => {
+  const id = 'hemini_word_count_2000', defaults = { wordMin: 1700, wordMax: 2400 };
+  const valid = n => Number.isSafeInteger(n) && n > 0;
+  const digits = value => {
+    const text = String(value ?? '').trim().normalize('NFKC');
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text)) return NaN;
+    const n = Number(text.replaceAll(',',''));
+    return valid(n) ? n : NaN;
+  };
+  // 这是输入预算，不是分词器。不同模型、附带格式和推理会改变实际可用字数。
+  // 24,000 字的一卷还要容纳同轮发言与标记。只约束输入目标，不截取已生成的回复。
+  const ceiling = output => {
+    const n = Number(output);
+    return Number.isFinite(n) && n > 0 ? Math.min(20000, Math.max(1,Math.floor(n * 2 / 3))) : 20000;
+  };
+  function config(input) {
+    const {wordMin:low,wordMax:high,wordLinked} = input || {};
+    return valid(low) && valid(high) && high >= low && high <= ceiling() ?
+      {wordMin:low,wordMax:high,wordLinked:wordLinked === true} : {...defaults,wordLinked:false};
+  }
+  function fields(input) {
+    const {wordMin,wordMax,wordLinked} = config(input);
+    return {min:String(wordMin),max:String(wordMax),gap:wordLinked ? wordMax-wordMin : null};
+  }
+  const targetFor = (min,max) => min === defaults.wordMin && max === defaults.wordMax ?
+    2000 : min + Math.round((max - min) / 2);
+  // 不逐键改写正在输入的字段。用户删空、粘贴或输入全角数字时仍保留原差值。
+  function edit(values,key,value,cap) {
+    values[key] = value;
+    if (values.gap == null) return;
+    const n = digits(value), other = key === 'min' ? n+values.gap : n-values.gap;
+    if (valid(n) && n <= cap && valid(other) && other <= cap)
+      values[key === 'min' ? 'max' : 'min'] = String(other);
+  }
+  function inspect(values,cap=ceiling()) {
+    const min = digits(values.min), max = digits(values.max);
+    const linked = values.gap != null;
+    const step = min >= 1000 ? 100 : min >= 100 ? 10 : 1;
+    const gap = Math.max(1,Math.round(min*0.4/step)*step);
+    const suggestion = valid(min) && min < cap && !linked ? Math.min(min+gap,cap) : null;
+    const lowError = !valid(min) ? '下限请填正整数。' : min > cap ? '下限超过当前额度。' : '';
+    const error = lowError || (!valid(max) ? '上限请填正整数。' : max > cap ? '上限最多可填 ' + cap + ' 字。' :
+      linked && max-min !== values.gap ? '要保持 ' + values.gap + ' 字的差值，请调整数字或断开连接。' :
+      max < min ? '上限不能小于下限。' : '');
+    const target = '目标约 ' + targetFor(min,max) + ' 字';
+    const hint = error || (linked ? target + '，已锁定 ' + values.gap + ' 字差值。' :
+      (min===max ? '目标 ' + min + ' 字。' : suggestion===max ? target + '，' : target + '，当前相差 ' + (max-min) + ' 字。') +
+      (suggestion ? '建议相差约 ' + (suggestion-min) + ' 字' +
+        (suggestion===max ? '。' : '，上限可填 ' + suggestion + '。') : ''));
+    return {error, hint, suggested:suggestion===max ? null : suggestion,field:lowError ? 'min' : 'max',
+      patch:error ? null : {wordMin:min,wordMax:max,wordLinked:linked}};
+  }
+  function changed(a,b) {
+    if (!a || !b) return false;
+    const value = inspect(b).patch;
+    return !value || value.wordMin !== Number(a.min) || value.wordMax !== Number(a.max) ||
+      value.wordLinked !== (a.gap != null);
+  }
+  function fit(cfg,output) {
+    const max = Math.min(cfg.wordMax,ceiling(output));
+    const min = cfg.wordLinked ? Math.max(1,max-(cfg.wordMax-cfg.wordMin)) : Math.min(max,cfg.wordMin);
+    return {min,max};
+  }
+  // 构建与发送共用一份模板。只对已核实、未经玩家改写的正文篇幅条目生效。
+  function render(min=defaults.wordMin,max=defaults.wordMax) {
+    const fmt = n => n.toLocaleString('en-US');
+    const target = targetFor(min,max), soft = Math.max(1, Math.floor(max * 82 / 100));
+    return `【单轮正文字数：上限硬控】
+- 仅计正式小说正文（不含思维链、时间栏、选项、变量块与状态栏），目标 ${fmt(target)} 字左右，范围 ${fmt(min)}～${fmt(max)} 字，不得越过上限。
+- 篇幅分配与提前刹车：落笔前先按本轮目标区间敲定场景节拍数（单拍只写最推动局面的动作细节与短促交锋，不把一件事拆成多轮来回拉扯、不重复写景注水）；行文接近 ${fmt(soft)} 字即主动收拢当拍，写到约 ${fmt(max)} 字前就在自然交互节点果断停笔，绝不越过上限继续硬开新话题、追加新回合、擅自替未完事件结案，或将单轮拖到上限以外。
+- 宁短勿超与节奏优先：篇幅上限优先于“把每句交锋都写完”；未写完的后续交锋留给下一轮展开。若当前开启【极慢】或【慢速】推进挡位（尤其搭配【防抢话】时），更以守住时间跨度与停笔边界为先，当前一拍写透即收笔，不靠注水或偷跑推进凑字数。`;
+  }
+  function apply(rows, cfg, report, output) {
+    const {min,max} = fit(cfg,output);
+    if (min === defaults.wordMin && max === defaults.wordMax && cfg.wordMax === max && cfg.wordMin === min) return;
+    const selected = rows.filter(r => r.owner === id);
+    if (selected.length !== 1) return;
+    const r = selected[0], target = targetFor(min,max), text = '<length_target>\n' + render(min,max) + '\n</length_target>';
+    r.msg = { ...r.msg, content: text };
+    report.words = { min, max, target };
+    if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
+      ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
+  }
+  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, apply };
+})();

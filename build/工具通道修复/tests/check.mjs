@@ -19,13 +19,16 @@ assert.equal(manifest.sha256, hash(preset));
 assert.equal(manifest.size, Buffer.byteLength(preset));
 assert.equal(read('../dist/设置面板.js'), panel);
 assert.equal(panel.split(read('channel.js').trimEnd()).length, 2, '工具正文需要重新构建');
+assert.equal(panel.split(read('turn-history.js').trimEnd()).length, 2, '对话配对需要重新构建');
 assert.equal(panel.split(read('form-history.js').trimEnd()).length, 2, '开场表单处理需要重新构建');
+assert.equal(panel.split(read('session.js').trimEnd()).length, 2, '分层对话需要重新构建');
 // 旧版原件只供升级测试使用。已撤回的文件从本机 Git 历史读取，不重新放进下载目录。
 function previousFile(from) {
   const repo = process.env.HEMINI_RELEASE_REPO || local('../..');
   const filename = 'Hemini-' + from + '.json';
   if (from === '1.0.1') return fs.readFileSync(path.join(repo, filename), 'utf8');
-  return execFileSync('git', ['-C', repo, 'show', '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f:' + filename],
+  const commit = from === '1.1.2' ? 'bc875efefcfe4883f210ef0d0f543910fc702de2' : '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f';
+  return execFileSync('git', ['-C', repo, 'show', commit + ':' + filename],
     { encoding: 'utf8', maxBuffer: 2048 * 1024 });
 }
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'hemini-verify.'));
@@ -41,6 +44,12 @@ try {
   fs.writeFileSync(path.join(dist,'设置面板.js'),panel);
   const flags = process.argv.slice(2);
   if (flags.length === 0 || flags.includes('--all')) {
+    fs.mkdirSync(path.join(temp,'src'));
+    for (const id of ['stamp','context','memory','semantic','layers','turn-state','display-repair']) {
+      const name = id + '.js', module = read('../src/' + name);
+      assert(panel.includes(module.trimEnd()), '构建产物与源码不一致 ' + name);
+      fs.writeFileSync(path.join(temp,'src',name),module);
+    }
     await import('./channel.mjs');
     run('tests/run-tests.mjs');
   }
@@ -78,7 +87,8 @@ import {sendTool} from './host-cases.mjs';
 `);
     for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
       ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a'],
-      ['1.1.1','e928627b4783b2c2a4b0130b1f6c84c272efcffbb3cedce24f92226b6d7e120f']]) {
+      ['1.1.1','e928627b4783b2c2a4b0130b1f6c84c272efcffbb3cedce24f92226b6d7e120f'],
+      ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453']]) {
       const older=previousFile(from);
       assert.equal(hash(older),expected);
       fs.writeFileSync(path.join(temp,'previous.json'), older);
@@ -106,7 +116,24 @@ import {sendTool} from './host-cases.mjs';
       {cwd:temp,stdio:'inherit',env:{...process.env,HEMINI_SWITCH_TEST:mode}});
     fs.writeFileSync(test,src);
   }
-  if (flags.includes('--channel') || flags.includes('--forms') || flags.includes('--all')) {
+  const compare = flags.includes('--compare');
+  const pairedText=[];
+  if (compare) {
+    // 请求基准仍是发布的 1.1.2。先校验本版完整提示词，再只对照已审核的七个原厂系统条目。
+    const {matchesApprovedPrompts}=await import('../../tests/prompt-baseline.mjs');
+    const next=JSON.parse(preset), prior=JSON.parse(previousFile('1.1.2'));
+    assert(matchesApprovedPrompts(next));
+    const text=p=>p.content.replaceAll('{{user}}','小舟').trim();
+    for(const id of ['main','craft_character_stance_speech','hemini_word_count_2000','craft_anti_cliche_kinematics',
+      'style_1_bright_shuangwen','hemini_slate_cot','addon_mvu_force']) {
+      const old=prior.prompts.find(p=>p.identifier===id), current=next.prompts.find(p=>p.identifier===id);
+      assert.equal(old.role,'system');assert.equal(current.role,'system');
+      pairedText.push([text(current),text(old)]);
+    }
+    assert.notEqual(process.env.HEMINI_TEST_ARCHIVE, '1', '单独运行档案联动用例，保持基准输入一致');
+    process.env.HEMINI_TEST_TIMEOUT = '1';
+  }
+  if (compare || flags.includes('--cross') || flags.includes('--state') || flags.includes('--layers') || flags.includes('--session') || flags.includes('--pairs') || flags.includes('--words') || flags.includes('--channel') || flags.includes('--forms') || flags.includes('--all')) {
     // 复用项目原有的临时酒馆、脚本注入、请求拦截和事件初始化。只替换用例与合成回包。
     const test = path.join(temp,'tests/host-check.mjs');
     const src = fs.readFileSync(test,'utf8');
@@ -118,15 +145,36 @@ import {sendTool} from './host-cases.mjs';
       "    if (d.tools?.some(t => t.function?.name === 'soliumbra_reply') && scenario !== 'plain') " +
       "return sendTool(route, d, d.type === 'swipe' && candidate !== null ? candidate : reply, scenario);");
     fs.writeFileSync(path.join(temp,'tests/host-cases.mjs'),extension);
-    for (const file of ['form-history.mjs','form-host.mjs'])
+    for (const file of ['form-history.mjs','form-host.mjs','word-host.mjs','pair-host.mjs','layers-host.mjs','state-host.mjs'])
       fs.copyFileSync(local('tests', file),path.join(temp,'tests',file));
-    for (const [flag,fn] of [['--forms','testForms'],['--channel','testChannel']]) {
-      if (!flags.includes(flag) && !flags.includes('--all')) continue;
+    for (const [flag,fn] of [['--cross','testCross'],['--state','testState'],['--layers','testLayers'],['--session','testSession'],['--forms','testForms'],['--channel','testChannel'],['--words','testWords'],['--pairs','testPairs']]) {
+      if (['--words','--pairs','--session','--layers','--state','--cross'].includes(flag) && compare) continue;
+      if (!compare && !flags.includes(flag) && !flags.includes('--all')) continue;
+      // 用发布包生成的固定指纹核对完整合成请求。仅测试时检查，不记录正文，也不进入玩家的生成路径。
+      const expected = compare ? JSON.parse(read('tests/requests-1.1.2.json'))[fn] : null;
+      const guard = compare ? [
+        // 旧请求第 4 条会重新带上整页开场。只还原已核对的固定合成表单，其余字段仍按原指纹验证。
+        "  const {opening:fullForm}=await import('./form-history.mjs');",
+        "  const compactForm=fullForm.replace(/<(style|script)>[\\s\\S]*?<\\/\\1>/g,'');",
+        "  const { createHash } = await import('node:crypto');",
+        "  const revisions=new Map(" + JSON.stringify(pairedText) + ");",
+        "  const hashes=calls.map((raw,i)=>{",
+        "    const d=structuredClone(raw);",
+        fn==='testForms' ? "    if(i===3){ const pages=d.messages.filter(m=>m.role==='assistant'&&m.content===compactForm);assert.equal(pages.length,1);pages[0].content=fullForm; }" : "",
+        // 加深扫描仅在这两轮多命中同一条合成世界书。先核对角色、次数、内容，再以旧深度比较其余字段。
+        fn==='testChannel' ? "    if(i===20||i===21){ const hit=d.messages.filter(m=>m.content==='展柜边放着一只浅色沙漏。');assert.deepEqual(hit,[{role:'system',content:'展柜边放着一只浅色沙漏。'}]);d.messages.splice(d.messages.indexOf(hit[0]),1); }" : "",
+        "    for(const m of d.messages) if(m.role==='system' && revisions.has(m.content)) m.content=revisions.get(m.content);",
+        "    return createHash('sha256').update(JSON.stringify(d)).digest('hex');",
+        "  });",
+        "  assert.deepEqual(hashes, " + JSON.stringify(expected) + ", '发包与 1.1.2 不一致，请核对差异');",
+        "  console.log('" + fn + "', hashes.length, '个请求扣除已核对的文字、表单和扫描深度差异后与基准一致');",
+        '',
+      ].join('\n') : '';
       fs.writeFileSync(test, "import { sendTool, testChannel } from './host-cases.mjs';\n" +
-        "import { testForms } from './form-host.mjs';\nlet scenario = 'normal';\n" +
-        prelude + '\n  await ' + fn + '({ page, calls, errors, data, inspect, generate, useHelper,\n' +
+        "import { testPairs } from './pair-host.mjs';import { testLayers } from './layers-host.mjs';import { testState, testCross } from './state-host.mjs';\nimport { testForms, testSession } from './form-host.mjs';\nimport { testWords } from './word-host.mjs';\nlet scenario = 'normal';\n" +
+        prelude + '\n  await ' + fn + '({ page, calls, errors, data, inspect, generate, useHelper, compare: ' + compare + ',\n' +
         '    respond(text, mode = "normal", swipe = null) { reply = text; scenario = mode; candidate = swipe; } });\n' +
-        '} finally { await browser.close(); }\n');
+        guard + '} finally { await browser.close(); }\n');
       run('tests/host-fixture.mjs');
     }
   }

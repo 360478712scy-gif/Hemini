@@ -173,7 +173,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   try { new Function(js); } catch (e) { syntaxOk = false; fails.push('设置面板脚本语法错误：' + e.message); }
   check(syntaxOk, '设置面板脚本能解析');
   check(preset.function_calling === true && count(js, '// @hemini-tool-body ') === 1 &&
-    count(js, 'const HeminiFormHistory =') === 1 && !js.includes('const HeminiToolBody = null;'),
+    count(js, 'const HeminiFormHistory =') === 1 && count(js, 'const HeminiSession =') === 1 && !js.includes('const HeminiToolBody = null;'),
     '正式构建必须包含工具正文与开场表单，且只装载一次');
   const order = ['HeminiToolBody.configure(ctx, data, current', 'retry.bound(current, ctx);', 'stream.bind(current, ctx, data);'];
   check(order.every((s, i) => count(js, s) === 1 && (!i || js.indexOf(order[i - 1]) < js.indexOf(s))),
@@ -526,8 +526,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   clickAct('tab|tools');
   const detail = panelDlg.parentNode.getElementById('hm-detail');
   const staff = panelDlg.parentNode.querySelector('.staff');
-  check(detail.innerHTML.includes('MVU / 状态栏强制输出') && detail.innerHTML.includes('data-act="prompt|addon_mvu_force"'),
-    'MVU 开关：设置面板「辅助」页应渲染「MVU / 状态栏强制输出」开关');
+  check(detail.innerHTML.includes('状态栏、插图与 MVU 同步') && detail.innerHTML.includes('data-act="prompt|addon_mvu_force"'),
+    'MVU 开关：设置面板「辅助」页应渲染「状态栏、插图与 MVU 同步」开关');
   check(detail.innerHTML.includes('版本与更新') && detail.innerHTML.includes('data-act="toggleAutoUpdate"') && detail.innerHTML.includes('data-act="checkUpdate"') && detail.innerHTML.includes(`v${VER.version}`),
     '更新界面：设置面板「辅助」页底部应渲染自动更新开关与检查更新入口');
 
@@ -668,6 +668,25 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     '主角名兼容：总纲应优先沿用创角/角色卡设定主角名，不与 {{user}} 混用');
   check(paceIds.every((id) => preset.prompts.find((p) => p.identifier === id)?.content.includes('优先把玩家写出的动作与情节完整落进正文')) && cotP.content.includes('先落实 {{user}} 本轮明确写出的动作、入场人物与情节推进'),
     '玩家情节优先：极慢/慢速/标准推进与思维链【因果】应优先完整落实玩家明确写出的入场与情节走向');
+  const stanceP = preset.prompts.find((p) => p.identifier === 'craft_character_stance_speech');
+  const wordP = preset.prompts.find((p) => p.identifier === 'hemini_word_count_2000');
+  const style1P = preset.prompts.find((p) => p.identifier === 'style_1_bright_shuangwen');
+  const dualPovP = preset.prompts.find((p) => p.identifier === 'hemini_pov_dual');
+  const dualPovPlacedRight = preset.prompt_order.every((po) => {
+    const p3 = po.order.findIndex((x) => x.identifier === 'hemini_pov_third');
+    const pd = po.order.findIndex((x) => x.identifier === 'hemini_pov_dual');
+    return p3 >= 0 && pd === p3 + 1 && po.order[pd].enabled === false;
+  });
+  check(antiClicheP.content.includes('全篇禁止角色或同伴替玩家当菜单播报员') && antiClicheP.content.includes('不论句中还是句末') && antiClicheP.content.includes('体现连续发生的累积感') && cotP.content.includes('点名要避开的旧反应模板') && cotP.content.includes('全篇不借角色之口抛二选一行动询问'),
+    '句中去菜单问句与防复读：自然文笔第 5 条与思维链【镜头】应全篇封堵二选一询问并加入相似输入累积变化约束');
+  check(stanceP.content.includes('独立议程与生活底色') && stanceP.content.includes('不在每场戏里机械凹人设') && stanceP.content.includes('情绪稳定、惯性与原设底线') && stanceP.content.includes('千人千面与务实口述感') && stanceP.content.includes('读透当前角色卡与已触发的世界书条目') && !stanceP.content.includes('单轮只取当前场面真正用得上的一两点设定') && style1P.content.includes('示好与服软须符合角色原设底线与当前筹码') && !style1P.content.includes('识时务示好') && cotP.content.includes('已激活世界书核心规则/专名') && cotP.content.includes('原设底线与眼下独立事务或私心') && cotP.content.includes('不凹标签'),
+    '活人感、人设情绪稳定与世界书深度：人物立场、明快爽文与思维链应同步稳住原设底线、生活底色、去油对白与情绪幅度并读透世界书');
+  check(wordP.content.includes('上限硬控') && wordP.content.includes('不得越过上限') && wordP.content.includes('宁短勿超') && !wordP.content.includes('无需死卡字数机器计数') && !wordP.content.includes('弹性目标而非硬指标') && cotP.content.includes('不超字数的精确停笔节点'),
+    '字数硬上限与提前刹车：篇幅条目与思维链【局势】应去除弹性免责措辞并提前收拢停笔');
+  check(mainP.content.includes('插图/媒体标签') && mainP.content.includes('不照抄上楼旧值') && cotP.content.includes('不照抄上楼旧值') && mvuPrompt.content.includes('数值变动克制有据') && mvuPrompt.content.includes('文本栏位与插图同步'),
+    '状态栏与插图刷新：总纲、思维链与状态同步协议应要求如实刷新变动字段、克制数值梯度并同步插图');
+  check(!!dualPovP && dualPovP.enabled === false && dualPovPlacedRight && !DEFENSIVE_RE.test(dualPovP.content) && dualPovP.content.includes('玩家主视角 + 剧情核心角色主视角') && dualPovP.content.includes('读者可见、角色彼此限知') && dualPovP.content.includes('相互独立'),
+    '双视角条目：默认关闭、排在第三人称视角之后、与人称独立且守住双侧物理限知与无防御措辞');
 
   // 关闭自动更新开关 -> localStorage 写 0
   clickAct('toggleAutoUpdate');
@@ -736,6 +755,11 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   // 模拟用户自定义配置：关掉字数条目、改采样温度、加自定义条目/正则/脚本
   savedPreset.temperature = 0.77;
+  savedPreset.prompts.find(p=>p.identifier==='hemini_word_count_2000').content='保留我的自定义篇幅';
+  for (const local of [savedPreset,stCtx.chatCompletionSettings]) {
+    local.prompts=local.prompts.filter(p=>p.identifier!=='hemini_pov_dual');
+    for(const po of local.prompt_order) po.order=po.order.filter(p=>p.identifier!=='hemini_pov_dual');
+  }
   savedPreset.prompts.find((p) => p.identifier === 'hemini_word_count_2000').enabled = false;
   savedPreset.prompt_order.forEach((po) => {
     const it = po.order.find((x) => x.identifier === 'hemini_word_count_2000');
@@ -809,6 +833,10 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     '静默更新：空闲时应自动完成下载、校验、保存并触发预设脚本热重载');
   check(mergedMain?.content.includes(`[v${nextVer}-updated]`) && !!mergedNew && mergedNew.enabled === true,
     '静默更新：应更新 Hemini 提示词正文并带入新版新增条目');
+  check(mergedWord.content==='保留我的自定义篇幅','升级保留玩家改过原文的同名篇幅条目');
+  check(savedPreset.prompts.find(p=>p.identifier==='hemini_pov_dual')?.enabled===false &&
+    savedPreset.prompt_order.every(po=>po.order.find(i=>i.identifier==='hemini_pov_dual')?.enabled===false),
+    '旧版无双视角的提示词和所有开关组均以关闭状态加入');
   check(savedPreset.temperature === 0.77 && mergedWord?.enabled === false && !!mergedCustomP && mergedProseRx?.disabled === true && !!mergedCustomRx,
     '静默更新：应完整保留用户采样参数、已关闭开关、自定义提示词与自定义正则');
   check(replacedRegexCalls.length === rxCallsBeforeSilent,
@@ -825,6 +853,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     '手动更新：手动触发更新应额外刷新 TavernHelper 预设正则渲染');
 
   rt.dispose('test');
+  const { testSemantic } = await import('./semantic.mjs');
+  await testSemantic(check);
   const { testProtocol } = await import('./protocol.mjs');
   await testProtocol({ panelCode, win, stCtx, storage, preset, check, extPrompts });
 }

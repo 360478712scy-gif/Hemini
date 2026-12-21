@@ -1,3 +1,6 @@
+import { testTurnState } from './turn-state.mjs';
+import { testLayers, testDisplay } from './layers.mjs';
+import { testLongMemory } from './long-memory.mjs';
 import { sampleCases } from './recovery-cases.mjs';
 import { testRetry } from './retry.mjs';
 import { testStream } from './stream.mjs';
@@ -7,13 +10,16 @@ import { render } from './pipeline.mjs';
 
 export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset, check, extPrompts }) {
   const copy = structuredClone, sig = JSON.stringify;
-  const events = 'GENERATION_STARTED GENERATION_AFTER_COMMANDS WORLD_INFO_ACTIVATED CHAT_COMPLETION_PROMPT_READY GENERATE_AFTER_DATA CHAT_COMPLETION_SETTINGS_READY STREAM_TOKEN_RECEIVED MESSAGE_RECEIVED CHARACTER_MESSAGE_RENDERED GENERATION_STOPPED GENERATION_ENDED TOOL_CALLS_PERFORMED CHAT_CHANGED OAI_PRESET_CHANGED_AFTER MESSAGE_SWIPED MESSAGE_EDITED MESSAGE_UPDATED MESSAGE_SWIPE_DELETED MESSAGE_DELETED'.split(' ');
+  const events = 'GENERATION_STARTED GENERATION_AFTER_COMMANDS WORLDINFO_ENTRIES_LOADED WORLD_INFO_ACTIVATED CHAT_COMPLETION_PROMPT_READY GENERATE_AFTER_DATA CHAT_COMPLETION_SETTINGS_READY STREAM_TOKEN_RECEIVED MESSAGE_RECEIVED CHARACTER_MESSAGE_RENDERED GENERATION_STOPPED GENERATION_ENDED TOOL_CALLS_PERFORMED CHAT_CHANGED OAI_PRESET_CHANGED_AFTER MESSAGE_SWIPED MESSAGE_EDITED MESSAGE_UPDATED MESSAGE_SWIPE_DELETED MESSAGE_DELETED'.split(' ');
   events.push('MAIN_API_CHANGED', 'APP_READY');
   let serial = 0, rawCalls = 0, saves = 0;
   let virtualNow = 0;
   class TestClock extends Date { static now() { return Date.now() + virtualNow; } }
   const listeners = new Map(), timers = new Map();
-  const fire = (key, ...args) => { for (const f of [...listeners.get(key)]) f(...args); };
+  const fire = (key, ...args) => {
+    const promises = [...listeners.get(key)].map(f => f(...args)).filter(result => result?.then);
+    if (promises.length) return Promise.all(promises);
+  };
   const advance = async ms => {
     for (const [i, task] of [...timers]) if (timers.has(i) && task.ms === ms) { timers.delete(i); await task.fn(); }
   };
@@ -39,8 +45,14 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     clearTimeout(id) { timers.delete(id); },
     fetch: () => { throw Error('测试禁止外联'); },
   });
+  let semantic, repair;
+  // 仅在测试沙箱里引出检索实例。正式脚本不公开连接和密钥。
+  const observeModel = model => { semantic = model; };
+  panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
+  panelCode = panelCode.replace('return { repair, boundaries, install };', 'observeRepair(repair); $&');
+  const observeRepair = fn => { repair = fn; };
   const startup = () => {
-    vm.runInNewContext(panelCode, { ...win, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
+    vm.runInNewContext(panelCode, { ...win, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
     return win.__heminiPanelRuntime;
   };
   const fetchBefore = win.fetch;
@@ -103,15 +115,31 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const text = data => data.messages.map(m => m.content).join('\n');
   for (const k of ['addon_scene_clock', 'hemini_slate_cot', 'addon_guided_options']) activate(k);
   check(state().config.mode === 'full' && state().config.clean === 'standard' && !state().capture &&
-    state().config.retrieval && ['hooks','world','depth','structured','reconnect'].every(k => state().config[k] === false), '协议默认值与实验功能默认关闭');
+    state().config.retrieval && state().config.hooks && state().config.deepWorld && state().config.memory==='auto' && ['world','depth','structured','reconnect'].every(k => state().config[k] === false), '推荐启用均衡、世界书加深与卡片核对，保留其他实验项关闭');
   const first = run();
   check(latest()?.trusted && !latest()?.preview && state().ledgerSize === 0, '只在收到回复后建立用户快照');
   check(sig(first.messages) === sig(def().map(({ identifier, ...m }) => m)), '普通卡没有额外提示词');
+  const split = latest().metrics.breakdown;
+  check(split.turn > 0 && split.preset > 0 && Object.values(split).reduce((x,y) => x+y,0) === latest().metrics.estimate &&
+    !latest().usage, '拆分本地估算，各来源等于总数，未收到服务端用量时不补零');
+  check(!api.reportUsage({...first}, {prompt_tokens:40}) && !api.reportUsage(first,{prompt_tokens:-1}) &&
+    !api.reportUsage(first,{prompt_tokens:'200'}), '不接收另一个请求、负数或字符串伪造的用量');
+  check(api.reportUsage(first,{usage:{prompt_tokens:900,prompt_tokens_details:{cached_tokens:0},completion_tokens:50,
+    text:'sensitive-field'}}) && latest().usage.cached === 0 && latest().usage.output === 50 &&
+    !sig(state()).includes('sensitive-field'), '服务端明确为零与未提供缓存分开，回包只取数字');
+  check(api.reportUsage(first,{usageMetadata:{promptTokenCount:800,candidatesTokenCount:150,cachedContentTokenCount:650}}) &&
+    latest().usage.cached === 650 && latest().usage.input === 800, '可读取由适配器转交的 Gemini 计数');
+  check(api.reportUsage(first,{input_tokens:100,output_tokens:12,input_tokens_details:{cached_tokens:101}}) &&
+    !('cached' in latest().usage), '缓存超过输入时不显示无效比率');
+  check(api.reportUsage(first,{completion_tokens:40}) && latest().usage.input === 100 && latest().usage.output === 40,
+    '分帧用量覆盖最新值，保留已知的其他字段，不累加');
   check(!sig(state()).includes('蓝色帆布袋') && !sig(state()).includes('本轮') && !sig(ctx.chatMetadata).includes('hemini_protocol'), '不保存原文到诊断、楼层或聊天元数据');
   answer(); ctx.chat.push(user());
   check(state().ledgerSize === 1, '确认收到有正文的回复后才记录快照');
   run();
   check(latest().lcp?.percent === 100 && latest().lcp?.stable && latest().lcp?.first === null && latest().base === 1, '相同请求 100% 前缀与上一用户楼层');
+  check(!latest().usage && !api.reportUsage(first,{prompt_tokens:100}) && !latest().usage,
+    '即使开头完全一样也不当成缓存命中，上一轮用量不能串到本轮');
   answer(); const base = latest().base;
   const custom = def(); custom[1].content = '背着红色帆布袋。';
   const sw = run(custom, { type: 'swipe' });
@@ -251,6 +279,81 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   }
   const captureRows = [...def(), src('capture','<!-- mvu-pi-prompt-capture: request -->')];
   check(run(captureRows, { params: { tools: ext.tools } }).messages.length === 7, '明确标记的变量采集仍然隔离');
+  const captureModel = {model:'mvu-pi-prompt-capture:cafe%2F17',stream:false,tools:[],tool_choice:'none'};
+  const activeId=latest().id;
+  const capture=run(def(),{params:captureModel});
+  check(capture.messages.length===6 && capture.tools===captureModel.tools && capture.tool_choice==='none' &&
+    latest().id===activeId, 'MVU 模型标记隔离，不接管正文、覆盖本轮诊断或重写工具');
+  const mvName='mvu_VariableUpdate_abc-17';
+  const mvTools=[{type:'function',function:{name:mvName,parameters:{type:'object',properties:{delta:{type:'string'}},required:['delta']}}}];
+  const mvParams={tools:mvTools,tool_choice:'required'};
+  const mvRows=[...def(),src('variableTask','变量更新\n use `'+mvName+'` tool to update variables.')];
+  const mvTask=run(mvRows,{params:mvParams});
+  check(mvTask.messages.length===7 && mvTask.tools===mvTools && mvTask.tool_choice==='required' &&
+    latest().id===activeId, '只有匹配变量工具和明确任务时才识别后台请求');
+  // 酒馆助手 generate 不走酒馆的 GENERATION_STARTED。MVU 在后续监听才把 auto 改成 required。
+  const helper = (rows=mvRows, opts={}) => {
+    fire('GENERATION_AFTER_COMMANDS','normal',{},false);
+    return prepare(rows,{begun:true,params:{...mvParams,tool_choice:'auto'},...opts});
+  };
+  const noMvu=helper();
+  check(noMvu.send().messages===noMvu.before,'未加载 MVU 时不认领外部调用');
+  win.Mvu={isDuringExtraAnalysis:()=>true};
+  const extra=helper(), bg=extra.send();
+  check(bg.messages.length===7 && bg.messages.at(-1).content===mvRows.at(-1).content && bg.tools===mvTools &&
+    bg.tool_choice==='auto' && latest().id===activeId, '单独解析只隔离写作规则，保留原工具和变量任务，主诊断不变');
+  for(const request of [helper(def()),helper(mvRows,{bad:true}),helper(mvRows,{mutate:ms=>ms.reverse()}),
+    helper(mvRows,{mutate:ms=>ms.at(-1).content='已替换'}),helper(mvRows,{params:{...mvParams,tools:[...mvTools,...mvTools]}})]) {
+    check(request.send().messages===request.before && latest().id===activeId,'来源不明、混合工具、内容或顺序变更的助手任务原样交还');
+  }
+  api.setConfig({isolate:false});
+  const optedOut=helper();
+  check(optedOut.send().messages===optedOut.before,'关闭隔离后不动变量任务');
+  api.setConfig({isolate:true});
+  const afterTask=helper();
+  delete win.Mvu;
+  check(afterTask.send().messages===afterTask.before,'变量任务已经结束时不沿用标记');
+  win.Mvu={isDuringExtraAnalysis:()=>true};
+  const announce=(id,task,settings={})=>{
+    const item=(depth,content)=>({role:'system',position:'in_chat',should_scan:false,depth,content});
+    fire('js_generation_requested',id,'generate',{generation_id:id,...settings,
+      injects:[item(0,task),item(2,'<past_observe>'),item(1,'</past_observe>')]});
+    return [...def(),src('before','<past_observe>'),history(5,'已下单。'),src('after','</past_observe>'),
+      src('input','更新','user'),src('variableTask',task)];
+  };
+  fire('GENERATION_STARTED','normal',{},false);
+  const overlap=helper(announce('mvu-a',mvRows.at(-1).content,mvParams));
+  const player=prepare(def(),{begun:true});
+  check(overlap.send().messages.length===11 && latest().id===activeId,'并发解析不会拿走已开始的正文回合');
+  player.send();
+  check(latest().id===activeId+1 && latest().trusted,'玩家请求在并发解析之后仍能正确归属');
+  fire('GENERATION_STOPPED','mvu-a');
+  check(!latest().result.stopped,'取消指定的并行变量请求不能停掉正文');
+  fire('js_generation_ended','', 'mvu-a');
+  const variableRows=announce('mvu-b','只更新订单',{json_schema:{name:'mvu_json_patch'}});
+  fire('GENERATION_STARTED','normal',{},false);
+  const structuredTask=helper(variableRows,{params:{stream:false}});
+  const nextPlayer=prepare(def(),{begun:true});
+  check(structuredTask.send().messages.length===11 && latest().id===activeId+1,'助手延迟设置 schema 时仍能按任务与边界核对');
+  nextPlayer.send();
+  check(latest().id===activeId+2 && latest().trusted,'格式化任务与下一轮正文分别绑定');
+  const changedTask=helper([...variableRows.slice(0,-1),src('variableTask','其他任务')],{params:{}});
+  check(changedTask.send().messages===changedTask.before,'仅有变量边界不代表相同任务');
+  const mixedTool=helper(variableRows,{params:{tools:[{function:{name:'weather'}}]}});
+  check(mixedTool.send().messages===mixedTool.before,'其他工具混入后不删写作规则');
+  fire('js_generation_ended','', 'mvu-b');
+  const staleTask=helper(variableRows,{params:{}});
+  check(staleTask.send().messages===staleTask.before,'已结束任务不能重复使用');
+  fire('GENERATION_STOPPED');
+  check(latest().result.stopped,'用户主动停止仍然生效');
+  delete win.Mvu;
+  for(const [rows,params] of [[def(),mvParams],[mvRows,{...mvParams,tool_choice:'auto'}],
+    [[...def(),src('example',mvRows.at(-1).content,'user')],mvParams],
+    [[...def(),src('other',mvRows.at(-1).content.replace('abc-17','other'))],mvParams],
+    [def(),{model:'mvu-pi-prompt-capture:'}],[def(),{model:'a-mvu-pi-prompt-capture:1'}]]) {
+    const req=prepare(rows,{params});
+    check(req.send().messages===req.before && latest().type==='normal','MVU 工具名或正文示例不足以剥离主请求');
+  }
   const emptyString = def(); emptyString.splice(1,0,src('empty',''));
   check(run(emptyString).messages[1].content === '' && latest().trusted, '空字符串同样占据一个来源位置');
   run(def(),{collection:()=>emptyString});
@@ -287,6 +390,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   check(latest().id === latestId && latest().result.received && state().ledgerSize === 1 && state().skipped === 1 &&
     api.reportTransport(nextMain, { reason: 'stop' }), '后台、重复通知和先结束后入楼不切断本轮主回复');
   reset();
+  testDisplay(check,repair);
+  testLayers({check,reset,state,latest,api,ctx,def,src,fire,run,text,packet,card});
   const beforeChat = sig(ctx.chat);
   const originalRules = sig(oai.extensions.regex_scripts);
   const wiRows = def(); wiRows.splice(2, 0, src('worldInfoBefore', '常驻线索\n临时线索'));
@@ -366,7 +471,9 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const hookRows = def();
   hookRows[2].content = '<!-- hemini:think:20:时节 -->检查天气<!-- /hemini:think -->\n<<<|catgodml|registerThinkingStep:4:位置:看门口>>>';
   hookRows[4].content = 'registerThinkingStep:1:用户:不应注入';
-  check(!run(hookRows).messages.at(-1).content.includes('看门口'), '未授权卡片核对项不改变提示词');
+  check(run(hookRows).messages.at(-1).content.includes('看门口'), '默认识别卡片核对项');
+  api.setConfig({ hooks: false });
+  check(!run(hookRows).messages.at(-1).content.includes('看门口'), '手动关闭卡片核对项不改变提示词');
   api.setConfig({ hooks: true });
   const hookText = run(hookRows).messages.at(-1).content;
   check(sig(latest().hooks) === '[4,20]' && hookText.endsWith('位置 · 看门口\n时节 · 检查天气') && !hookText.includes('不应注入'),
@@ -508,6 +615,33 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   run(sameWire);
   check(latest().lcp.percent === 100 && !latest().lcp.stable, '消息相同但历史起点改变，不能报告前部稳定');
   reset();
+  run();
+  const order = ai('订单已记下。<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>');
+  win.Mvu={events:{BEFORE_MESSAGE_UPDATE:'mag_before_message_update'}};
+  order.swipe_id=1;
+  order.variables=[{stat_data:{cups:'不显示变量值'}}];
+  ctx.chat.push(order);
+  fire('CHARACTER_MESSAGE_RENDERED',2);
+  check(!latest().result.received,'MVU 无类型重绘不能冒充收件');
+  fire('MESSAGE_RECEIVED',2,'normal');
+  fire('CHARACTER_MESSAGE_RENDERED',2,'normal');
+  check(latest().result.variableBlock==='received' && !latest().result.variableRecord,
+    '收到变量块不表示第二个候选已有变量，不能借用前一个候选的状态');
+  order.variables.push({stat_data:{cups:'不显示变量值'}});
+  fire('mag_before_message_update',{message_id:2,swipe_id:0});
+  fire('mag_before_message_update',{message_id:0,swipe_id:1});
+  fire('CHARACTER_MESSAGE_RENDERED',2);
+  check(latest().result.variableRecord && !sig(state()).includes('不显示变量值'),'重绘后能读到本候选记录，诊断不含变量值');
+  check(latest().result.variableProcessing===false,'继承初始值、其他楼层或候选的回写不能作为本次处理证据');
+  fire('mag_before_message_update',{message_id:2,swipe_id:1,variables:{stat_data:{x:'不显示变量值'}}});
+  fire('CHARACTER_MESSAGE_RENDERED',2);
+  check(latest().result.variableProcessing===true && !sig(state()).includes('不显示变量值'),'同楼同候选才记录处理信号，忽略变量内容');
+  delete win.Mvu;
+  reset();run();answer('<think>范例 <UpdateVariable>不会计入</UpdateVariable></think>这是正文。');
+  check(!latest().result.variableBlock && !latest().result.variableRecord,'思考里的标签不算变量指令');
+  reset();run();answer('门开了。<UpdateVariable>未完');
+  check(latest().result.variableBlock==='incomplete' && latest().result.bodyPresent,'变量块缺尾时保留已有正文并提示');
+  reset();
   run(); answer('正文仍在。<clock>' + '｜'.repeat(64000) + '末尾');
   check(latest().result.bodyPresent && latest().result.malformed.includes('clock'), '大量重复分隔符且缺少结束标记也不会卡住回复或吞掉已有正文');
   const normalReply = clock + '\n茶端来了。\n<options>喝茶</options>';
@@ -536,6 +670,10 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   await signal(null, 'missing_optional', '只有正文也能继续。');
   await signal(null, 'malformed_output', '<think>尚未闭合\n' + clock + '\n门开了。');
   check(latest().result.bodyPresent, '未闭合思考后的清晰正文仍然存在');
+  await signal(null,'malformed_output','<think>旧标记\n<now_plot>雨停了。</now_plot>');
+  check(latest().result.bodyPresent && latest().result.malformed.includes('think'),
+    '残缺标记照常诊断，已恢复正文仍可识别');
+
   await signal(null, 'possible_refusal', '抱歉，我无法继续这个任务。');
   await signal(null, 'possible_refusal', 'I’m sorry, but I cannot assist with that request because more information is needed.');
   check(!latest().result.apologyOnly, '含原因的英文说明只提示，不给自动重试授权');
@@ -605,6 +743,111 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     src('newMainChat', '对话开始'), history(1, '第一句。'), history(2, '第二句。', 'user'),
     history(3, '第三句。'), history(4, '第四句。', 'user'), ...fixed.map(builtin), builtin('hemini_dynamic_guard')];
   const origSettings = sig(oai);
+  {
+    const stamp=JSON.stringify(oai);
+    const a='展馆甲在东街。', b='档案乙在右手。', c='今天下雨了。';
+    const v=(id,type,body)=>card(id,{type,required:true,levels:{brief:body,standard:body,full:body}});
+    const sendCards=entries=>packet(entries);
+    const duplicateCount=d=>text(d).split(a).length-1;
+    const initial=ctx.extensionPrompts;
+    for (const cfg of [{},{world:true},{worldDelta:true},{world:true,worldDelta:true},{worldDelta:true,pluginSplit:true,stableCache:true}]){
+      reset();api.setConfig(cfg);
+      const activated=[a,b].map((content,i)=>({content,world:'画室',uid:i,order:i+10,constant:false,role:0,position:0}));
+      const wi=sequence();wi.splice(2,0,src('worldInfoBefore',a+'\n'+b));
+      const wiOnly=run(wi,{entries:activated,params:pg});
+      const both=run(wi,{entries:activated,params:pg,packet:sendCards([v('甲','place',a),v('乙','item',b),v('丙','event',c)])});
+      check(duplicateCount(wiOnly)===1 && duplicateCount(both)===1 && latest().context.stats.present===2 && text(both).includes(c),'合并世界书逐条去重且不漏掉新条目 '+JSON.stringify(cfg));
+    }
+    for (const flag of [false,true]){
+      reset();api.setConfig({pluginSplit:flag});
+      ctx.extensionPrompts={'4_vectors_data_bank':{value:a+'\n'+b,role:0,position:0}};
+      const both=def();both.splice(1,0,src('vectorsDataBank',a+'\n'+b));
+      const d=run(both,{packet:sendCards([v('甲','place',a),v('乙','item',b),v('丙','event',c)])});
+      check(duplicateCount(d)===1 && latest().context.stats.present===2 && text(d).includes(c),'插件核对后只发送一次 '+flag);
+    }
+    if (initial===undefined)delete ctx.extensionPrompts;else ctx.extensionPrompts=initial;
+    reset();
+    const duplicate=run(def(),{packet:sendCards([v('甲','place',a),v('乙','item',a)])});
+    check(duplicateCount(duplicate)===1,'同来源不同编号且三个档位原文完全相同只发一次');
+    for(const prefix of [false,true]){
+      reset();api.setConfig({prefix,stableCache:true,worldDelta:true});
+      const event=[{content:a,world:'画室',uid:1,order:15,constant:false,role:0,position:0}];
+      const reports=[];
+      for(const active of [false,true,false]) {
+        const req=sequence();
+        if(active)req.splice(2,0,src('worldInfoBefore',a));
+        const d=run(req,{entries:active?event:[],params:pg});
+        reports.push({active,fixed:latest().prefixed||0,worldMoved:latest().moved,lcp:latest().prefixMatch?.common,tot:d.messages.length});
+      }
+      check(reports.every(r=>r.fixed===0) && reports[1].worldMoved===1 && reports.slice(1).every(r=>r.lcp>=8),'增量世界书开关前后固定规则不跳位 '+prefix);
+    }
+    check(stamp===JSON.stringify(oai),'合并去重不改玩家设置');reset();
+  }
+
+  {
+    reset();
+    const rule = prompt(fixed[0]), original = rule.content;
+    const base = run(sequence(), {params:pg});
+    check(base.messages.some(m=>m.content===original) && !latest().words, '原有玩家默认沿用 1700～2400 的完整原文');
+    check(original.includes('1,968 字') && !original.includes('弹性区间'),'默认 2400 字在 1968 字收笔提醒');
+    api.setConfig({wordMin:600,wordMax:1000});
+    const short=run(sequence(),{params:pg});
+    const ruleText=short.messages.find(m=>m.content?.includes('<length_target>')).content;
+    check(ruleText.includes('600～1,000 字') && ruleText.includes('820 字') &&
+      !/弹性区间|2,400|2,000/.test(ruleText) && ruleText.endsWith('</length_target>') &&
+      short.max_tokens===pg.max_tokens,'短篇区间保留标签和输出额度，按上限提前提醒');
+    api.setConfig({wordMin:3500,wordMax:4500});
+    const config = api.getConfig();
+    check(config.wordMin===3500 && config.wordMax===4500 && storage.get('hemini-protocol-cfg-v1')?.includes('4500'),
+      '玩家选择只存本机，不改预设出厂文本');
+    for (const type of ['normal','regenerate','swipe','continue']) {
+      const req = prepare(sequence(), {type,params:pg});
+      const data = req.send(), changed=data.messages.filter((m,i)=>m!==req.before[i]);
+      check(changed.length===1 && changed[0].role==='system' && changed[0].content.includes('3,500～4,500') &&
+        changed[0].content.includes('写到约 4,500 字') && !/2,400|2,000|三四千/.test(changed[0].content) &&
+        data.max_tokens===pg.max_tokens && rule.content===original && latest().words?.target===4000,
+        type+' 只调整本次请求里的篇幅规则，保留其余消息、原始规则和 Token 配额');
+    }
+    check(!text(run(sequence(),{type:'quiet'})).includes('3,500'), '后台任务不加正文篇幅');
+    for (const mode of ['lite','full']) {
+      api.setConfig({mode});
+      check(text(run(sequence(),{params:pg})).includes('3,500～4,500'),mode+' 下继续使用个性篇幅');
+    }
+    api.setConfig({mode:'off'});
+    check(text(run(sequence())).includes(original),'原生模式不替换字数');
+    api.setConfig({mode:'full'});
+    ctx.promptManager.overriddenPrompts=[fixed[0]];
+    check(text(run(sequence())).includes(original),'用户或插件已经覆盖规则时不改');
+    delete ctx.promptManager.overriddenPrompts;
+    rule.content += '自定义页尾';
+    check(text(run(sequence())).includes(original+'自定义页尾'),'用户改过篇幅原文则原样保留');
+    rule.content=original;
+    activate(fixed[0],false);
+    check(text(run(sequence())).includes(original),'篇幅开关关闭后不改写意外残留的规则');
+    activate(fixed[0]);
+    api.setConfig({prefix:true});
+    check(text(run(sequence(),{params:pg})).includes('3,500～4,500') && latest()?.prefixed===fixed.length,
+      '玩家篇幅不影响固定规则前移');
+    const small=run(sequence(),{params:{...pg,max_tokens:2048}});
+    check(small.max_tokens===2048 && latest().notes.some(s=>s.includes('3500～4500')) && !latest().notes.some(s=>s.includes('2000 字')),
+      '低额度诊断使用实际自选范围，不代改输出额度');
+    check(latest().words.max === 1365 && api.getConfig().wordMax===4500 && small.max_tokens===2048,
+      '额度较低时只临时缩小本轮目标，保留玩家偏好');
+    api.setConfig({wordMin:7000,wordMax:8000,wordLinked:true});
+    const lowCap=run(sequence(),{params:pg});
+    check(latest().words.max===5461 && latest().words.min===4461 && api.getConfig().wordMin===7000 &&
+      text(lowCap).includes('4,461～5,461'),'输出额度临时降低时尽量保留已锁差值');
+    api.setConfig({wordMin:8000,wordMax:8000,wordLinked:true});
+    check(text(run(sequence(),{params:{...pg,max_tokens:65535}})).includes('8,000～8,000') &&
+      latest().words.target===8000,'相同上下限得出单一目标');
+    check(api.setConfig({wordMin:3000,wordMax:20001}).wordMax===2400,'损坏的超限设置不进入请求');
+    for (const n of [0,-1,4.5,'1e4',null,Number.MAX_SAFE_INTEGER+1,5000]) {
+      const saved=api.setConfig({wordMin:n,wordMax:4000});
+      check(saved.wordMin===1700 && saved.wordMax===2400,'无效的旧存储值回到原版区间 '+n);
+    }
+    reset();
+    check(sig(base.messages)===sig(run(sequence(),{params:pg}).messages),'恢复默认后全包精确复原');
+  }
   const clockRule = prompt('addon_scene_clock'), clockBody = clockRule.content;
   const inBackground = () => text(run(def(), { type: 'quiet' }));
   check(!inBackground().includes(clockBody), '内置规则能在后台单独隔离');
@@ -620,7 +863,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   activate('addon_scene_clock');
   for (const type of ['normal', 'regenerate', 'swipe']) {
     reset(); api.setConfig({ prefix: true });
-    const p = prepare(sequence(), { params: pg, type }), old = p.before.slice();
+    const params = type==='normal' ? pg : {...pg,model:'another',chat_completion_source:type==='swipe'?'openai':'custom'};
+    const p = prepare(sequence(), { params, type }), old = p.before.slice();
     const next = p.send().messages;
     const order = [...old.slice(0, 3), ...old.slice(8, -1), ...old.slice(3, 8), old.at(-1)];
     check(latest().prefixed === fixed.length && order.length === next.length &&
@@ -630,7 +874,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   for (const [label, options, config, edit] of [
     ['手动关闭', {}, { prefix: false }], ['兼容模式', {}, { mode: 'lite' }],
     ['世界书分流', {}, { world: true }], ['深度重排', {}, { depth: true }],
-    ['并非 PG', { params: { model: 'another' } }], ['其他渠道', { params: { chat_completion_source: 'openai' } }],
+    ['自定义合并消息', { params: { custom_prompt_post_processing: 'merge' } }],
     ['非流式', { params: { stream: false } }], ['小预算', { params: { max_tokens: 4096 } }],
     ['自定义停止词', { params: { stop: ['截止'] } }], ['工具', { params: { tools: [] } }],
     ['手动续写', { type: 'continue' }], ['后台触发', { automatic: true }],
@@ -667,10 +911,54 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     fire('CHAT_CHANGED');
   };
   const sample = JSON.stringify({ volume_summary: '窗前拾起一封信。', ledger: { timePlace: '周三', promises: '去海边' } });
+  await testTurnState({api,se,ctx,win,fire,run,answer,latest,reset,makeLongChat,sample,check});
   const summary = () => ctx.chatMetadata.hemini_summary;
   const archive = () => extPrompts.hemini_memory_summary;
   const countHidden = () => ctx.chat.filter(m => m.is_system).length;
   const preserved = () => !countHidden() && !summary()?.volumes.length && !archive();
+  {
+    const before=oai.openai_max_tokens;
+    makeLongChat();
+    oai.openai_max_tokens=65535;
+    ctx.chat.splice(9);
+    se.updateCfg({autoEnabled:true,batchSize:12});
+    api.setConfig({wordMin:6000,wordMax:8000});
+    let calls=0;
+    ctx.generateRaw=async()=>{calls++;return sample};
+    const short=await se.summarizeNow(true);
+    check(!short.ok&&!calls&&se.getBadge().autoThreshold===16000,'字数上限高但旧消息很短时不提前付费');
+    ctx.chat[2].mes='水'.repeat(8000);
+    ctx.chat[4].mes='山'.repeat(8000);
+    activate('hemini_word_count_2000',false);
+    check(se.getBadge().autoThreshold===24000 && !se.getBadge().autoReady,'关掉篇幅恢复默认自动总结条件');
+    activate('hemini_word_count_2000');
+    check(se.getBadge().autoReady && se.getBadge().batchCount===4 && se.getBadge().batchSize===12,'两条八千字旧回复加玩家发言即可提前成卷');
+    const done=await se.summarizeNow(true);
+    check(done.ok && calls===1 && countHidden()===4 && !ctx.chat[0].is_system && ctx.chat.slice(-4).every(m=>!m.is_system),
+      '只归档整楼一次，保留原有开场和最近消息');
+    makeLongChat();
+    ctx.chat.splice(9);
+    ctx.chat[2].mes='前'.repeat(18000);
+    ctx.chat[3].mes='后'.repeat(7000);
+    check(se.getBadge().autoReady && se.getBadge().batchCount===2 && se.getBadge().pendingCount===4,
+      '下一整楼超出 24000 字时不等待满条数，不跳楼补位');
+    if(before===undefined)delete oai.openai_max_tokens;else oai.openai_max_tokens=before;
+  }
+  makeLongChat();
+  se.updateCfg({autoEnabled:true});
+  ctx.chat.push(ai('测试变量的回复。'));
+  const tailId=ctx.chat.length-1;
+  const autoIds=()=>[...timers].filter(([,t])=>t.ms===1500).map(([id])=>id);
+  fire('CHARACTER_MESSAGE_RENDERED',tailId);
+  check(!autoIds().length,'单独重绘变量面板不会发起自动总结');
+  fire('MESSAGE_RECEIVED',tailId,'normal');
+  fire('CHARACTER_MESSAGE_RENDERED',tailId,'normal');
+  const scheduled=autoIds();
+  fire('CHARACTER_MESSAGE_RENDERED',tailId);
+  fire('CHARACTER_MESSAGE_RENDERED',2);
+  check(scheduled.length===1 && sig(scheduled)===sig(autoIds()),'正常收件只安排一次总结，MVU 重绘不延后也不重启计时');
+  fire('CHAT_CHANGED');
+  check(!autoIds().length,'切换聊天清除原自动总结任务');
   makeLongChat();
   let cleanedTranscript;
   ctx.chat[1].mes = '窗台<UpdateVariable>' + '值'.repeat(25000) + '</UpdateVariable><StatusPlaceHolderImpl/>';
@@ -790,6 +1078,10 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   ctx.chat.push(user()); run(); answer('聊天记录里有这一段。');
   check(latest().result.classification === 'render_loss' && ctx.chat.at(-1).mes === '聊天记录里有这一段。', '显示层空白时只报疑似隐藏，不改原始楼层');
   win.document.querySelector = originalQuery;
+  await testLongMemory({ api, ctx, se, oai, check, reset, src, def, run, prepare, fire, answer, history,
+    latest, text, sig, state, user, ai, extPrompts, packet, card });
+  const { testRetrievalGuard } = await import('./retrieval-guard.mjs');
+  await testRetrievalGuard({ api, ctx, win, check, reset, prepare, fire, latest, packet, card, semantic, advance });
   // 负载基准。使用真实构建产物和事件路径，打印分位数，避免把机器调度抖动当作逻辑失败。
   const bench = (title, n, chars, context = null) => {
     const times = [], list = def();
@@ -815,8 +1107,10 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   check(listenerCount() === once, '同一个运行实例重复启动也不会重复监听');
   if (preset.function_calling) {
     check(api.getConfig().toolContext === false, '未见净收益的世界书工具通道默认关闭');
+    check(api.getConfig().toolSession === true, '分层对话默认开启');
+    check(api.getConfig().toolHistory === false, '对话配对只在玩家主动选择后使用');
     check(typeof api.getConfig().toolForms === 'boolean', '工具正文提供开场表单开关');
-    api.setConfig({ toolBody: false, toolForms: false, toolContext: true, forwardEffort: true });
+    api.setConfig({ toolBody: false, toolForms: false, toolContext: true, forwardEffort: true, toolSession:false, hooks:false, deepWorld:false, memory:'all' });
   } else {
     storage.set('hemini-protocol-cfg-v1', '{');
     api.setConfig({ budget: 960 });
@@ -829,6 +1123,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   rt = startup(); api = rt.getProtocol();
   if (preset.function_calling) check(api.getConfig().toolBody === false && api.getConfig().toolForms === false && api.getConfig().toolContext === true && api.getConfig().forwardEffort === true,
     '重新加载后仍保留四项独立选择');
+  if (preset.function_calling) check(!api.getConfig().toolSession && !api.getConfig().hooks &&
+    !api.getConfig().deepWorld && api.getConfig().memory==='all', '新默认不覆盖已保存的关闭和完整档');
   check(styles() === 1, '设置脚本热重载不会残留上一份样式');
   check(listenerCount() === once && win.fetch === fetchBefore && !oldAPI.offerContext([{}], packet([])), '热重载无重复监听、不接管 fetch、旧接口失效');
   run(); check(state().records.length === 1, '重新加载只生成一份记录');

@@ -43,7 +43,8 @@ const AstraContext = (() => {
         free -= overhead + r.estimate;
       }
     }
-    return { existing, budget: Math.min(cap, Math.max(0, Math.floor(free))) };
+    free = Math.max(0, Math.floor(free));
+    return { existing, free, budget: Math.min(cap, free), overhead };
   }
 
   // 普通卡作者可在卡的扩展字段里明确声明公共资料。此入口不读聊天变量，
@@ -55,11 +56,10 @@ const AstraContext = (() => {
     return { schema: 1, source: pack.source, entries: pack.entries };
   }
 
-  function plan(packets, { input = '', recent = '', budget = 2048, limit = 32, hints = [], existing = new Set() } = {}) {
+  function candidates(packets, { input = '', recent = '', budget = 2048, hints = [], ranked } = {}) {
     input = String(input).slice(-8192);
     recent = String(recent).slice(-4096);
     budget = clampNum(budget, 0, 8192, 1, 0);
-    limit = clampNum(limit, 0, 64, 1, 0);
     const pool = new Map(), hits = new Set(), rankedHints = new Set(hints.slice(0, 64));
     const stats = { candidates: 0, excluded: 0, merged: 0, omitted: 0, budget, used: 0, clipped: false, limited: false, present: 0 };
     let order = 0;
@@ -95,7 +95,7 @@ const AstraContext = (() => {
         bonus(e.changed === true, 35, '状态更新');
         bonus(seen, 20, '近期出现');
         bonus(rankedHints.has(key), 12, '可选检索');
-        const row = { key, name, source: pack.source, id: e.id, type: types.includes(e.type) ? e.type : 'rule',
+        const row = { key, name, variant:e.variant || '', source: pack.source, id: e.id, type: types.includes(e.type) ? e.type : 'rule',
           required: e.required === true, direct, levels, score, why, links: tags(e.relations), order: order++ };
         const old = pool.get(key);
         if (!old) { pool.set(key, row); continue; }
@@ -111,17 +111,40 @@ const AstraContext = (() => {
     }
     const rows = [...pool.values()];
     for (const row of rows) {
+      const pick = ranked?.get('c/' + row.key);
+      if (pick && pick.stamp === heminiStamp(row.levels.find(Boolean).slice(0, 1400))) {
+        row.score += pick.bonus;
+        row.why.push(pick.reason);
+      }
       if (row.links.some(id => hits.has(row.source + '/' + id))) {
         row.score += 30; row.why.push('关联人物或事件');
       }
     }
     rows.sort((a, b) => b.score - a.score || a.order - b.order);
+    return { rows, stats };
+  }
+
+  function plan(packets, options = {}) {
+    const { rows, stats } = candidates(packets, options);
+    const { budget } = stats, { existing = new Set() } = options;
+    const limit = clampNum(options.limit ?? 32, 0, 64, 1, 0);
     // 两次分配。先保住必要项和同场短档，再把余量给焦点人物、约定、物品等。
-    const chosen = [];
+    // 只有核对过原插件、且每一行都完整命中可见卡片资料的组合才能拆分。
+    if (options.bundles?.length) {
+      const allowed=new Set(rows.flatMap(r=>r.levels).filter(Boolean));
+      for (const text of options.bundles) {
+        const parts=text.split('\n');
+        if (parts.length<=512 && parts.every(t=>allowed.has(t))) for (const part of parts) existing.add(part);
+      }
+    }
+    const chosen = [], profiles = new Set();
     const size = s => cost(s) + 1;
     for (const row of rows) {
       // 一条世界书已由原生渠道整条发出时，无需再选另一个档位重发。
       if (row.levels.some(t => t && existing.has(t))) { stats.present++; continue; }
+      // 只有各档内容都一致时才可提前合并，不能因两个同名人物的短档相同丢掉长档差异。
+      const profile=JSON.stringify([row.variant,row.levels]);
+      if (profiles.has(profile)) { stats.merged++; continue; }
       // 字符较少的档位未必更省预算。相同用量时优先较低档，升级留给下一轮分配。
       let shortest = -1, amount = Infinity;
       for (let i = 0; i < row.levels.length; i++) {
@@ -135,6 +158,7 @@ const AstraContext = (() => {
         stats.omitted++; continue;
       }
       stats.used += amount;
+      profiles.add(profile);
       chosen.push({ ...row, level: shortest, amount });
     }
     let focal = 0;
@@ -150,12 +174,18 @@ const AstraContext = (() => {
         row.amount = n; row.level = l; break;
       }
     }
-    chosen.sort((a, b) => a.order - b.order);
+    const sent=new Set();
+    const unique=chosen.filter(row=>{
+      const text=row.variant+'\n'+row.levels[row.level];
+      if (!sent.has(text)) { sent.add(text); return true; }
+      stats.used-=row.amount; stats.merged++; return false;
+    });
+    unique.sort((a, b) => a.order - b.order);
     return {
       // 只交付作者明确提供的原文。缺失的档位不自动改写或截断。
-      content: chosen.map(row => row.levels[row.level]).join('\n'),
-      cards: chosen.map(row => ({ key: row.key, name: row.name, type: row.type, level: names[row.level],
-        score: row.score, reasons: row.why, cost: row.amount })), stats,
+      content: unique.map(row => row.levels[row.level]).join('\n'),
+      cards: unique.map(row => ({ key: row.key, name: row.name, type: row.type, level: names[row.level],
+        score: row.score, reasons: row.why, cost: row.amount, text: row.levels[row.level] })), stats,
     };
   }
 
@@ -194,5 +224,5 @@ const AstraContext = (() => {
     if (/<(?:UpdateVariable|StatusPlaceHolderImpl)\b/i.test(content)) return '变量或状态';
     return '';
   }
-  return { plan, fromCard, thinking, sourceTag, cost, room, outputLimit };
+  return { plan, candidates, fromCard, thinking, sourceTag, cost, room, outputLimit };
 })();

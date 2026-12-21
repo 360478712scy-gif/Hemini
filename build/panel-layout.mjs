@@ -40,5 +40,22 @@ export function applyLayout(pc) {
   replace(close, '      \'<button type="button" class="lab-find" data-act="find" aria-label="查找设置">\' + svgIcon(\'find\') + \'<span>查找设置</span></button>\' +\n' + close);
   section('function renderBanner()', 'async function commitSave()', view);
   section('function handleAction(act)', '// ── 加载状态并打开', events);
+  // 与其他非即时设置共用保存、丢弃、关窗确认。只有字数变动时无需重写酒馆预设。
+  replace('  const extraBdsm = bdsmPrefChanged ? 1 : 0;',
+    "  const wordsChanged = HeminiWords.changed(saved.words, draft.words);\n" +
+    "  if (wordsChanged) dirtyTabs.add('style');\n" +
+    "  const extraBdsm = bdsmPrefChanged ? 1 : 0;");
+  replace(' + extraBdsm;', ' + extraBdsm + Number(wordsChanged);');
+  replace('regexes, bdsmPrefChanged, count, dirtyTabs', 'regexes, bdsmPrefChanged, wordsChanged, count, dirtyTabs');
+  replace('  renderAll({ keepScroll: false });\n} catch (err)',
+    '  saved.words = HeminiWords.fields(externalProtocol?.getConfig());\n' +
+    '  draft.words = { ...saved.words };\n  renderAll({ keepScroll: false });\n} catch (err)');
+  replace('  if (diff.count === 0) return true;',
+    '  if (diff.count === 0) return true;\n  if (diff.wordsChanged && !validateWords()) return false;');
+  replace('    if (diff.bdsmPrefChanged) {',
+    '    if (diff.wordsChanged) {\n' +
+    '      const updated = externalProtocol.setConfig(wordStatus().patch);\n' +
+    '      draft.words = HeminiWords.fields(updated);\n    }\n    if (diff.bdsmPrefChanged) {');
+  replace('      bdsmPref: draft.bdsmPref,', '      bdsmPref: draft.bdsmPref,\n      words: { ...draft.words },');
   return pc;
 }

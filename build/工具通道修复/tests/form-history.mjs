@@ -14,7 +14,7 @@ export const opening = [
     ';function transfer(v){document.getElementById("send_textarea").value=v;}</script>',
   '</body></html>',ticks,
 ].join('\n');
-export function checkFormHistory({fixture, assert, channel}) {
+export function checkFormHistory({fixture, assert, channel, checkSession, pairFixture}) {
   function make(depthCount=0) {
     const x=fixture(), {ctx,data,draft,turn,config}=x;
     config.toolForms=true;
@@ -44,6 +44,47 @@ export function checkFormHistory({fixture, assert, channel}) {
     x.snap.wire=new Uint8Array([1,2]);
     return {...x,page,input,source,marker,rules};
   }
+  checkSession({assert,pairFixture,make,submission,worldText});
+  // 精简无需工具、流式、PG 或世界书。除已核实的开场之外，每条消息均应保留原对象。
+  for (const provider of ['custom','openai','makersuite','vertexai','openrouter','claude']) {
+    for (const withBook of [true,false]) for(const stream of [true,false]){
+      const x=make(1), {ctx,data,draft,turn,config,page,source}=x;
+      Object.assign(data,{chat_completion_source:provider,model:'example-model',stream});
+      turn.pgStream=false;
+      config.toolBody=stream;
+      if(!withBook) {
+        data.messages.splice(data.messages.indexOf(source),1); draft.worlds=[];
+        delete ctx.extensionPrompts.customDepthWI_0_1;
+      }
+      const original=data.messages, first=original.indexOf(page), saved=structuredClone(ctx.chat);
+      x.attach();
+      assert(turn.report.channel.form && !x.snap.toolBody && !data.tools && !data.tool_choice,provider);
+      assert.equal(data.messages.length,original.length);
+      assert(original.every((m,i)=>i===first || data.messages[i]===m));
+      assert.equal(data.messages[first].role,'assistant');
+      assert(!/<(?:style|script)>/.test(data.messages[first].content));
+      assert(original[first].content.includes('<script>'));
+      assert(!JSON.stringify(turn.report.preview).includes('蓝色'));
+      assert.deepEqual(ctx.chat,saved);
+    }
+  }
+  for(const mutate of [x=>x.config.toolBody=false,x=>x.ctx.chatCompletionSettings.function_calling=false,
+    x=>x.data.model='pg-gemini-4-hydrogen']){
+    const x=make();mutate(x);x.attach();
+    assert(x.turn.report.channel.form && !x.data.messages.some(m=>m.role==='tool'));
+    assert(!JSON.stringify(x.data.messages).includes('<script>'));
+    x.stream.abortController.abort();
+  }
+  for(const mutate of [x=>x.data.tools=[],x=>x.data.messages[0].content=[{type:'text',text:'测试'}],
+    x=>x.draft.pins.delete(x.input), x=>x.turn.report.trusted=false, x=>x.turn.type='continue',
+    x=>x.data.response_format={type:'json_object'}, x=>x.ctx.groupId=0,x=>x.config.toolForms=false,
+    x=>x.ctx.chat[1].mes='只是问候',x=>x.input.content='手动发言',x=>x.turn.report.mode='lite']){
+    const x=make();x.turn.pgStream=false;x.data.model='local';mutate(x);
+    const orig=x.data.messages;x.attach();
+    assert.equal(x.data.messages,orig,String(mutate));
+    assert(!x.turn.report.channel.form);
+  }
+  console.log('表单原位精简覆盖 6 种连接、流式和非流式、有无世界书、关闭函数调用与原路回退。');
   for (const depthCount of [0,1,4]) for (const type of ['normal','swipe','regenerate']) {
     const x=make(depthCount), {data,draft,ctx,config,turn,stream}=x;
     turn.type=stream.type=type;
@@ -89,6 +130,23 @@ export function checkFormHistory({fixture, assert, channel}) {
     stream.abortController.abort();
     assert(!Object.hasOwn(stream,'generate'));
   }
+  // MVU 既可早于设置面板过滤开场，也可晚于它。两种顺序均不得修改原楼或玩家提交。
+  for (const depth of [0,4]) {
+    const x=make(depth), tail='\n\n<StatusPlaceHolderImpl/>';
+    const saved=x.ctx.chat[0].mes+tail;
+    x.ctx.chat[0].mes=x.ctx.chat[0].swipes[0]=saved;
+    x.draft.pins.get(x.page).text=x.page.content+tail;
+    x.page.content+='\n';
+    const before=structuredClone(x.data.messages);
+    x.attach();
+    assert.equal(x.turn.report.channel.form,true,'MVU 去掉末尾占位后仍配对');
+    assert.equal(x.ctx.chat[0].mes,saved);
+    assert.equal(x.ctx.chat[0].swipes[0],saved);
+    assert.deepEqual(x.data.messages.slice(0,2+depth),before.slice(0,2+depth));
+    assert.equal(JSON.parse(x.data.messages[4+depth].content).user_input,submission);
+    assert(!JSON.stringify(x.data.messages).includes('StatusPlaceHolderImpl'));
+    x.stream.abortController.abort();
+  }
   const changeInput=(x,msg)=>{
     x.input.content=x.ctx.chat[1].mes=x.draft.pins.get(x.input).text=msg;
   };
@@ -101,7 +159,7 @@ export function checkFormHistory({fixture, assert, channel}) {
     x=>x.draft.pins.get(x.marker).id='thirdParty',x=>x.draft.pins.get(x.page).id='chatHistory-0',
     x=>x.draft.pins.get(x.page).role='user',x=>x.draft.pins.get(x.source).text='外部来源',
     x=>x.draft.pins.get(x.input).text='外部发言',x=>x.draft.packets=[{}],x=>x.draft.worlds=[],
-    x=>x.ctx.extensionPrompts.customDepthWI_0_1.depth=1,x=>x.data.model='pg-gemini-4-hydrogen',
+    x=>x.ctx.extensionPrompts.customDepthWI_0_1.depth=1,
     x=>x.ctx.chat[0].is_system=true,x=>x.ctx.chat[0].is_user=true,x=>x.ctx.chat[0].swipe_id=1,
     x=>x.ctx.chat[1].extra={media:[{type:'image'}]},x=>x.ctx.chat[0].extra={media:[{type:'file'}]},
     x=>x.ctx.chat.push({mes:'别楼'}),x=>x.ctx.chat[1].mes='临时改字',x=>x.input.name='额外姓名',
@@ -130,6 +188,9 @@ export function checkFormHistory({fixture, assert, channel}) {
     x=>Object.defineProperty(x.data,'messages',{writable:false}),
   ];
   const skipDepth=[
+    x=>{x.draft.pins.get(x.page).text+='\n<StatusPlaceHolderImpl/>';x.page.content+='改动';},
+    x=>{x.draft.pins.get(x.page).text=x.page.content.replace('<head>','<head>\n<StatusPlaceHolderImpl/>');},
+    x=>{x.draft.pins.get(x.page).text+='\n<UpdateVariable>保留</UpdateVariable>';},
     x=>x.draft.pins.delete(x.marker),x=>x.draft.pins.get(x.marker).id='thirdParty',
     x=>x.draft.pins.get(x.marker).role='assistant',x=>x.marker.content='会话已改变',
     x=>x.draft.pins.delete(x.rules[1]),x=>x.draft.pins.get(x.rules[1]).role='user',

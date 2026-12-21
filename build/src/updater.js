@@ -275,6 +275,12 @@ const updaterEngine = (() => {
     const localPrompts = Array.isArray(localPreset && localPreset.prompts)
       ? localPreset.prompts
       : (Array.isArray(localOai && localOai.prompts) ? localOai.prompts : []);
+    // 面板只动态渲染本版原厂篇幅。玩家在酒馆手写的同名正文也应跨后续升级保留。
+    const wordId='hemini_word_count_2000';
+    const localWord=localPrompts.find(p=>p?.identifier===wordId);
+    const remoteWord=remotePrompts.find(p=>p?.identifier===wordId);
+    if (remoteWord && typeof localWord?.content==='string' && !HeminiAdvanced.factoryText(localWord))
+      remoteWord.content=localWord.content;
     const customPrompts = [];
     for (const lp of localPrompts) {
       if (lp && lp.identifier && !remotePromptIds.has(lp.identifier)) {

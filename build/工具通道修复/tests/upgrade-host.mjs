@@ -24,7 +24,7 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   });
   assert.deepEqual(updated,{ok:true,version:ver});
   assert.deepEqual(seen,['manifest.json','Hemini-'+ver+'.json']);
-  const shouldEnable = from !== '1.1.1';
+  const shouldEnable = ['1.0.1', '1.1.0'].includes(from);
   await page.waitForFunction(([ver,enabled]) => window.__heminiPanelRuntime?.getUpdater()?.getState().version === ver &&
     document.querySelector('#openai_function_calling')?.checked === enabled, [ver,shouldEnable], {timeout:12000});
   const expected=[ver,shouldEnable,shouldEnable,shouldEnable];
@@ -35,6 +35,9 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   assert.deepEqual(levels(saved),levels(initial));
   assert(levels(target).every(items=>items.length===0));
   assert.equal(saved.temperature,initial.temperature);
+  assert.equal(saved.prompts.find(p=>p.identifier==='hemini_pov_dual')?.enabled,false);
+  for(const po of saved.prompt_order)
+    assert.equal(po.order.find(i=>i.identifier==='hemini_pov_dual')?.enabled,false);
   assert(saved.prompts.some(p=>p.identifier==='hm_custom_upgrade'));
   assert(saved.extensions.tavern_helper.scripts[0].content===target.extensions.tavern_helper.scripts[0].content);
   const waitSave = async () => {
