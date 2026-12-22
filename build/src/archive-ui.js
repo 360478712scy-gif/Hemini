@@ -32,20 +32,8 @@ function createArchiveUI(port) {
     if (!host) return;
     const dialog = find('dialog');
     if (dialog?.open) dialog.close();
-    host.remove(); release?.(); restore?.();
+    host.remove(); release?.(); notifyPanelRefresh(); restore?.();
     host = root = release = restore = state = draft = null;
-  }
-  function options(cfg) {
-    const selected = cfg.modelMode === 'profile' ? 'profile:' + cfg.profileId : cfg.modelMode;
-    const modes = [['main','跟随对话模型'],['custom','同一连接，另选模型'],
-      ...port.profiles().map(p => ['profile:' + p.id, p.name + (p.model ? ' · ' + p.model : '')])];
-    const missing = !modes.some(([id]) => id === selected);
-    const items = (missing ? '<option selected disabled>原连接不可用，请重新选择</option>' : '') +
-      modes.map(([id,name]) => '<option value="' + esc(id) + '"' + (selected === id ? ' selected' : '') +
-        '>' + esc(name) + '</option>').join('');
-    return '<div class="sum-model-col"><select class="sum-select" data-sa="modelSel" aria-label="总结模型">' + items + '</select>' +
-      (selected === 'custom' ? '<input type="text" class="sum-input" data-sa="customModel" aria-label="自定义模型名" value="' +
-        esc(cfg.customModel) + '" placeholder="填写服务提供的模型名">' : '') + '</div>';
   }
   function settings() {
     const c = state.cfg;
@@ -57,7 +45,7 @@ function createArchiveUI(port) {
     };
     return '<div class="sec-lbl">归档方式<span class="tag teal">即时</span></div><div class="sum-cfg">' +
       row('auto',toggleSwitch('toggleAuto',c.autoEnabled,titleOf('auto'),state.busy).replace('data-act=', 'data-sa=')) +
-      row('side',options(c),true) +
+      row('side',summaryModelPicker(c, port.profiles()),true) +
       row('batch',step('stepBatch','每批条数',c.batchSize,2,6,40)) +
       row('keep',step('stepKeep','保留条数',c.keepRecent,1,4,20)) +
       (state.vols.length ? row('undo',btn('undo','撤销归档','quiet grave',state.busy ? ' disabled' : '')) : '') +

@@ -115,7 +115,7 @@
     "promptOnly": false,
     "id": "8c14a9f0-31b2-4e7a-9c11-01a5b7d2e005",
     "scriptName": "Hemini · 流式思考防闪屏",
-    "findRegex": "/<(?:think|thinking)\\b[^>]*>(?:(?!<\\/(?:think|thinking)\\s*>)[\\s\\S])*?(?=\\r?\\n[ \\t]*(?:<clock>[^|｜<>\\r\\n]+(?:[|｜][^|｜<>\\r\\n]+){3}<\\/clock>|<(?:game|story_body)>)|$)/gi",
+    "findRegex": "/<(?:think|thinking)\\b[^>]*>(?:(?!<\\/(?:think|thinking)\\s*>)[\\s\\S])*?(?=\\r?\\n[ \\t]*(?:<(clock|scene_time)>[^|｜<>\\r\\n]+(?:[|｜][^|｜<>\\r\\n]+){3}<\\/\\1>|<(?:game|story_body)>|<now_plot>(?=[\\s\\S]+?<\\/now_plot>\\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\\s/>]))))|$)/gi",
     "replaceString": "\n<div class=\"hm-slate hm-slate-live\"><div class=\"hm-sl-sum\" title=\"思考中\"><i class=\"hm-sl-l\"></i><span class=\"hm-sl-name\">思维链<i class=\"hm-sl-mark\"></i></span><i class=\"hm-sl-r\"></i></div></div>\n"
   },
   {
@@ -295,7 +295,7 @@
     "promptOnly": false,
     "id": "8c14a9f0-31b2-4e7a-9c11-01a5b7d2e019",
     "scriptName": "Hemini · 流式标签防闪屏",
-    "findRegex": "/<(clock|mind_veil|mind)(?=[\\s>])[^>]*>[^<>\\r\\n]*(?:<\\/\\1\\s*>|$)|<mind_log\\b[^>]*>(?:(?!<\\/mind_log\\s*>|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)|<options(?=[\\s>])(?![^<>]*\\/\\s*>)[^>]*>(?:(?!<\\/options\\s*>|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<UpdateVariable\\b|<events\\b|<game>)|<\\/?(?:c|cl|clo|cloc|clock|m|mi|min|mind|mind_|mind_v|mind_ve|mind_vei|mind_veil|mind_l|mind_lo|mind_log|o|op|opt|opti|optio|option|options|t|th|thi|thin|think|thinki|thinkin|thinking)$/gi",
+    "findRegex": "/<(clock|mind_veil|mind)(?=[\\s>])[^>]*>[^<>\\r\\n]*(?:<\\/\\1\\s*>|$)|<mind_log\\b[^<>]*>(?:(?!<\\/mind_log\\s*>|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\\s/>]))[a-z_\\u3400-\\u9fff][\\w.\\-:\\u3400-\\u9fff]*(?=[\\s/>]))[\\s\\S])*(?=$|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\\s/>]))[a-z_\\u3400-\\u9fff][\\w.\\-:\\u3400-\\u9fff]*(?=[\\s/>]))|<options(?=[\\s>])(?![^<>]*\\/\\s*>)[^<>]*>(?:(?!<\\/options\\s*>|<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\\s/>]))[a-z_\\u3400-\\u9fff][\\w.\\-:\\u3400-\\u9fff]*(?=[\\s/>]))[\\s\\S])*(?=$|<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\\s/>]))[a-z_\\u3400-\\u9fff][\\w.\\-:\\u3400-\\u9fff]*(?=[\\s/>]))|<\\/?(?:c|cl|clo|cloc|clock|m|mi|min|mind|mind_|mind_v|mind_ve|mind_vei|mind_veil|mind_l|mind_lo|mind_log|o|op|opt|opti|optio|option|options|t|th|thi|thin|think|thinki|thinkin|thinking)$/gi",
     "replaceString": ""
   }
 ]

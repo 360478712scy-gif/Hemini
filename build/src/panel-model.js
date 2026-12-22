@@ -1,4 +1,11 @@
-// 七个设置分区共享一份标题和搜索提示，开关仍绑定正式版条目 ID。
+// 主面板、入口与引导共用标题、设置键和搜索结果。
+const GUIDE_TEXT = /* @guide-copy */{};
+// 只在当前脚本里共享面板原有的操作入口，随当前面板一同回收。
+const panelForGuide = new WeakMap();
+// 酒馆在 document 上把方向键当成切换回复。只阻止面板里的按键冒泡，保留输入与按键默认行为。
+function panelKeys(e) {
+  if (e.key?.startsWith('Arrow') || e.key === 'Enter' || e.key === 'Escape') e.stopPropagation();
+}
 const PANEL_TEXT = /* @interface */{};
 const titleOf = key => PANEL_TEXT[key][0];
 const hintOf = key => PANEL_TEXT[key][1];
@@ -84,12 +91,19 @@ const SCHEMES = [
   },
 ];
 
-const TABS = ['narrative', 'style', 'intimate', 'memory', 'reader', 'engine', 'tools']
+const TABS = ['narrative', 'style', 'intimate', 'reader', 'memory', 'album', 'engine', 'wake', 'tools']
   .map(key => ({ key, label: titleOf(key), title: hintOf(key), icon: key }));
 
 const ICON_PATHS = {
+  album: 'M5 4H27V28H5Z M10 4V28 M14 10H23 M14 15H23 M14 20H20 M3 10H7 M3 22H7',
+  wake: 'M5 8H15V4H27V28H15V24H5 M3 16H21 M16 11L21 16 16 21',
+  wand: 'M4 28L20 12 16 8 1 24Z M12 12L16 16 M25 2V12 M20 7H30 M8 1V7 M5 4H11 M24 18V26 M20 22H28',
+  bar: 'M3 5H29V26H3Z M3 17H29 M8 21H13 M22 21H25',
+  float: 'M4 4H24V9 M24 23V28H4Z M20 11H30V21H20Z M25 13V19 M22 16H28',
+  top: 'M3 16H29V26H3Z M4 10H12 M20 10H28 M13 10L16 7 19 10 16 13Z M8 21H14',
   reader: 'M4 6H28V26H4Z M9 11H23 M9 16H21 M9 21H17',
   memory: 'M4 9H28V28H4Z M2 4H30V9H2Z M12 14H20 M10 22H22',
+  help: 'M29 16a13 13 0 1 1-26 0a13 13 0 1 1 26 0 M11 12a5 5 0 1 1 8 4c-2 1-3 2-3 4 M16 24v.3',
   find: 'M23 14A9 9 0 1 1 5 14A9 9 0 1 1 23 14 M21 21L29 29',
   narrative: 'M16 1 19 12 31 16 19 19 16 31 13 19 1 16 13 12Z M16 7V24 M7 16H25',
   style: 'M16 28Q9 23 2 25V6Q10 4 16 10 22 4 30 6V25Q23 23 16 28V10 M6 12 12 14 M20 14 26 12',
@@ -120,3 +134,16 @@ TAB_OF_PROMPT.addon_story_summary = 'memory';
 TAB_OF_PROMPT.addon_mvu_force = 'tools';
 TAB_OF_PROMPT.addon_scene_clock = 'reader';
 TAB_OF_PROMPT.hemini_cot_full_mode = 'engine';
+
+// 搜索和引导目录共用各项在主面板中的位置。
+const finderGroups = {
+  narrative: 'schemes agency pace pov dual echo',
+  style: 'style1 style2 style3 style4 style5 words dialogue natural persona',
+  intimate: 'intBase intChoices intBdsm intPref',
+  memory: 'manual auto side batch keep long scenes clean semantic brief rx001 rx012 rx002',
+  album: 'people mainRule',
+  wake: 'wand bar float top',
+  reader: 'theme tavernLook native rx014 clock options mind slateShow rx016 rx003 rx018 rx013 rx005 rx019 rx015 rx017 rx009 rx010 rx011',
+  engine: 'receipt formatRepair retry slate slateOnly effort limit temp topP startCue',
+  tools: 'protocol toolBody toolForms toolContext forwardEffort toolHistory toolSession isolate context retrieval prefix world worldDelta stableCache pluginSplit deepWorld keepState depth hooks structured reconnect protocolReset mvu rx004 guide restore updates',
+};

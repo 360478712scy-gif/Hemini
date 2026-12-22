@@ -219,3 +219,32 @@ dialog.hub .detail[data-more], dialog.hm-sheet .detail[data-more] {
   .lab-models .lab-inputs { grid-template-columns: 100%; }
   .lab-models .lab-local { align-items: flex-start; flex-direction: column; }
 }
+
+/* 检索配置与引导共用同一份下载入口、说明和复制操作。 */
+.model-choices,.agent-tools {display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:12px 0}
+.model-choices .quiet{flex:1 0 auto;min-height:44px}
+.model-choices .quiet[aria-pressed=true]{color:var(--brass);border-color:var(--brass);background:var(--brass-wash)}
+.model-help{padding:12px 0;color:var(--ink2);font:400 var(--fs-1)/1.65 var(--sans)}
+.model-sources{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 20px}
+.model-manual{border-top:1px solid var(--line)}
+.model-manual ol{padding:0 0 0 1.7em;margin:0 0 16px;font-size:var(--fs-2);line-height:1.7;overflow-wrap:anywhere}
+.model-manual li{padding:3px 0 5px .3em}
+.model-manual li::marker{color:var(--brass);font-family:var(--num-s)}
+.model-manual + .model-sources{padding-top:12px;border-top:1px solid var(--line)}
+.model-sources>div{display:flex;flex-direction:column;align-items:flex-start}
+.model-sources b{font:600 var(--fs-2)/1.6 var(--sans);color:var(--ink)}
+.model-sources a,.agent-preview summary{cursor:pointer;display:inline-flex;align-items:center;gap:4px;min-height:38px;color:var(--brass);text-decoration:underline;text-underline-offset:4px;overflow-wrap:anywhere}
+.agent-tools{margin:8px 0 0}
+.agent-tools button{min-height:44px}
+.agent-tools span{color:var(--ink2)}
+.agent-preview summary::after{content:"⌄";margin-left:4px}
+.agent-preview[open] summary::after{transform:rotate(180deg)}
+.agent-preview textarea{display:block;width:100%;margin:0;min-height:130px;padding:10px 12px;resize:vertical;border:1px solid var(--line2);background:var(--sunk);color:var(--ink);font:400 16px/1.7 var(--sans);user-select:text}
+.model-help :is(a,summary,textarea):focus-visible{outline:2px solid var(--brass);outline-offset:1px}
+@media(max-width:720px){
+  .model-sources{gap:8px 10px}
+  .model-sources a,.agent-preview summary{min-height:44px}
+  .lab-models .lab-inputs{grid-template-columns:minmax(0,1fr)}
+  .lab-models .modal-foot {gap:8px}
+  .lab-models .foot-acts {max-width:100%}
+}

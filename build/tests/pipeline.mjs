@@ -40,11 +40,11 @@ export function runDisplayRegex(scripts, text, depth = 0) {
   return out;
 }
 
-/** 发给模型用：只跑 promptOnly 的正则。 */
-export function runPromptRegex(scripts, text, depth = 0) {
+/** 发给模型前按宿主来源筛选。默认模拟助手历史，1 是用户输入，5 是世界书。 */
+export function runPromptRegex(scripts, text, depth = 0, placement = 2) {
   let out = text;
   for (const s of scripts) {
-    if (!s.promptOnly || s.disabled) continue;
+    if (!s.promptOnly || s.disabled || !s.placement?.includes(placement)) continue;
     if (s.minDepth !== null && s.minDepth >= -1 && depth < s.minDepth) continue;
     if (s.maxDepth !== null && s.maxDepth >= 0 && depth > s.maxDepth) continue;
     out = runOne(s, out);

@@ -150,10 +150,11 @@ const HeminiAdvanced = (() => {
       !ctx.powerUserSettings?.auto_swipe && !last.extra?.refusal && !last.extra?.blocked && !last.refusal &&
       ctx.chat.at(-1) === last && !last.is_user && !last.is_system && !last.swipe_id && !(last.swipes?.length > 1) &&
       !last.extra?.tool_invocations && !last.extra?.tool_calls && !last.variables && !last.extra?.variables &&
+      !HeminiTurnState.engineBits(last,turn.stateKeys) &&
       !last.extra?.image && !last.extra?.media?.length && !D.querySelector('.mes .edit_textarea, .mes .reasoning_edit_textarea, dialog[open]') &&
       last.mes?.length === o.storedChars && heminiStamp(last.mes) === turn.replyStamp &&
       !/<(?:UpdateVariable|StatusPlaceHolderImpl|tool_|events|options|summary|tableEdit|JSONPatch)\b/i.test(last.mes) &&
       !D.querySelector('#send_textarea')?.value?.trim() && !D.getElementById('mes_stop')?.offsetParent;
   }
-  return { switches, factoryText, catalog, identify, prefix, splitWorld, relocate, hasFormat, schema, canContinue };
+  return { switches, plain, factoryText, catalog, identify, prefix, splitWorld, relocate, hasFormat, schema, canContinue };
 })();

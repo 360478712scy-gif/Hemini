@@ -26,7 +26,7 @@ assert.equal(panel.split(read('session.js').trimEnd()).length, 2, '分层对话�
 function previousFile(from) {
   const repo = process.env.HEMINI_RELEASE_REPO || local('../..');
   const filename = 'Hemini-' + from + '.json';
-  if (from === '1.0.1') return fs.readFileSync(path.join(repo, filename), 'utf8');
+  if (from === '1.0.1' || from === '1.1.3') return fs.readFileSync(path.join(repo, filename), 'utf8');
   const commit = from === '1.1.2' ? 'bc875efefcfe4883f210ef0d0f543910fc702de2' : '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f';
   return execFileSync('git', ['-C', repo, 'show', commit + ':' + filename],
     { encoding: 'utf8', maxBuffer: 2048 * 1024 });
@@ -43,6 +43,10 @@ try {
   fs.copyFileSync(local('../dist/manifest.json'),path.join(dist,'manifest.json'));
   fs.writeFileSync(path.join(dist,'设置面板.js'),panel);
   const flags = process.argv.slice(2);
+  if (flags.length === 0 || flags.includes('--all') || flags.includes('--ejs')) {
+    fs.mkdirSync(path.join(temp,'base'));
+    fs.copyFileSync(local('../base/Hemini.base.json'),path.join(temp,'base/Hemini.base.json'));
+  }
   if (flags.length === 0 || flags.includes('--all')) {
     fs.mkdirSync(path.join(temp,'src'));
     for (const id of ['stamp','context','memory','semantic','layers','turn-state','display-repair']) {
@@ -54,9 +58,37 @@ try {
     run('tests/run-tests.mjs');
   }
   if (flags.includes('--host') || flags.includes('--all')) run('tests/host-fixture.mjs');
+  if (flags.includes('--import') || flags.includes('--all')) {
+    execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',
+      env:{ ...process.env, HEMINI_IMPORT_TEST:'same-name' } });
+  }
+  if (flags.includes('--guide') || flags.includes('--all')) {
+    for (const mode of ['import','desktop','mobile','sizes']) {
+      execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',
+        env:{ ...process.env, HEMINI_GUIDE_TEST:mode,
+          HEMINI_SHOTS:path.join(process.env.HEMINI_SHOTS || temp,'guide-'+mode) } });
+    }
+  }
+  if (flags.includes('--archive') || flags.includes('--all')) {
+    execFileSync(process.execPath, ['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit',
+      env:{ ...process.env, HEMINI_ARCHIVE_TEST:'mobile' } });
+  }
+  if (flags.includes('--card') || flags.includes('--all')) {
+    execFileSync(process.execPath, ['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit',
+      env:{ ...process.env, HEMINI_CARD_TEST:'standard' } });
+  }
+  if (flags.includes('--ejs') || flags.includes('--all')) {
+    const st = process.env.ST_ROOT || path.join(os.homedir(),'Desktop/SillyTavern');
+    const plugin = path.join(st,'public/scripts/extensions/third-party/ST-Prompt-Template/manifest.json');
+    if (fs.existsSync(plugin) || flags.includes('--ejs')) {
+      assert(fs.existsSync(plugin),'未安装 ST-Prompt-Template，无法做 EJS 插件联调');
+      execFileSync(process.execPath,['tests/host-fixture.mjs'],
+        {cwd:temp,stdio:'inherit',env:{...process.env,HEMINI_EJS_TEST:'1'}});
+    } else console.log('未找到 ST-Prompt-Template，跳过 EJS 插件联调，仅测试模板原文。');
+  }
   if (flags.includes('--upgrade') || flags.includes('--all')) {
     const test = path.join(temp,'tests/host-check.mjs'), src = fs.readFileSync(test,'utf8');
-    const split = "  const test = await generate('敲敲木窗。');";
+    const split = "  // @host-scenarios";
     assert.equal(src.split(split).length,2);
     const prefix = src.slice(0,src.indexOf(split))
       .replaceAll('Hemini-Test','Hemini-1.0.1')
@@ -88,7 +120,8 @@ import {sendTool} from './host-cases.mjs';
     for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
       ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a'],
       ['1.1.1','e928627b4783b2c2a4b0130b1f6c84c272efcffbb3cedce24f92226b6d7e120f'],
-      ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453']]) {
+      ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
+      ['1.1.3','469262c4087f7a7d632f3eb169e85bee3027b5f1c585ec242bd4234f83f67ff6']]) {
       const older=previousFile(from);
       assert.equal(hash(older),expected);
       fs.writeFileSync(path.join(temp,'previous.json'), older);
@@ -103,7 +136,7 @@ import {sendTool} from './host-cases.mjs';
     fs.writeFileSync(path.join(temp,'previous.json'),previous);
     const test = path.join(temp,'tests/host-check.mjs');
     const src = fs.readFileSync(test,'utf8');
-    const split = "  const test = await generate('敲敲木窗。');";
+    const split = "  // @host-scenarios";
     const setup = 'fs.writeFileSync(path.join(data, \'settings.json\')';
     for (const mark of [split,setup]) assert.equal(src.split(mark).length,2,'需复核切换用例接入点');
     const prelude = src.slice(0,src.indexOf(split)).replace(setup,
@@ -137,7 +170,7 @@ import {sendTool} from './host-cases.mjs';
     // 复用项目原有的临时酒馆、脚本注入、请求拦截和事件初始化。只替换用例与合成回包。
     const test = path.join(temp,'tests/host-check.mjs');
     const src = fs.readFileSync(test,'utf8');
-    const split = "  const test = await generate('敲敲木窗。');";
+    const split = "  // @host-scenarios";
     const wire = '    calls.push(d);';
     for (const mark of [split,wire]) assert.equal(src.split(mark).length,2,'需复核宿主测试接入点');
     const extension = read('tests/host-cases.mjs');

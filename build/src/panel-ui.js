@@ -86,16 +86,20 @@ function resetWordDraft() {
   }
   return values;
 }
-function wordRange(lock) {
-  const id = HeminiWords.id, on = !!draft.prompts[id];
+function wordRangeUnavailable() {
+  const id = HeminiWords.id;
   const cfg = externalProtocol?.getConfig();
   const settings = adapter.getST()?.chatCompletionSettings;
   const rule = settings?.prompts?.find?.(p => p?.identifier === id);
   const original = typeof rule?.content === 'string' && rule.injection_position !== 1 &&
     HeminiAdvanced.catalog(settings, { [id]:true }, '', new Set()).get(rule.content.trim()) === rule;
-  const unavailable = !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ?
+  return !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ?
     '当前环境沿用预设中的篇幅规则。' : !original ? '篇幅条目已手动修改，保留你写的规则。' :
-    cfg.mode === 'off' ? '原生模式沿用预设原文。切到兼容或满血模式后可调节。' : '';
+    cfg?.mode === 'off' ? '原生模式沿用预设原文。切到兼容或满血模式后可调节。' : '';
+}
+function wordRange(lock) {
+  const id = HeminiWords.id, on = !!draft.prompts[id];
+  const unavailable = on && wordRangeUnavailable();
   const toggle = setting(id, 'words', lock, !on ? '开启后可指定每轮正文的字数范围。' :
     unavailable || '只对正文提出篇幅要求。慢速时优先保持剧情节奏，超出范围也会正常显示。');
   if (!on || unavailable) return toggle;
@@ -145,18 +149,19 @@ function renderStyle(lock) {
     section('写作细节') + wordRange(lock) +
     CRAFT_ITEMS.filter(i => i.id !== HeminiWords.id).map(i => setting(i.id, i.copy, lock)).join('');
 }
+const panelTones = [{ id:'auto', label:'跟随酒馆' }, { id:'light', label:'浅色' }, { id:'dark', label:'深色' }];
 function renderReader(lock) {
   const rx = lock || !env.canWriteRegex;
-  const modes = [{ id:'auto', label:'跟随酒馆' }, { id:'light', label:'浅色' }, { id:'dark', label:'深色' }];
   const display = [{ id:'fold', label:'默认折叠' }, { id:'hide', label:'隐藏' }];
-  return section('阅读外观', instant) + choices('theme', 'theme', modes, themeMode, false, false) +
+  return section('阅读外观', instant) + choices('theme', 'theme', panelTones, themeMode, false, false) +
+    choices('tavernLook','tavernLook',tavernLook.options,tavernLook.read(),false) +
     nativeReasoningView.row(lock) +
     section('正文和附加内容') + regexRow('014',lock) +
     item('clock', toggleSwitch('prompt|addon_scene_clock', !!draft.prompts.addon_scene_clock, titleOf('clock'), lock)) + setting('addon_guided_options', 'options', lock) +
     choices('mindmode','mind',MIND_MODES,getMindMode(draft.prompts),lock) +
     (env.regexAvailable ? choices('cotdisp', 'slateShow', display, getCotDisplay(draft.regexes), rx, false) +
-      fold('rx', titleOf('formatExtras'), note(hintOf('historyOptions')) +
-        ['016','003','018','013','005','019','015','017','009','010','011'].map(id => regexRow(id, lock)).join('')) :
+      section(titleOf('formatExtras')) + note(hintOf('historyOptions')) +
+        ['016','003','018','013','005','019','015','017','009','010','011'].map(id => regexRow(id, lock)).join('') :
       note('酒馆暂未提供预设正则，排版开关不可用。'));
 }
 function parameter(name, key, min, max, step, change, lock, unit) {
@@ -180,36 +185,54 @@ function renderEngine(lock) {
     item('slateOnly', toggleSwitch('cotonly', only, titleOf('slateOnly'), lock), only ? '纯思维链已开。可选择任一模型强度退出。' : hintOf('slateOnly')) +
     choices('re', 'effort', modes, normEffort(draft.params.reasoning_effort), readOnly) +
     section('回复长度') + parameter('openai_max_tokens','limit',1024,65535,1,512,readOnly,'Token') +
-    fold('parameters', titleOf('params'), parameter('temperature','temp',0,2,.01,.05,readOnly,'Temperature') +
-      parameter('top_p','topP',0,1,.01,.01,readOnly,'Top P') + setting('hemini_dynamic_guard','startCue',lock),
-      !env.canWriteParams ? '只读' : '温度 · Top P');
+    section(titleOf('params')) + parameter('temperature','temp',0,2,.01,.05,readOnly,'Temperature') +
+      parameter('top_p','topP',0,1,.01,.01,readOnly,'Top P') + setting('hemini_dynamic_guard','startCue',lock);
 }
 function renderMemory(lock) {
   const badge = summaryEngine.getBadge();
   const archive = item('manual',button('openSummary','管理档案',lock,'quiet'), '已归档 ' + badge.volumeCount + ' 卷 · 待归档 ' + badge.pendingCount + ' 条');
-  return archive + protocolPart('memory',lock) +
+  return archive + section('归档方式',instant) + summaryControls(lock || badge.busy) + protocolPart('memory',lock) +
     section('手动摘要') + setting('addon_story_summary','brief',lock) +
-    (env.regexAvailable ? fold('history','旧消息的附加内容',['001','012','002'].map(id => regexRow(id, lock)).join('')) : '');
+    (env.regexAvailable ? section('旧消息的附加内容') + ['001','012','002'].map(id => regexRow(id, lock)).join('') : '');
+}
+function renderAlbum(lock) {
+  const tourCopy = GUIDE_TEXT, {fields,volumes} = summaryEngine.album(), latest = volumes.at(-1);
+  const rule = adapter.getST()?.chatCompletionSettings?.prompts?.find?.(p => p?.identifier === 'main')?.content;
+  const entry = (name,text,key) => '<div class="chart-note"' + (key ? ' data-ledger="' + esc(key) + '"' : '') +
+    '><h4>' + esc(name) + '</h4><p>' + esc(text || tourCopy.unwritten) + '</p></div>';
+  const sheet = fields.filter(f => f.key !== 'blindspots').map(f => entry(f.key === 'relations' ? tourCopy.people : f.title, f.text, f.key)).join('');
+  const secret = fields.find(f => f.key === 'blindspots');
+  const page = Math.min(Math.max(0,ui.volumePage || 0),Math.max(0,Math.ceil((volumes.length-1)/6)-1));
+  const before = volumes.length-1-page*6;
+  const pages = volumes.length <= 1 ? '' : section(tourCopy.volume) + volumes.slice(Math.max(0,before-6),before).reverse().map((v,i) =>
+    entry('第 ' + (before-i) + ' 卷 · 第 ' + v.from + '～' + v.to + ' 楼' + (v.pinned ? ' · '+tourCopy.fixed : ''),v.summary)).join('') +
+    (volumes.length > 7 ? '<div class="album-nav">' + button('albumPage|' + (page-1),tourCopy.newer,page===0) +
+    '<span>' + (page+1) + ' / ' + Math.ceil((volumes.length-1)/6) + '</span>' + button('albumPage|' + (page+1),tourCopy.older,before<=6) + '</div>' : '');
+  return '<div class="album-top"><div><span>' + esc(tourCopy.overview) + '</span><b>' + volumes.length + ' 卷</b></div>' +
+    button('openSummary',tourCopy.manage,lock) + '</div>' +
+    '<div class="album-story">' + (latest ? entry('第 ' + volumes.length + ' 卷 · 第 ' + latest.from + '～' + latest.to + ' 楼',latest.summary) : note(tourCopy.guideBook)) +
+    '</div><div class="album-fields" data-setting="people">' + sheet + '</div>' +
+    (secret?.text ? '<details class="fold"><summary>' + esc(secret.title) + '</summary><p class="album-text">' + esc(secret.text) + '</p></details>' : '') +
+    '<div data-setting="mainRule">' + fold('mainRule',tourCopy.main, note(tourCopy.mainHelp) +
+      '<p class="album-text">' + esc(typeof rule === 'string' ? rule : tourCopy.unwritten) + '</p>') + '</div>' +
+    '<div class="album-pages">' + pages + '</div>';
+}
+function renderWake() {
+  return item('guide',button('openGuide','重看引导'),hintOf('guide')) + section(GUIDE_TEXT.entrySection,instant) +
+    heminiEntrances.ids.map(k => entranceRow(k)).join('') + note(heminiEntrances.help()) + note(GUIDE_TEXT.quickExtra);
 }
 function renderTools(lock) {
-  return protocolPart('tools',lock) + section('角色卡') + setting('addon_mvu_force','mvu',lock) + regexRow('004',lock) +
+  return item('guide', button('openGuide','重看引导',false,'quiet'), '') +
+    protocolPart('tools',lock) + section('角色卡') + setting('addon_mvu_force','mvu',lock) + regexRow('004',lock) +
     section('使用与设置') +
-    item('guide', button('openGuide','重看引导',false,'quiet'), '') +
     item('restore', button('askReset','恢复默认',lock,'quiet grave')) +
     (externalUpdater ? '<div data-setting="updates">' + externalUpdater.renderSection(lock) + '</div>' : '');
 }
 
 // 查询只匹配界面文案与常见叫法，不读取聊天或遥测数据。
-const finderGroups = {
-  narrative: 'schemes agency pace pov dual echo',
-  style: 'style1 style2 style3 style4 style5 words dialogue natural persona',
-  intimate: 'intBase intChoices intBdsm intPref',
-  memory: 'manual long scenes clean semantic brief rx001 rx012 rx002',
-  reader: 'theme native rx014 clock options mind slateShow rx016 rx003 rx018 rx013 rx005 rx019 rx015 rx017 rx009 rx010 rx011',
-  engine: 'receipt formatRepair retry slate slateOnly effort limit temp topP startCue',
-  tools: 'protocol toolBody toolForms toolContext forwardEffort toolHistory toolSession isolate context retrieval prefix world worldDelta stableCache pluginSplit deepWorld keepState depth hooks structured reconnect protocolReset mvu rx004 guide restore updates',
-};
 const aliases = {
+  auto:'自动总结 自动成卷', side:'副模型 总结模型', people:'人物档案 剧情梗概 长期账本 物品 约定 总纲 记忆',
+  semantic:'向量化召回 重排 BGE 模型 硅基流动 API 连接', float:'悬浮窗 入口 侧边', bar:'底边栏 入口 齿轮', top:'输入框 横条 入口 快捷栏',
   toolSession:'开场 对话 配对 历史 分层 同步 工具 PG Gemini Neon Helium',
   toolHistory:'对话 历史 配对 工具 实验 输入 PG Gemini',
   schemes:'推荐 组合 快捷 一键 直接 正文 均衡开局 自主扮演 直出正文 缓慢升温', agency:'抢话 防抢话 代写 控制 权限 主角 代笔 不代笔 轻度代笔 完整代笔', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速',
@@ -219,7 +242,7 @@ const aliases = {
   toolBody:'函数调用 正文 工具 通道 PG Gemini Neon',toolForms:'开场 表单 精简 直出',toolContext:'世界书 工具 PG Gemini',forwardEffort:'思考 强度 档位 PG Gemini',updates:'自动更新 版本 升级 检查更新', clean:'历史 清理 省钱 正则', slateShow:'思维链 折叠 五栏 隐藏', rx014:'正文美化 字体',
   mvu:'变量 MVU 状态栏 状态更新 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p top p', receipt:'诊断 原因 断流 缓存 用量 token 预览 导出',
   retry:'拒答 道歉 自动重试', reconnect:'断流 续写', prefix:'缓存 前移', context:'分级 人物 世界书', world:'世界书 后移',
-  theme:'深色 浅色 夜间 皮肤', options:'行动 建议 选项', clock:'时间 地点 天气 日期', natural:'八股 套话', effort:'推理强度 思考',
+  theme:'深色 浅色 黑色 白色 夜间', tavernLook:'潮痕 美化 皮肤 同步配色 酒馆主题', options:'行动 建议 选项', clock:'时间 地点 天气 日期', natural:'八股 套话', effort:'推理强度 思考',
 };
 function searchResults(query) {
   const words = String(query).toLowerCase().trim().split(/\s+/);
@@ -274,9 +297,12 @@ function buildSummaryText() {
 }
 const renderers = {
   narrative: renderNarrative, style: renderStyle, intimate: lock => renderIntimate(lock, draft),
+  album: renderAlbum, wake: renderWake,
   memory: renderMemory, reader: renderReader, engine: renderEngine, tools: renderTools,
 };
 function renderFooter(diff, locked) {
+  // 手输字数仅更新底部保存栏，引导也用这一刻的草稿状态。
+  panelForGuide.set(dlg, {act:handleAction,locked,selection:guideSelection,dirty:page=>diff.dirtyTabs.has(page)});
   const canSave = !locked && diff.count > 0;
   footEl.innerHTML = '<div class="foot-summary">' +
     '<span class="tag' + (diff.count ? ' brass' : '') + '" role="status">' +
@@ -284,6 +310,62 @@ function renderFooter(diff, locked) {
     '<span class="foot-text">' + esc(buildSummaryText()) + '</span></div><div class="foot-acts">' +
     (diff.count && !ui.saving ? button('discard','放弃',false,'bare-sm') : '') +
     button('save', ui.saving ? '正在保存…' : diff.count ? '保存并应用' : '无改动', !canSave, 'primary') + '</div>';
+}
+// 引导只读当前面板选项，不为预览切换标签、渲染第二个面板或提交草稿。
+function guideSelection(page) {
+  const p = draft.prompts, t = GUIDE_TEXT;
+  const label = (items,id) => items.find(i=>i.id===id)?.label;
+  const choice = (key,items,id) => label(items,id) || titleOf(key) + (id==='multi' ? t.stateMulti : t.stateNone);
+  switch (page) {
+    case 'narrative': {
+      const pace=getPace(p), name=label(PACE_ITEMS,pace);
+      return [choice('agency',AGENCY_ITEMS,getAgency(p)), name ? t.storyPace.replace('{value}',name) : choice('pace',PACE_ITEMS,pace)];
+    }
+    case 'style': {
+      let words = t.wordOff;
+      if (p[HeminiWords.id]) {
+        if (wordRangeUnavailable()) words=t.wordFixed;
+        else {
+          const range=wordStatus().patch;
+          words = range ? t.wordRange.replace('{min}',range.wordMin).replace('{max}',range.wordMax) : t.wordInvalid;
+        }
+      }
+      return [choice('style',STYLE_ITEMS,getStyle(p)), words];
+    }
+    case 'intimate': {
+      const level=getR18Level(p);
+      return [level===0 ? t.intOff : r18Label(level)];
+    }
+    case 'reader': {
+      const mode=tavernLook.read();
+      return [label(panelTones,themeMode), mode==='off' ? t.keepTavern : label(tavernLook.options,mode)];
+    }
+    case 'engine': {
+      const max=draft.params.openai_max_tokens;
+      return env.canWriteParams && Number.isFinite(max) ? [t.maxOutput.replace('{n}',max.toLocaleString('en-US'))] : [];
+    }
+    case 'memory': {
+      const cfg=summaryEngine.readCfg();
+      return [cfg.autoEnabled ? t.autoOn : t.autoOff,t.keepValue.replace('{n}',cfg.keepRecent)];
+    }
+    case 'album': {
+      const {volumes,fields}=summaryEngine.album();
+      return [volumes.length ? t.volumeTotal.replace('{n}',volumes.length) : t.volumeEmpty,
+        fields.some(f=>f.key==='relations' && f.text) && t.actorRecord];
+    }
+    case 'wake': {
+      const ids = heminiEntrances.ids.filter(heminiEntrances.has);
+      if (!ids.length) return ['/hemini'];
+      return ids.length<=2 ? ids.map(titleOf) : [t.entranceTotal.replace('{n}',ids.length)];
+    }
+    case 'tools': {
+      const cfg=externalProtocol?.getConfig();
+      const mode={full:'modeFull',lite:'modeLite',off:'modeOff'}[cfg?.mode];
+      return mode ? [t.modeValue.replace('{value}',titleOf(mode)),
+        cfg.mode==='full' && (cfg.deepWorld ? t.deepOn : t.deepOff)] : [];
+    }
+    default: return [];
+  }
 }
 function renderAll(opts = {}) {
   if (disposed || !env || !saved || !draft) return;
@@ -305,6 +387,14 @@ function renderAll(opts = {}) {
         '" aria-current="' + (active ? 'page' : 'false') + '">' + svgIcon(t.icon) + '<span>' + esc(t.label) + '</span>' +
         (update ? '<i class="staff-dot teal" aria-hidden="true"></i>' : changed || intimate ? '<i class="staff-dot' + (intimate && !changed ? ' rose' : '') + '" aria-hidden="true"></i>' : '') + '</button>';
     }).join('');
+  const selected = staffEl.querySelector('[aria-current="page"]');
+  if (selected && staffEl.scrollWidth > staffEl.clientWidth) {
+    const nav = staffEl.getBoundingClientRect(), tabRect = selected.getBoundingClientRect();
+    if (tabRect.left < nav.left || tabRect.right > nav.right)
+      staffEl.scrollLeft += tabRect.left - nav.left - (nav.width-tabRect.width)/2;
+  } else if (selected && staffEl.scrollHeight > staffEl.clientHeight) {
+    selected.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+  }
   if (!ui.find) {
     headingEl.textContent = tab.title;
     const count = MANAGED_PROMPTS.filter(id => draft.prompts[id]).length;

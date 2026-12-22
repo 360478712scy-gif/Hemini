@@ -176,40 +176,112 @@ function mountHeminiOptions(source, raw, live) {
       return source;
     }
   }
-  // 其他插件可能只替换 .mes_text，酒馆助手只观察整楼替换。仅在同一楼的
-  // 已渲染卡片变回完全相同的代码块时，请助手重新绘制一次。新代码不处理。
-  let repairTimer;
-  function recoverCard(change) {
-    const body=change.target;
-    if (!body.matches?.('.mes.last_mes > .mes_block > .mes_text') || !change.removedNodes.length) return;
-    const old=[...change.removedNodes].filter(n=>n.matches?.('.TH-render') && n.querySelector('iframe'));
-    if (!old.length || old.length>8 || !body.querySelector(':scope > pre')) return;
-    const ctx=adapter.getST(), chat=ctx?.chat, id=chat?.length-1, m=chat?.[id], raw=m?.mes;
-    if (!m || id<1 || m.is_user || m.is_system || typeof raw!=='string' || !/<StatusPlaceHolderImpl\s*\/>/i.test(raw) ||
-        /\x60{3}|~~~|<!doctype|<html\b/i.test(raw)) return;
-    const prior=old.map(n=>n.querySelector('pre code')?.textContent);
-    clearTimeout(repairTimer);
-    repairTimer=setTimeout(()=>{
+  // updateMessageBlock 可能只替换 .mes_text，助手的整楼观察器收不到通知。
+  // 用刚移除的助手面板作凭据，支持不同卡的标签。每楼独立等待，先让原生事件处理。
+  const repairs = new Map(), restoring = new WeakSet(), inspected = new WeakSet();
+  function cancelRepairs() {
+    for (const cancel of repairs.values()) cancel();
+    repairs.clear();
+  }
+  function inRenderRange(chat, id, render) {
+    const depth = Number(render.depth || 0);
+    if (!depth || chat.length - id <= depth) return true;
+    if (!render.depth_ignore_hidden) return false;
+    let count = 0;
+    for (let i = chat.length - 1; i >= id; --i) {
+      if (!chat[i]?.is_system && ++count > depth) return false;
+    }
+    return true;
+  }
+  function cardCode(pre) {
+    // 助手拼接一个 pre 里的所有 code。存在别的片段时不能只比较第一个。
+    const parts = pre?.querySelectorAll('code');
+    return parts?.length === 1 && parts[0].parentNode === pre ? parts[0].textContent : null;
+  }
+  function reservePanel(block, frame) {
+    // 仅在原页面逐字相同的等待期沿用旧面板高度，防止几千行样式把聊天顶走。
+    // 不改行内样式，不依赖 JS 归还可见性。即便助手未接手也会自行结束。
+    const height = frame?.style.height || '150px';
+    const box = { visibility:'hidden', height, maxHeight:height, minHeight:'0px', margin:'0px',
+      overflow:'hidden', boxSizing:'border-box' };
+    try { return block.animate?.([box, box], 320); } catch { /* 不支持时仍可重画。 */ }
+  }
+  // 整楼第一次插入时也可能没有渲染通知。只接受已授权卡片的静态页面模板，
+  // 用这一楼实际的状态值还原模板，核对完整代码。绝不从聊天内容编译正则或脚本。
+  function matchesStatusPage(ctx, raw, code) {
+    if (!code || !/<StatusBar>[\s\S]*?<\/StatusBar>/i.test(raw) || /<\/?(?:iframe|script|style)\b/i.test(raw)) return false;
+    const rules = ctx.characters?.[ctx.characterId]?.data?.extensions?.regex_scripts;
+    if (!Array.isArray(rules)) return false;
+    const captures = [...raw.matchAll(/<StatusBar>([\s\S]*?)<\/StatusBar>/gi)];
+    if (captures.length !== 1) return false;
+    // 酒馆 Markdown 渲染会清掉空白行的缩进。
+    const clean = text => text.replace(/\r\n?/g,'\n').replace(/^[ \t]+$/gm,'').trim();
+    return rules.some(r => {
+      if (!r || r.disabled || r.enabled === false || !r.markdownOnly || r.promptOnly ||
+          !r.placement?.includes(2) || r.minDepth > 0 || typeof r.replaceString !== 'string') return false;
+      const pattern = String(r.findRegex || '').replace(/^\/(.+)\/[gi]*$/,'$1').replaceAll('\\/', '/');
+      // 标签可忽略大小写，字符组中的 \s 与 \S 不能互换。
+      if (pattern.replace(/StatusBar/gi,'StatusBar') !== '<StatusBar>([\\s\\S]*?)</StatusBar>') return false;
+      const html = /^\x60{3}(?:html)?[ \t]*\r?\n(<!DOCTYPE html>[\s\S]*<\/html>)\s*\x60{3}$/i.exec(r.replaceString.trim())?.[1];
+      return html?.split('$1').length === 2 && clean(html.replace('$1', () => captures[0][1])) === clean(code);
+    });
+  }
+  function recoverCard(body, old = []) {
+    if (!body?.isConnected || restoring.has(body) || old.length > 8 || !body.querySelector(':scope > pre')) return;
+    const fresh = !old.length;
+    const original = body.querySelector(':scope > pre');
+    if (fresh && (inspected.has(original) || repairs.has(body))) return;
+    if (!fresh) inspected.add(original);
+    const row = body.closest('.mes'), key = row.getAttribute('mesid');
+    if (!/^\d+$/.test(key)) return;
+    const frames = old.map(n => n.querySelector(':scope > iframe[id^="TH-message--' + key + '--"]'));
+    if (frames.some(n => !n)) return;
+    const ctx = adapter.getST(), chat = ctx?.chat, id = Number(key), m = chat?.[id], raw = m?.mes;
+    const avatar = ctx?.characters?.[ctx.characterId]?.avatar, choice = m?.swipe_id;
+    if (!available(ctx) || !avatar || !m || m.is_user || m.is_system || typeof raw !== 'string' ||
+        /\x60{3}|~~~|<!doctype|<(?:html|head|body)\b/i.test(raw)) return;
+    const prior = fresh ? [cardCode(original)] : old.map(n => cardCode(n.querySelector(':scope > pre')));
+    if (prior.some(code => !code || !/<(?:html|head|body)\b|<!doctype\s+html/i.test(code))) return;
+    function unchanged(live) {
+      const ext = live?.extensionSettings, render = ext?.tavern_helper?.render;
+      if (!body.isConnected || body.closest('.mes') !== row || row.getAttribute('mesid') !== key ||
+          !available(live) || live.chat !== chat || chat[id] !== m || raw !== m.mes || choice !== m.swipe_id ||
+          m.is_user || m.is_system || live.characters?.[live.characterId]?.avatar !== avatar ||
+          !externalProtocol?.getConfig?.().formatRepair || !render?.enabled || render.allow_streaming !== false ||
+          !inRenderRange(chat, id, render) || !ext.character_allowed_regex?.includes(avatar) ||
+          ext.disabledExtensions?.includes('regex') || row.querySelector('iframe,.TH-render,.TH-streaming,.edit_textarea') ||
+          (live.streamingProcessor && !live.streamingProcessor.isFinished)) return;
+      const blocks = [...row.querySelectorAll('pre')];
+      if (fresh && (chat.length !== id + 1 || blocks[0] !== original || !matchesStatusPage(live,raw,prior[0]))) return;
+      if (blocks.length === prior.length && blocks.every((n,i) => n.parentNode === body && cardCode(n) === prior[i])) return blocks;
+    }
+    const blocks = unchanged(ctx);
+    if (!blocks) return;
+    inspected.add(original);
+    repairs.get(body)?.();
+    const holds = blocks.map((n,i) => reservePanel(n, frames[i]));
+    const restore = () => holds.forEach(a => a?.cancel());
+    const timer = setTimeout(() => {
+      repairs.delete(body);
       try {
-        const live=adapter.getST(), ext=live?.extensionSettings, render=ext?.tavern_helper?.render;
-        const row=body.closest('.mes.last_mes');
-        if (!body.isConnected || row?.getAttribute('mesid')!==String(id) || !available(live) ||
-            live.chat!==chat || chat.length!==id+1 || chat[id]!==m || raw!==m.mes ||
-            !externalProtocol?.getConfig?.().formatRepair || !render?.enabled || render.allow_streaming!==false ||
-            !ext.character_allowed_regex?.includes(live.characters?.[live.characterId]?.avatar) ||
-            ext.disabledExtensions?.includes('regex') || row.querySelector('iframe,.TH-render,.TH-streaming,.edit_textarea') ||
-            (live.streamingProcessor && !live.streamingProcessor.isFinished)) return;
-        const blocks=[...row.querySelectorAll('pre')];
-        if (blocks.length!==prior.length || blocks.some((n,i)=>n.parentNode!==body || !prior[i] ||
-            n.querySelector('code')?.textContent!==prior[i])) return;
-        Promise.resolve(live.eventSource.emit('TH_REQUEST_RENDER_MESSAGE',id)).then(schedule,schedule);
-      } catch { /* 助手未加载时保留原样。 */ }
-    },220);
+        const live = adapter.getST();
+        if (!unchanged(live)) return restore();
+        // 只发助手的绘制请求，绝不重放收件、编辑、变量或生成事件。
+        restoring.add(body);
+        const done = () => { restore(); restoring.delete(body); schedule(); };
+        Promise.resolve().then(() => live.eventSource.emit('TH_REQUEST_RENDER_MESSAGE', id)).then(done, done);
+      } catch { restore(); }
+    }, 220);
+    repairs.set(body, () => { clearTimeout(timer); restore(); });
   }
   function update() {
     pending = null;
     try {
       const ctx = adapter.getST(), chat = ctx?.chat, id = chat?.length - 1, m = chat?.[id];
+      if (available(ctx) && m && !m.is_user && !m.is_system && typeof m.mes === 'string' &&
+          /<StatusBar>/i.test(m.mes)) {
+        recoverCard(D.querySelector('#chat > .mes[mesid="' + id + '"] > .mes_block > .mes_text'));
+      }
       if (!available(ctx) || !m || m.is_user || m.is_system || typeof m.mes !== 'string' || m.mes.length > 256000 ||
           !/<options(?=[\s>])/i.test(m.mes)) return release();
       const raw = m.mes, choice = m.swipe_id;
@@ -245,15 +317,23 @@ function mountHeminiOptions(source, raw, live) {
       'MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED','GENERATION_STOPPED','GENERATION_ENDED']) {
       const event = ctx.eventTypes?.[name];
       if (!event) continue;
-      es.on(event, schedule);
-      cleanupFns.push(() => (es.removeListener || es.off).call(es, event, schedule));
+      const handler = name === 'CHAT_CHANGED' ? () => { cancelRepairs(); schedule(); } : schedule;
+      es.on(event, handler);
+      cleanupFns.push(() => (es.removeListener || es.off).call(es, event, handler));
     }
   }
   // 只复查被移除的面板或最后一楼助手显示副本的增减。普通逐字输出不用重复扫描选项。
   const chat = D.getElementById('chat');
   if (W.MutationObserver && chat) {
     observer = new W.MutationObserver(changes => {
-      for (const change of changes) recoverCard(change);
+      for (const change of changes) {
+        if (change.target === chat) {
+          if ([...change.addedNodes].some(n => n.matches?.('.mes'))) schedule();
+        } else if (change.removedNodes.length && change.target.matches?.('#chat > .mes > .mes_block > .mes_text')) {
+          const old = [...change.removedNodes].filter(n => n.matches?.('.TH-render'));
+          if (old.length) recoverCard(change.target, old);
+        }
+      }
       if (mounted && (!mounted.host.isConnected || !mounted.source.isConnected)) return schedule();
       for (const change of changes) {
         if (!change.target.matches?.('.mes.last_mes > .mes_block,.mes.last_mes .TH-streaming')) continue;
@@ -264,6 +344,6 @@ function mountHeminiOptions(source, raw, live) {
     });
     observer.observe(chat, { childList: true, subtree: true });
   }
-  cleanupFns.push(() => { clearTimeout(pending); clearTimeout(repairTimer); observer?.disconnect(); release(); });
+  cleanupFns.push(() => { clearTimeout(pending); cancelRepairs(); observer?.disconnect(); release(); });
   schedule();
 })();

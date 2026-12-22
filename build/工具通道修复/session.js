@@ -19,6 +19,38 @@ const HeminiSession = (() => {
     ];
   }
   const text = m => m.tool_calls?.[0].function.arguments ?? m.content;
+  // ST 1.19 将按深度插入的 system 一起计入 chatHistory-N。卡片正则也可能
+  // 已把开场的显示层删掉。只核对本轮已发出的完整楼序，不从原聊天回填文字。
+  function withDepth(ctx, rows, draft, floor, last) {
+    if (!draft.pins || draft.packets?.length || floor % 2 !== 1 || floor > last) return;
+    const at = rows.findIndex(r => r.id === 'newMainChat' && r.msg.role === 'system');
+    if (at < 0 || rows.slice(0,at).some(r => r.msg.role !== 'system')) return;
+    // 只处理完整单聊。插件供稿、追加的召回、署名消息或外部改写仍走原来路径。
+    for (const r of rows) {
+      if (r.msg.role !== 'system') continue;
+      const pin = draft.pins.get(r.msg);
+      if (!r.id || r.tail || r.layer || typeof r.msg.content !== 'string' ||
+          Object.keys(r.msg).some(k=>k!=='role' && k!=='content') ||
+          (!r.owner && (!pin || pin.id !== r.id || pin.role !== 'system' || pin.text !== r.msg.content))) return;
+    }
+    const turns = [];
+    let gap = false;
+    for (let i = at+1; i <= last; ++i) {
+      const r = rows[i], m = r.msg, pin = draft.pins.get(m);
+      if (r.id !== 'chatHistory-' + (i-at)) return;
+      if (m.role === 'system') {
+        if (turns.length % 2) gap = true;
+        continue;
+      }
+      const level = turns.length, user = level % 2 === 1, saved = ctx.chat[level];
+      if (level > floor || !chat(r,user ? 'user':'assistant') || !clean(saved,user)) return;
+      if (user && m.content !== saved.mes) return;
+      const source = pin ?? (!user && level > 0 ? draft.cleaned?.get(m) : null);
+      if (!source || source.id !== r.id || source.role !== m.role || source.text !== m.content) return;
+      turns.push(i);
+    }
+    if (gap && turns.length === floor+1 && turns.at(-1) === last) return turns;
+  }
   function plan(ctx, data, turn, draft, pair, form, status, config) {
     const skip = why => { status.sessionSkip = why; };
     const rows = draft.pairRows, ms = data.messages, report = turn.report, floor = turn.floor;
@@ -38,8 +70,8 @@ const HeminiSession = (() => {
         (pair ? pair.input !== ms[last] || pair.source !== ms[end] || !plain(pair.source) :
           rows.some(r => r.world) || ms[last-1]?.role === 'user'))
       return skip('玩家发言或资料归属不明');
-    // 不移动插在对话中的系统规则。历史只从当前楼向前连续认领，遇到不能确认的楼层立即停止。
-    let start = last, opening, firstInput, carryUntil = -1;
+    // 先沿用相邻对话的配对方式。只有完整楼序才可区分深度规则和真实发言。
+    let start = last, opening, firstInput, carryUntil = -1, depth;
     const history = [];
     if (form) {
       start = form.form.index;
@@ -85,8 +117,12 @@ const HeminiSession = (() => {
           if (opening) { carryUntil = start; start = head; }
         }
       }
-      if (!opening && (!history.length || !rows.slice(0,start).some(r => chat(r,'user'))))
-        return skip('没有可核对的开场或历史');
+      if (!opening && (!history.length || !rows.slice(0,start).some(r => chat(r,'user')))) {
+        depth = withDepth(ctx,rows,draft,floor,last);
+        if (!depth) return skip('没有可核对的开场或历史');
+        start = depth[0];
+        opening = ms[start].content;
+      }
     }
     const items = [], labels = [];
     // 上一轮的当前发言在下一轮仍采用相同的记录格式。只从本轮发包副本取值，不复用旧世界状态。
@@ -97,6 +133,13 @@ const HeminiSession = (() => {
       add(result,live?'玩家发言':'已配对发言',live?'turn':'history');
     }
     function add(m, source, category) { items.push(m); labels.push({source,category}); }
+    if (depth) {
+      // PG 一条工具记录结束后再出现 system 会打断对话。规则仍逐条用 system 发出，
+      // 相互次序不变，连同原先在最后的规则排在会话前面。只改这一轮的发包副本。
+      for (let i=start;i<ms.length;i++) if (ms[i].role==='system') {
+        items.push(ms[i]); labels.push({keep:i});
+      }
+    }
     if (opening) {
       // 以固定的数据标记开始，不增加扮演台词或额外要求。动态世界书只进入最后一组。
       add({role:'user',content:'{"type":"session_start"}'},'会话起点','history');
@@ -109,26 +152,45 @@ const HeminiSession = (() => {
         labels.push({keep:i});
       }
     }
-    for (let i=history.length-1;i>0;--i) {
-      const {level,reply,input} = history[i];
-      if (config.stableCache) { sync(level,reply,input,false); continue; }
-      const t = HeminiTurnHistory.pair(names[1], 'turn_hm_'+level, reply, input);
-      add(t.opening,'已配对回复','history'); add(t.result,'已配对发言','history');
+    if (depth) {
+      // 深度条目隔开的回复单独留一条历史记录，避免误写成这一轮的输入。
+      for (let level=1; level<=floor; level+=2) {
+        const left = depth[level-1], right = depth[level];
+        const joined = level>1 && right === left+1;
+        if (level>1 && !joined) {
+          const [call,result] = record('hm_history_'+(level-1),{query:'history'},
+            {role:'assistant',game_content:ms[left].content});
+          add(call,'历史回复','history'); add(result,'历史回复','history');
+        }
+        sync(level,joined ? ms[left].content : null,ms[right].content,level===floor);
+      }
+    } else {
+      for (let i=history.length-1;i>0;--i) {
+        const {level,reply,input} = history[i];
+        if (config.stableCache) { sync(level,reply,input,false); continue; }
+        const t = HeminiTurnHistory.pair(names[1], 'turn_hm_'+level, reply, input);
+        add(t.opening,'已配对回复','history'); add(t.result,'已配对发言','history');
+      }
+      sync(floor,history[0]?.reply,ms[last].content,true);
     }
-    sync(floor,history[0]?.reply,ms[last].content,true);
-    const old = ms.slice(start,end+1);
+    const stop = depth ? ms.length : end+1;
+    const old = ms.slice(start,stop);
     const before = old.reduce((v,m) => v+m.content.length,0);
     const extra = items.reduce((v,m,i) => v+text(m).length+(labels[i].keep == null ? 64 : 0),0)-before;
     if (extra > room-1024) return skip('整理后上下文余量不足');
-    const messages = [...ms.slice(0,start), ...items, ...ms.slice(end+1)];
+    const messages = [...ms.slice(0,start), ...items, ...ms.slice(stop)];
     if (!HeminiTurnHistory.validBoundaries(messages)) return skip('工具记录前缺少可核对的玩家发言');
-    return { messages, session:{ start, count:old.length, labels, opening:!!opening, form:!!form,
-      live:!!pair, archived: Math.max(0,history.length-1)+(firstInput ? 1 : 0), lore:pair ? AstraContext.cost(pair.source.content) : 0 } };
+    return { messages, session:{ start, count:old.length, labels, opening:!!opening, form:!!form, depth:!!depth,
+      live:!!pair, archived: depth ? (floor-1)/2 : Math.max(0,history.length-1)+(firstInput ? 1 : 0), lore:pair ? AstraContext.cost(pair.source.content) : 0 } };
   }
   function describe(report, snap, packed) {
     const {start,count,labels,opening,form,live,archived,lore} = packed.session;
     const ch = report.channel, m = report.metrics;
     ch.session = {opening,live,archived};
+    if (packed.session.depth) {
+      ch.session.depth = true;
+      report.notes.push('本轮含按楼层插入的规则。系统消息按原顺序排在对话前，开场与玩家发言各保留一份。');
+    }
     if (live) ch.sources = 1;
     if (form) ch.form = snap.toolForm = true;
     snap.toolHistory = true;

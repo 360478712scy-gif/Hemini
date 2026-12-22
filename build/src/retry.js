@@ -56,7 +56,8 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     const filtered = t.pg && completion === 'blocked' && o.contentFilter && !o.otherBlock &&
       (channel.path === 'text' || channel.path === 'direct');
     const reasons = [extra?.finish_reason, extra?.finishReason, extra?.stop_reason];
-    return s.pg === t.pg && index < s.limit && read().enabled && t.ticket === read().ticket && t === active() &&
+    return !HeminiTurnState.engineBits(m,t.stateKeys) && !HeminiTurnState.engineBits(user,t.stateKeys) &&
+      s.pg === t.pg && index < s.limit && read().enabled && t.ticket === read().ticket && t === active() &&
       t.report.trusted && (t.allowSwipe || t.pgStateOnly && (channel.form || filtered || Array.isArray(m?.variables))) &&
       serviceReply(o) && o.rendered && o.ended && !o.stopped && !o.conflict && !o.failed && !o.tool &&
       !o.malformed.length && !o.suspectedLoss && !o.recoveredChars && !channel.external && !channel.incomplete &&
@@ -84,6 +85,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   // 在回包还没进入酒馆之前排除变量变动、聊天切换和后台任务。
   function canRepeat(t, c, stream, reply, signal) {
     const s=t.retrySource, user=s.user;
+    if (HeminiTurnState.engineBits(user,t.stateKeys) || HeminiTurnState.engineBits(reply,t.stateKeys)) return false;
     if (t.pgDisplayOnly && (user.variables || user.extra?.variables || reply?.variables ||
         HeminiTurnState.hasRecord(t.scope.chat[t.floor-1]))) return false;
     return !signal.aborted && !stream.isStopped && !stream.isFinished && t.ticket===read().ticket &&

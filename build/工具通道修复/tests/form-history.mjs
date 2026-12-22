@@ -45,6 +45,45 @@ export function checkFormHistory({fixture, assert, channel, checkSession, pairFi
     return {...x,page,input,source,marker,rules};
   }
   checkSession({assert,pairFixture,make,submission,worldText});
+  {
+    const field = '<input class="selected" id="zone" value="a   b" title=\'例子 style="padding: 4px"\' style="display:none">';
+    const area = '<textarea>  第一行\n    第二行\n  </textarea>';
+    const icon = '<i class="fa-solid fa-pen"></i>';
+    const note = '<!--  保留注释\n    内容  -->';
+    const display = '<meta name="viewport" content="width=device-width, initial-scale=1">\n    '+
+      '<link rel="stylesheet" href="https://example.invalid/theme.css">';
+    const insert = '<div class="box" style="padding: 4px;">\n        '+field+area+icon+note+'\n    </div>';
+    const withFields = opening.replace('<style>',display+'<style>').replace('</form>',insert+'</form>');
+    const x=make(); x.config.toolBody=false;
+    x.ctx.chat[0].mes=x.ctx.chat[0].swipes[0]=x.page.content=x.draft.pins.get(x.page).text=withFields;
+    x.attach();
+    const page=x.data.messages.find(m=>m.role==='assistant').content;
+    assert(page.includes('<div class="box">\n'+field+area+icon+note+'\n</div>'));
+    assert(!page.includes('example.invalid') && !page.includes('viewport'));
+    assert.equal(x.ctx.chat[0].mes,withFields);
+    assert.equal(x.ctx.chat[1].mes,submission);
+    const broken=make(); broken.config.toolBody=false;
+    const malformed=withFields.replace('</textarea>','');
+    broken.ctx.chat[0].mes=broken.ctx.chat[0].swipes[0]=broken.page.content=broken.draft.pins.get(broken.page).text=malformed;
+    broken.attach();
+    assert(broken.data.messages.find(m=>m.role==='assistant').content.includes(malformed.slice(malformed.indexOf('<div'),malformed.indexOf('</form>'))));
+    const merged = make(), rows=merged.data.messages.map(msg=>({msg})), k=rows.findIndex(r=>r.msg===merged.page);
+    merged.draft.mergedPage={msg:merged.page,text:merged.page.content};
+    const report = {saved:0};
+    channel.compactMerged(merged.ctx,rows,merged.draft,1,report);
+    assert.equal(report.mergedForm,k);
+    assert(!rows[k].msg.content.includes('<script>') && merged.page.content.includes('<script>'));
+    assert.equal(rows[k+1].msg,merged.input);
+    for(const change of ['different','stale','media']) {
+      const y=make(), list=y.data.messages.map(msg=>({msg}));
+      y.draft.mergedPage={msg:y.page,text:y.page.content};
+      if(change==='different') y.ctx.chat[1].mes='其他输入';
+      if(change==='stale') y.page.content+=' ';
+      if(change==='media') y.ctx.chat[0].extra={media:[{}]};
+      channel.compactMerged(y.ctx,list,y.draft,1,{saved:0});
+      assert.equal(list[k].msg,y.page);
+    }
+  }
   // 精简无需工具、流式、PG 或世界书。除已核实的开场之外，每条消息均应保留原对象。
   for (const provider of ['custom','openai','makersuite','vertexai','openrouter','claude']) {
     for (const withBook of [true,false]) for(const stream of [true,false]){

@@ -43,6 +43,21 @@
 .lab-result span {color:var(--ink3);font-size:var(--fs-1);white-space:nowrap;}
 .lab-located:focus {outline:2px solid var(--brass);outline-offset:3px;}
 
+dialog.hub { right: var(--hm-guide-space,0px); }
+dialog.hub[data-guide-wide] { width:min(920px, calc(100vw - 360px)); }
+dialog.hub[data-guide-peek], dialog.hub[data-guide-peek]::backdrop { visibility:hidden; }
+/* 全局极短过渡仍会让浏览器先返回上一帧的位置。高亮框和面板需要同步定位。 */
+@media (prefers-reduced-motion: reduce) {
+  dialog.hub, dialog.hub .dialogue, dialog.hub .staff, dialog.hub .staff-tab { transition-property:none; }
+}
+/* 切换分区时淡出上页。导航栏和目标始终保留清晰的文字与原生点击。 */
+.hub[data-guide-section] .dialogue > :not(.staff) { opacity:.24;filter:blur(1.6px); }
+.hub[data-guide-section] .staff-tab.active:not([data-guide-target]) { opacity:.68; }
+.hub .staff-tab[data-guide-target] { background:var(--raise);color:var(--ink);font-weight:600; }
+.hub .staff-tab[data-guide-target] .glyph { color:var(--brass); }
+.hub .staff-tab[data-guide-target]:is(:hover,:focus-visible) { background:var(--brass-wash); }
+.hub[data-guide-writing]:not([data-guide-wide]) .style-list { gap:6px; }
+.hub[data-guide-writing]:not([data-guide-wide]) .style-row { padding-block:7px; }
 @media (max-width: 720px) {
   .hub .staff { overflow: auto hidden; }
   .hub .staff-tab { flex: 1 0 60px; }
@@ -54,4 +69,54 @@
 @media (max-height: 510px) {
   .hub .staff-tab { min-height: 44px; }
   .hub .modal-foot { padding-block: 4px; }
+}
+
+/* 潮位尺上的九个一级分区。正文档案是一张按时间读取的信笺。 */
+@media(min-width:721px){
+  .hub .staff-tab { flex:1 1 70px; min-height:54px; }
+}
+@media (min-width:721px) and (max-height:645px) {
+  .hub .staff-tab { min-height:44px; padding-block:2px; gap:2px; }
+  .hub .staff-tab .glyph { width:18px; height:18px; }
+}
+.hub .door-row { grid-template-columns:auto minmax(0,1fr) auto; gap:16px; }
+.hub .door-row .set-copy { min-width:0; overflow-wrap:anywhere; }
+.hub header .hd-title h2 {max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.door-icon { display:grid; place-items:center; width:38px; height:42px; flex:none; color:var(--brass); }
+.door-icon svg { width:26px; height:26px; }
+.hub .sum-model-col { max-width:100%; }
+.hub .sum-input,.hub .sum-select { width:100%; min-width:0; }
+.hub .sum-step button,.hub .sum-select,.hub .sum-input { min-height:44px; }
+.album-top,.album-top>div,.album-nav {display:flex;align-items:center;gap:14px;justify-content:space-between;flex-wrap:wrap}
+.album-top {margin-bottom:14px}
+.album-top>div {justify-content:start;font-family:var(--serif);font-size:var(--fs-4);letter-spacing:var(--tr-2)}
+.album-top b {font:500 var(--fs-2) var(--num-s);letter-spacing:var(--tr-1);color:var(--brass)}
+.album-story {background:var(--brass-wash);border-left:2px solid var(--brass);padding:15px 19px;margin:0 0 8px}
+.album-story .sec-note {margin:0}
+.chart-note {min-width:0;overflow-wrap:anywhere}
+.chart-note h4 {margin:0 0 7px;font-size:var(--fs-1);font-weight:600;letter-spacing:var(--tr-2);line-height:1.55;color:var(--ink3)}
+.album-text,.chart-note p {margin:0;font:400 var(--fs-2)/1.85 var(--sans);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.album-text {padding-block:12px}
+.album-story .chart-note h4 {color:var(--brass)}
+.album-story .chart-note p {font:500 var(--fs-3)/1.85 var(--serif)}
+.album-fields {display:grid;grid-template-columns:1fr 1fr;column-gap:26px}
+.album-fields .chart-note,.album-pages .chart-note {padding:16px 0;border-bottom:1px solid var(--line)}
+.album-pages {scroll-margin-top:14px}
+.album-nav {margin-top:15px;color:var(--ink2)}
+@media(max-width:720px) {
+  .hub .staff {overscroll-behavior-inline:contain}
+  .hub .door-row {gap:9px}
+  .door-icon {width:28px}
+  .hub .sum-model-col {width:100%}
+  .hub .sum-input,.hub .sum-select {font-size:16px}
+  .album-fields {grid-template-columns:minmax(0,1fr)}
+  .album-top {gap:10px}
+  .album-top>div {gap:7px}
+}
+
+/* 小屏保留 44px 触控高度，减少文字两侧的空隙。 */
+@media (max-width: 360px) and (max-height: 640px) {
+  .hub .door-row, .hub .sum-cfg > .set-row { padding-block: 6px; gap: 7px; }
+  .hub .door-row .set-copy small, .hub .sum-cfg .set-copy small { line-height: 1.42; }
+  .hub .door-row .sw-btn { min-height: 44px; }
 }

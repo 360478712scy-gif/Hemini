@@ -19,6 +19,92 @@ const updaterEngine = (() => {
   let bootTimer = null;
   let retryTimer = null;
   let retryCount = 0;
+  let selectionEpoch = 0;
+
+  // ST 按名称覆盖文件时，部分酒馆助手版本不会重新读取同名预设的脚本树。
+  // 只在宿主确认导入、保存、切换完成，且两个副本都属于本次导入时才询问。
+  function watchImports() {
+    const live = () => W.SillyTavern?.getContext?.();
+    const ctx = live(), bus = ctx?.eventSource, events = ctx?.eventTypes;
+    if (!bus?.on || !(bus.removeListener || bus.off) || !events?.OAI_PRESET_CHANGED_AFTER) return;
+    let pending, timer, awaitingSave;
+    const helper = () => W.TavernHelper || SCRIPT_W?.TavernHelper;
+    const single = scripts => {
+      const panel = Array.isArray(scripts) && scripts.length === 1 && scripts[0];
+      return panel?.type === 'script' && panel.id === PANEL_SCRIPT_ID && panel.enabled === true &&
+        typeof panel.content === 'string' && panel.content.includes(HOST_ID) ? panel : null;
+    };
+    const selected = (c, name) => c?.mainApi === 'openai' &&
+      c.chatCompletionSettings?.preset_settings_openai === name &&
+      c.getPresetManager?.('openai')?.getSelectedPresetName?.() === name;
+    const script = obj => single(obj?.extensions?.tavern_helper?.scripts);
+    function prepare(e) {
+      pending = null;
+      awaitingSave = null;
+      clearTimeout(timer);
+      try {
+        const name = e?.presetName, c = live();
+        if (!name || !selected(c,name)) return;
+        const next = script(validateRemotePreset(e.data)), old = script(c.chatCompletionSettings);
+        if (!old || !next || old.content === next.content ||
+            single(helper()?.getScriptTrees?.({type:'preset'}))?.content !== old.content) return;
+        pending = {name, old:old.content, next:next.content};
+        timer = setTimeout(()=>{ pending=null; },30000);
+      } catch { /* 不是可单独核对的面板，交由宿主处理。 */ }
+    }
+    function stale(job) {
+      const c=live(), th=helper();
+      if (runtimeDisposed || selectionEpoch!==job.epoch || !selected(c,job.name) ||
+          typeof th?.replaceScriptTrees!=='function') return;
+      const preset=c.getPresetManager('openai').getCompletionPresetByName?.(job.name);
+      const current=script(c.chatCompletionSettings), saved=script(preset);
+      const active=single(th.getScriptTrees?.({type:'preset'}));
+      if (current?.content===job.next && saved?.content===job.next && active?.content===job.old) return {c,th,active,saved,preset};
+    }
+    async function reconcile(job) {
+      const warn = () => W.toastr?.warning?.('请先保存输入框里的草稿，刷新页面后再使用新预设。','Hemini 仍在使用旧面板',{timeOut:0,extendedTimeOut:0});
+      try {
+        const a=stale(job);
+        if (!a) return;
+        const {c}=a;
+        if (!c.Popup?.show?.confirm || !c.POPUP_RESULT || Object.keys(a.preset.extensions.tavern_helper.variables||{}).length ||
+            c.streamingProcessor && !c.streamingProcessor.isFinished) return warn();
+        const choice=await c.Popup.show.confirm('加载刚导入的 Hemini 面板？',
+          '同名预设已替换，当前页还在运行旧脚本。只在你信任这个文件时加载新面板。',
+          {okButton:'加载新面板',cancelButton:'稍后刷新'});
+        const b=stale(job);
+        if (!b) return;
+        if (choice!==c.POPUP_RESULT.AFFIRMATIVE || busy || b.c.streamingProcessor && !b.c.streamingProcessor.isFinished) return warn();
+        await b.th.replaceScriptTrees([cloneJson(b.saved)],{type:'preset'});
+        if (stale(job)) warn();
+      } catch { if (!runtimeDisposed && selectionEpoch===job.epoch) warn(); }
+    }
+    function afterSave() {
+      if (!awaitingSave) return;
+      const job=awaitingSave;
+      awaitingSave=null;
+      clearTimeout(timer);
+      timer=setTimeout(()=>reconcile(job),0);
+    }
+    const changed=()=>{
+      ++selectionEpoch;
+      const job=pending;
+      pending=awaitingSave=null; clearTimeout(timer);
+      if (job) {
+        job.epoch=selectionEpoch;
+        // 同名文件先写入，活动连接随后才落盘。先等酒馆的保存回执，
+        // 避免玩家点「稍后刷新」立刻刷新时重新载入旧连接。旧宿主没有该事件时限时复查。
+        awaitingSave=job;
+        timer=setTimeout(afterSave,events.SETTINGS_UPDATED ? 3200 : 0);
+      }
+    };
+    for(const [event,fn] of [[events.OAI_PRESET_IMPORT_READY,prepare],[events.OAI_PRESET_CHANGED_AFTER,changed],
+        [events.SETTINGS_UPDATED,afterSave]]) {
+      if (!event) continue;
+      bus.on(event,fn);
+      cleanupFns.push(()=>{clearTimeout(timer); pending=awaitingSave=null; (bus.removeListener || bus.off).call(bus,event,fn);});
+    }
+  }
 
   function readMeta() {
     try {
@@ -468,6 +554,7 @@ const updaterEngine = (() => {
       return { ok: false, reason: 'readonly' };
     }
 
+    const epoch = selectionEpoch;
     const liveEnv = await adapter.load();
     if (!liveEnv || liveEnv.kind !== 'st' || !liveEnv.isHemini) {
       return { ok: false, reason: 'not_hemini' };
@@ -475,6 +562,15 @@ const updaterEngine = (() => {
     const selected = () => String(pm.getSelectedPresetName?.() || liveEnv.presetName || '');
     const presetName = selected();
     if (!presetName) return { ok: false, reason: 'not_hemini' };
+    const changed = () => runtimeDisposed || epoch !== selectionEpoch || selected() !== presetName ||
+      W.SillyTavern.getContext()?.chatCompletionSettings !== oai;
+    const cancel = () => {
+      busy = false;
+      phase = 'available';
+      if (!runtimeDisposed) notifyPanelRefresh();
+      return { ok:false, reason:'preset_changed' };
+    };
+    if (changed()) return cancel();
 
     busy = true;
     phase = 'applying';
@@ -490,12 +586,7 @@ const updaterEngine = (() => {
       const parsed = validateRemotePreset(JSON.parse(text));
 
       // 下载时玩家可能已切换预设。过期回执不能写进新选中的预设。
-      if (runtimeDisposed || selected() !== presetName || W.SillyTavern.getContext()?.chatCompletionSettings !== oai) {
-        busy = false;
-        phase = 'available';
-        if (!runtimeDisposed) notifyPanelRefresh();
-        return { ok: false, reason: 'preset_changed' };
-      }
+      if (changed()) return cancel();
       // 同 ID 的旧面板可能不含工具模块，避免自动更新时移除这项功能。
       if (silent && HeminiToolBody) {
         const next = parsed.extensions.tavern_helper.scripts.find(s => s?.id === PANEL_SCRIPT_ID);
@@ -528,16 +619,19 @@ const updaterEngine = (() => {
       }
 
       // 3. 持久化客户端设置并刷新原生提示词管理器
+      if (changed()) return cancel();
       if (typeof ctx.saveSettings === 'function') {
-        try { await ctx.saveSettings(); } catch { ctx.saveSettingsDebounced && ctx.saveSettingsDebounced(); }
+        try { await ctx.saveSettings(); } catch { if (!changed()) ctx.saveSettingsDebounced?.(); }
       } else if (typeof ctx.saveSettingsDebounced === 'function') {
         ctx.saveSettingsDebounced();
       }
+      if (changed()) return cancel();
       if (adapter && typeof adapter.refreshPromptManager === 'function') {
         try { await adapter.refreshPromptManager(); } catch { }
       }
 
       // 4. 手动点击更新时同步刷新正则渲染（后台静默更新不打断当前楼层阅读）
+      if (changed()) return cancel();
       const th = W.TavernHelper || (SCRIPT_W && SCRIPT_W.TavernHelper) || null;
       if (!silent && th && typeof th.replaceTavernRegexes === 'function') {
         try {
@@ -545,6 +639,7 @@ const updaterEngine = (() => {
         } catch { }
       }
 
+      if (changed()) return cancel();
       writeMeta({
         lastUpdatedFrom: PRESET_VER,
         lastUpdatedTo: manifest.version,
@@ -760,6 +855,7 @@ const updaterEngine = (() => {
   }
 
   function start() {
+    watchImports();
     consumeJustUpdatedToast();
     bootTimer = setTimeout(() => {
       bootTimer = null;

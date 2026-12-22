@@ -44,7 +44,7 @@ const HeminiHistory = (() => {
     return value.trim() && value.length < original.length ? value : original;
   }
 
-  function clean(rows, cfg, settings, report, stateReady, extensions) {
+  function clean(rows, cfg, settings, report, stateReady, extensions, draft) {
     if (cfg.clean === 'off') return;
     const allowed = extensions?.preset_allowed_regex, name = settings.preset_settings_openai;
     if (extensions?.disabledExtensions?.includes('regex') ||
@@ -91,10 +91,45 @@ const HeminiHistory = (() => {
       if (!parts && typeof content === 'string') saved = m.content.length - content.length;
       if (saved > 0 || repaired) {
         r.msg = { ...m, content };
+        // 给本次清理产生的历史副本单独留来源。插件之后再改过的副本不能沿用。
+        const pin = draft?.pins?.get(m);
+        if (!parts && pin && pin.id === r.id && pin.role === m.role && pin.text === m.content) {
+          (draft.cleaned ??= new WeakMap()).set(r.msg, { id:r.id, role:m.role, text:content });
+        }
         report.saved += Math.max(0,saved); report.cleaned++;
       }
     }
     return true;
   }
-  return { clean };
+  // 仅精简展开后的当前变量快照。JSON.parse 只验证，不能重新序列化：
+  // 大整数、重复键、数字写法、字符串转义和空格都要保留原样。
+  function compactState(rows, report) {
+    const open = '<status_current_variables>', close = '</status_current_variables>';
+    let saved = 0;
+    for (const row of rows) {
+      const m = row.msg, text = m.content;
+      if (row.owner || row.tail || !HeminiAdvanced.plain(m) || text.length > 256000) continue;
+      const at = text.indexOf(open);
+      if (at < 0 || text.indexOf(open, at + 1) >= 0 || /<%|%>|\x60\x60\x60|~~~|<\s*(?:pre|code|script|template)\b/i.test(text)) continue;
+      const end = text.indexOf(close);
+      if (end < at || text.indexOf(close, end + 1) >= 0 ||
+          text.lastIndexOf('<!--', at) > text.lastIndexOf('-->', at)) continue;
+      const body = text.slice(at + open.length, end);
+      const raw = body.trim();
+      if (!raw.startsWith('{') || !raw.endsWith('}') || !raw.includes('\n')) continue;
+      try { JSON.parse(raw); } catch { continue; }
+      const compact = raw.replace(/"(?:[^"\\]|\\.)*"|[ \t\r\n]+/g, s => s[0] === '"' ? s : '');
+      if (compact.length >= raw.length) continue;
+      const start = at + open.length + body.indexOf(raw);
+      row.msg = { ...m, content: text.slice(0, start) + compact + text.slice(start + raw.length) };
+      delete row.estimate;
+      saved += raw.length - compact.length;
+    }
+    if (saved) {
+      report.saved += saved;
+      report.stateCompact = saved;
+      report.notes.push('本轮变量快照省去 ' + saved + ' 个排版空白，保留字段和值。');
+    }
+  }
+  return { clean, compactState };
 })();

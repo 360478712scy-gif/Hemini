@@ -208,6 +208,25 @@ function createSemanticSearch() {
     }
     return found.sort((a,b) => b.score - a.score);
   }
+  // 本机 BGE 同批按最长文本补齐。只有向量已覆盖全部候选时，才给二次排序控制批量。
+  // 保留语义第一和最强字面命中，至少两条。只选整条，原卷、向量命中和云端请求不变。
+  function rankBatch(list, query, complete) {
+    if (!complete || list.length <= 2 || cfg.rank.model !== 'BAAI/bge-reranker-v2-m3' ||
+        !loopback(new URL(cfg.rank.url))) return list;
+    const limit = 1152;
+    if (list.length * (query.length + Math.max(...list.map(d=>d.text.length))) <= limit) return list;
+    const literal = list.reduce((a,b)=>a.score >= b.score ? a : b);
+    const selected = [list[0], literal === list[0] ? list[1] : literal];
+    let longest = Math.max(...selected.map(d=>d.text.length));
+    for (const d of list) {
+      if (selected.includes(d)) continue;
+      const next = Math.max(longest,d.text.length);
+      if ((query.length + next) * (selected.length + 1) > limit) continue;
+      longest = next;
+      selected.push(d);
+    }
+    return selected;
+  }
   async function search({ input, recent, pool = [], packets = [] }) {
     if (!cfg.embed.on && !cfg.rank.on) return null;
     cancel('query');
@@ -264,9 +283,10 @@ function createSemanticSearch() {
         if (cfg.rank.on && !signal.aborted && version === epoch) {
           for (const d of docs) add(d);
           try {
-            const list = await rerank(cfg.rank, q, candidates, signal);
+            const batch = rankBatch(candidates, q, stats.indexed === stats.pool);
+            const list = await rerank(cfg.rank, q, batch, signal);
             if (signal.aborted || epoch !== version) return;
-            stats.ranked = candidates.length;
+            stats.ranked = batch.length;
             // 重排只提升可信候选。低分、空结果、模型间分歧均不抹掉已经找回的段落。
             const prior = [...picked];
             picked.clear();

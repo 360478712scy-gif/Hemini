@@ -1,0 +1,29 @@
+:host{all:initial;--paper:#141b1d;--ink:#ece7da;--brass:#dba85c;--rule:#b9c6bb44;color-scheme:dark}
+:host(.light-ink){--paper:#f6f1e6;--ink:#27231c;--brass:#7d5010;--rule:#6657304f;color-scheme:light}
+:host(#hemini-entry-top){display:block;position:relative;flex:0 0 auto;width:100%;box-sizing:border-box;margin:0;isolation:isolate}
+:host(#hemini-entry-float){display:block;position:fixed;z-index:2900;top:var(--hm-top,60vh);width:46px;height:52px;user-select:none;-webkit-user-select:none}
+:host([data-side=left]){left:env(safe-area-inset-left,0px)}
+:host([data-side=right]){right:env(safe-area-inset-right,0px)}
+button{border:0;background:transparent;font:500 15px/1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;cursor:pointer;box-sizing:border-box;padding:0;color:var(--ink);width:100%;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:2px solid var(--brass);outline-offset:-2px}
+button span{display:inline-flex;align-items:center;justify-content:center;gap:7px;box-sizing:border-box;color:var(--ink);background:var(--paper);border:1px solid var(--rule)}
+svg{width:19px;height:19px;color:var(--brass);flex-shrink:0}
+.top{height:33px;gap:8px}
+.top span{height:100%;padding-inline:17px;letter-spacing:.14em;border-block-color:transparent}
+.top b{font:500 16px Georgia,"Songti SC",serif}
+.top::before,.top::after{content:"";height:5px;flex:1;border-bottom:1px solid var(--rule);background:repeating-linear-gradient(90deg,var(--rule) 0 1px,transparent 1px 11px);mask-image:linear-gradient(90deg,transparent,black)}
+.top::after{transform:scaleX(-1)}
+.float{height:100%;touch-action:none;cursor:grab}
+.float span{width:100%;height:100%;box-shadow:0 5px 14px #0002}
+.float svg{width:26px;height:26px}
+.float:active{cursor:grabbing}
+:host([data-side=left]) span{border-left:3px solid var(--brass)}
+:host([data-side=right]) span{border-right:3px solid var(--brass)}
+@media(hover:hover){button:hover span{border-color:var(--brass);color:var(--brass)}}
+@media(max-width:720px),(pointer:coarse){
+  .top{height:44px}.top span{height:31px}
+  :host(#hemini-entry-float){width:44px}
+  :host([data-side=left]) .float{justify-content:flex-start}
+  :host([data-side=right]) .float{justify-content:flex-end}
+  .float span{width:25px}.float svg{width:17px;height:17px}
+}

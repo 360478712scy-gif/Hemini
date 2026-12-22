@@ -4,6 +4,7 @@ import { testLongMemory } from './long-memory.mjs';
 import { sampleCases } from './recovery-cases.mjs';
 import { testRetry } from './retry.mjs';
 import { testStream } from './stream.mjs';
+import { checkRequestBaseline } from './request-baseline.mjs';
 import vm from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { render } from './pipeline.mjs';
@@ -743,6 +744,51 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     src('newMainChat', '对话开始'), history(1, '第一句。'), history(2, '第二句。', 'user'),
     history(3, '第三句。'), history(4, '第四句。', 'user'), ...fixed.map(builtin), builtin('hemini_dynamic_guard')];
   const origSettings = sig(oai);
+  if (preset.function_calling) {
+    checkRequestBaseline({ctx,oai,preset,reset,run,ai,user,api,history,src,sequence,pg,check});
+    check(sig(oai)===origSettings,'对照结束后宿主设置不变');
+  }
+  for(const side of ['quiet','impersonate']) {
+    reset(); api.setConfig({wordMin:2800,wordMax:3500});
+    fire('GENERATION_STARTED', side, {}, false);
+    for (let i=0;i<5;i++) {
+      run(sequence(),{params:pg});
+      check(latest().trusted && latest().words?.min===2800 && latest().words?.max===3500 &&
+        (i<3 || !latest().notes.some(n=>n.includes('多轮同时'))), side+' 失联不影响第 '+(i+1)+' 次篇幅，也不无限续期');
+      virtualNow+=30000;
+    }
+    reset();
+    fire('GENERATION_STARTED',side,{},false); fire('GENERATION_ENDED',ctx.chat.length);
+    run(sequence(),{params:pg});
+    check(!latest().notes.some(n=>n.includes('多轮同时')),side+' 提前结束不污染下一轮');
+    reset();
+    const signal={aborted:false};
+    fire('GENERATION_STARTED',side,{signal},false); signal.aborted=true;
+    run(sequence(),{params:pg});
+    check(!latest().notes.some(n=>n.includes('多轮同时')),side+' 已取消不参与世界书归属判断');
+  }
+  reset(); api.setConfig({wordMin:1700,wordMax:2400});
+  {
+    reset();
+    const begin = '外部说明\n<status_current_variables>\n', end = '\n</status_current_variables>\n保留结尾';
+    const string = JSON.stringify(' 包含  双空格、"引号"、\\、换行\n和括号 } ');
+    const raw = '{\r\n  "a": ' + string + ', "n": 91234567890123456789,\n  "n": -0.010e+2, "items": [ true, null, { } ]\n}';
+    const flat = '{"a":' + string + ',"n":91234567890123456789,"n":-0.010e+2,"items":[true,null,{}]}';
+    const block = begin+raw+end;
+    const scene = (s,role='system',extra={}) => [...sequence(),history(5,s,role,extra)];
+    const pair = prepare(scene(block),{params:pg}), out = pair.send();
+    check(out.messages.at(-1).content===begin+flat+end && pair.before.at(-1).content===block &&
+      latest().stateCompact===raw.length-flat.length, '变量快照只移除字符串以外的空白，保留转义、大数、重复键、结构与原件');
+    for(const content of [block+block, begin+'{\n "x": 1, }'+end, '~~'+'~json\n'+block+'\n~~~',
+      '<!--'+block+'-->', '<pre>'+block+'</pre>', begin+raw, block.replace('status_current_variables','example')])
+      check(run(scene(content),{params:pg}).messages.at(-1).content===content,'不精简残缺、示例或歧义快照');
+    for(const role of ['assistant','user'])
+      check(run(scene(block,role),{params:pg}).messages.at(-1).content===block,'保留角色或玩家原话 '+role);
+    check(run(scene(block,'system',{name:'第三方'}),{params:pg}).messages.at(-1).content===block,'保留带名字的其他系统消息');
+    api.setConfig({clean:'off'});
+    check(run(scene(block),{params:pg}).messages.at(-1).content===block,'关闭清理后不动状态');
+    reset();
+  }
   {
     const stamp=JSON.stringify(oai);
     const a='展馆甲在东街。', b='档案乙在右手。', c='今天下雨了。';
@@ -793,6 +839,41 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     api.setConfig({wordMin:600,wordMax:1000});
     const short=run(sequence(),{params:pg});
     const ruleText=short.messages.find(m=>m.content?.includes('<length_target>')).content;
+    const extras = [{tools:[]},{response_format:{type:'text'}},{tools:[{type:'function',function:{name:'weather'}}],tool_choice:'auto'},
+      {functions:[{name:'weather'}],function_call:'none'}];
+    for (const opts of extras) {
+      const draft=prepare(sequence(),{params:{...pg,...opts}}), data=draft.send();
+      check(text(data).includes(ruleText) && !text(data).includes(original) &&
+        Object.keys(opts).every(k=>data[k]===opts[k]) && draft.before.some(m=>m.content===original),
+        '可选工具与纯文本声明保留原配置并使用自选篇幅 '+sig(opts));
+    }
+    for(const opts of [{response_format:{type:'json_object'}},{json_schema:{name:'task'}},{tool_choice:'required'},
+      {function_call:{name:'weather'}},{responseSchema:{}},{responseMimeType:'application/json'}])
+      check(text(run(sequence(),{params:{...pg,...opts}})).includes(original),'不干涉结构化与指定工具 '+sig(opts));
+    const squash = oai.squash_system_messages;
+    oai.squash_system_messages=true;
+    try {
+      const extra='\n其他条目  原样\n保留  ', merged=(s,id=fixed[0])=>[...sequence().slice(0,8),src(id,s)];
+      const mergedDraft=prepare(merged(original+extra),{params:pg});
+      const data=mergedDraft.send();
+      check(data.messages.at(-1).content===ruleText+extra && mergedDraft.before.at(-1).content===original+extra &&
+        !latest().trusted && !data.tools,'合并系统消息仅替换核对过的篇幅，保留其他配置与通道');
+      for(const rows of [merged(original+extra,'worldInfoBefore'), merged(original+'\n'+original), merged(original+'我改过')])
+        check(text(run(rows,{params:pg})).includes(original),'不改归属有疑问的系统消息');
+      const edited=run(merged(original+extra),{params:pg,mutate:chat=>{chat.at(-1).content+='changed';}});
+      check(edited.messages.at(-1).content===original+extra+'changed','不覆盖插件后续对篇幅所在段落的改动');
+      const suffix='\n'+fixed.slice(1,5).map(k=>builtin(k).content).join('\n');
+      const joined=merged('状态模板\n'+original+suffix,'chatHistory-5');
+      const expanded=run(joined,{params:pg,mutate:chat=>{chat.at(-1).content='更新后的状态\n'+original+suffix;}});
+      check(expanded.messages.at(-1).content==='更新后的状态\n'+ruleText+suffix,'合并后只更新原条目，保留已展开的状态及后续规则');
+      const duplicate=run([...joined,src('worldInfoAfter',original)],{params:pg});
+      check(!latest().words && !text(duplicate).includes(ruleText),'两个系统消息都有篇幅时不改写');
+      activate(fixed[0],false);
+      check(text(run(joined,{params:pg})).includes(original),'合并后关闭篇幅时也不改写');
+      activate(fixed[0]);
+    } finally {
+      if(squash===undefined) delete oai.squash_system_messages; else oai.squash_system_messages=squash;
+    }
     check(ruleText.includes('600～1,000 字') && ruleText.includes('820 字') &&
       !/弹性区间|2,400|2,000/.test(ruleText) && ruleText.endsWith('</length_target>') &&
       short.max_tokens===pg.max_tokens,'短篇区间保留标签和输出额度，按上限提前提醒');

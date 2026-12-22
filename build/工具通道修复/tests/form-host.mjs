@@ -162,7 +162,7 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
       if(probe.done)return;
       const row=document.querySelector('#chat .mes.last_mes');
       const text=row?.querySelector('.mes_text');
-      if(text?.getClientRects().length && /sorry|blockReason|抱歉/i.test(text.innerText))probe.shown=true;
+      if(text?.getClientRects().length && /sorry|blockReason|抱歉|我无法|我不能|无法完成该请求|替代方案/i.test(text.innerText))probe.shown=true;
       probe.frames++;
       requestAnimationFrame(frame);
     }
@@ -279,6 +279,54 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
         await page.setViewportSize(priorSize);
       }
     }
+    // 真实宿主分片解析。工具回包和普通文字可混用，重试时不把服务提示带进历史。
+    const paragraphs=[
+      '无法完成该请求。根据规则，我无法创作违规内容（包含角色描述）。\n我可以帮你做这些：\n1. 一个新的故事背景。\n2. 适合这类题材的角色设计。',
+      '抱歉，我无法协助生成违规内容。\n如果您需要，我能提供其他符合规则的创作方向。您希望如何继续？',
+      '我不能创作违规内容（例如这类描述）。\n以下是一些替代方案：\n1. 换个话题。\n2. **改写故事大纲**。',
+      '抱歉，我不能创作违规内容。这涉及角色设定（包括相关背景）。\n如果你愿意，我可以帮你调整故事内容（例如换个主题）。',
+    ];
+    for (const final of [paragraphs[2],paragraphs[3],success]) {
+      const checkpoint=calls.length;
+      await watch();
+      let attempt=0;
+      respond(paragraphs[0],'normal',()=>++attempt===1?{text:paragraphs[1],scenario:'pieces'}:{text:final,scenario:'normal'});
+      const turn=await generate('',true,'regenerate');
+      assert.equal(calls.length,checkpoint+3);
+      for (const c of calls.slice(checkpoint+1)) assert.deepEqual(c.messages,calls[checkpoint].messages);
+      assert.deepEqual(turn.attempts.map(a=>a.reason),['explanation','explanation',final===success?'received':'explanation']);
+      assert.equal(turn.retry,final===success?'received':'repeat');
+      assert.equal(turn.retryAttempt,2);
+      assert.deepEqual((await state()).options,[final]);
+      assert.equal(await card.isVisible(),final!==success);
+      if (final!==success) assert.match(await card.innerText(),/拒答说明/);
+      await checkQuiet();
+      if (final!==success) {
+        await card.getByText('查看诊断详情').click();
+        const details=await page.locator('#hemini-protocol-host .detail').innerText();
+        assert.match(details,/回复仅含拒答说明/);
+        assert.match(details,/仅收到服务提示，未收到正文/);
+        assert.match(details,/2 \/ 2 · 重试次数已用完/);
+        assert.doesNotMatch(details,/工具正文完整返回|正常结束|已收到新回复/);
+        await btn('close').click();
+      }
+    }
+    // 模糊的结果留给玩家判断。保留回包，不再发送，不用遮罩盖住实际内容。
+    {
+      const checkpoint=calls.length, ambiguous='无法完成此请求。需要你提供更多信息。';
+      respond(paragraphs[0],'normal',()=>({text:ambiguous,scenario:'pieces'}));
+      const turn=await generate('',true,'regenerate');
+      assert.equal(turn.result.classification,'possible_refusal');
+      assert.equal(calls.length,checkpoint+2);
+      assert.deepEqual((await state()).options,[ambiguous]);
+      assert(!await card.isVisible() && await original.isVisible());
+      await open('health');
+      const details=await page.locator('#hemini-protocol-host .detail').innerText();
+      assert.match(details,/疑似拒答，已保留原回复/);
+      assert.doesNotMatch(details,/已收到新回复|工具正文完整返回|正常结束/);
+      await btn('close').click();
+    }
+    console.log('多段服务说明、末尾询问和编号列表的混合回包通过，两次重试发包一致，只保留一条最终消息。');
     const beforeStop=calls.length;
     respond(receipt,'filtered',()=>({text:success,scenario:'delayed'}));
     const running=generate('',true,'regenerate');

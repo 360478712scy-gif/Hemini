@@ -97,6 +97,17 @@ export async function testTurnState({api,se,ctx,win,fire,run,answer,latest,reset
     check((await se.summarizeNow(false)).ok && [2,4].every(i=>!chat[i].is_system) &&
       se.getBadge().protectedCount===2,'保存状态和插图各一楼，过滤占位和示例 '+image);
   }
+  makeLongChat();
+  const custom=ctx.chat;
+  custom[2].extra={astraV1:{world:'初始'}};
+  custom[4].extra={astraV1:{world:'最新'}};
+  custom[6].extra={myEngine:{snapshot:'有效'}};
+  custom[8].extra={astraV1:{status:'pending'}};
+  run(undefined,{packet:{schema:1,source:'integration',stateful:true,stateKey:'myEngine',entries:[]}});
+  check((await se.summarizeNow(true)).ok && custom[2].is_system && !custom[4].is_system && !custom[6].is_system &&
+    custom[2].extra.astraV1.world==='初始' && se.getBadge().protectedCount===2,'自研引擎各自保留最新快照，待处理、无快照楼不顶替');
+  makeLongChat();ctx.chat[4].extra={myEngine:{snapshot:'另一分支'}};
+  check((await se.summarizeNow(false)).ok && ctx.chat[4].is_system,'自报存档键不能跨聊天沿用');
   makeLongChat();api.setConfig({keepState:false});
   ctx.chat[2].mes+='<status>码头</status>';
   check((await se.summarizeNow(false)).ok && ctx.chat[2].is_system,'关闭状态保留沿用旧行为');

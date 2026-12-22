@@ -70,6 +70,28 @@ export async function testSemantic(check) {
   const onlyRank = await search({pool:createPool(40),input:'乌鹊渡换来的信物呢？'});
   verify(calls.length === before + 1 && onlyRank.stats.ranked === 16 && onlyRank.picked.has('v/1') && !model.state().size,
     '可单独重排，最多 16 条，优先本地匹配');
+  {
+    const local = create();
+    const bge = {on:true,url:'http://127.0.0.1:17331/v1/rerank',model:'BAAI/bge-reranker-v2-m3'};
+    const mixed = createPool(13);
+    mixed[2].vol.summary = '下一站。'.repeat(140);
+    const input = '码头的旧信物，想看第 3 卷。';
+    local.configure({embed,rank:bge});
+    await local.build(mixed);
+    const result = await local.search({input,pool:mixed});
+    const post = calls.at(-1).body.documents;
+    verify(result.stats.indexed===13 && result.stats.ranked===2 && post[0]===mixed[0].vol.summary &&
+      post.includes(mixed[2].vol.summary),'本机双模型按长度整卷选入，保留语义首选和点名的长卷');
+    local.configure({rank:bge});
+    verify((await local.search({input,pool:mixed})).stats.ranked===13,'单独重排不缩小候选范围');
+    local.configure({embed,rank:{...bge,url:'https://test.invalid/v1/rerank'}});
+    await local.build(mixed);
+    verify((await local.search({input,pool:mixed})).stats.ranked===13,'远程服务保持原始候选');
+    local.configure({embed,rank:bge});
+    local.clear();
+    const partial = await local.search({input,pool:mixed});
+    verify(partial.stats.indexed<13 && partial.stats.ranked===13,'缺少部分向量时保留未索引的候选');
+  }
   const packets = [{ schema:1, source:'demo', entries:[
     {id:'open',visible:true,levels:{brief:'渡口信物', full:'长文只在本地做档位选择。'}},
     {id:'closed',visible:false},{id:'hidden',hidden:true},{id:'locked',locked:true},{id:'needs',requires:['key']},

@@ -71,16 +71,60 @@ const HeminiWords = (() => {
 - 篇幅分配与提前刹车：落笔前先按本轮目标区间敲定场景节拍数（单拍只写最推动局面的动作细节与短促交锋，不把一件事拆成多轮来回拉扯、不重复写景注水）；行文接近 ${fmt(soft)} 字即主动收拢当拍，写到约 ${fmt(max)} 字前就在自然交互节点果断停笔，绝不越过上限继续硬开新话题、追加新回合、擅自替未完事件结案，或将单轮拖到上限以外。
 - 宁短勿超与节奏优先：篇幅上限优先于“把每句交锋都写完”；未写完的后续交锋留给下一轮展开。若当前开启【极慢】或【慢速】推进挡位（尤其搭配【防抢话】时），更以守住时间跨度与停笔边界为先，当前一拍写透即收笔，不靠注水或偷跑推进凑字数。`;
   }
+  // 普通正文仍可带可选工具。强制工具或结构化任务保留各自的输出协议。
+  function acceptsText(data) {
+    return data.json_schema == null && data.responseSchema == null &&
+      (data.response_format == null || data.response_format === 'text' || data.response_format?.type === 'text') &&
+      (data.responseMimeType == null || data.responseMimeType === 'text/plain') &&
+      [data.tool_choice, data.function_call].every(choice => choice == null || choice === 'auto' || choice === 'none') &&
+      [data.tools, data.functions].every(list => list == null || Array.isArray(list));
+  }
+  // 酒馆合并后只留下首条的标识。记录这一轮唯一的系统段，不向其他功能授予来源。
+  function captureMerged(messages, items) {
+    const hits = messages.filter(m => m?.role === 'system' && typeof m.content === 'string' &&
+      m.content.includes('<length_target>'));
+    if (hits.length !== 1 || !HeminiAdvanced.plain(hits[0])) return;
+    const msg = hits[0], index = messages.indexOf(msg);
+    return { msg, text: msg.content, first: items[index]?.identifier === id };
+  }
+  function identifyMerged(rows, pin, known) {
+    if (!HeminiAdvanced.plain(pin.msg)) return;
+    const rule = [...known.values()].find(p => p?.identifier === id);
+    if (!rule || rule.injection_position === 1) return;
+    const original = rule.content, text = pin.msg.content;
+    const hits = rows.filter(r => r.msg.role === 'system' && typeof r.msg.content === 'string' &&
+      r.msg.content.includes('<length_target>'));
+    if (hits.length !== 1 || hits[0].msg !== pin.msg) return;
+    const locate = s => {
+      const i = s.indexOf(original);
+      return i >= 0 && (i === 0 || s[i-1] === '\n') && s.indexOf('<length_target>') === s.lastIndexOf('<length_target>') &&
+        (i + original.length === s.length || s[i+original.length] === '\n') ? i : -1;
+    };
+    const at = locate(text), before = locate(pin.text);
+    if (at < 0 || before < 0 || text.slice(at) !== pin.text.slice(before)) return;
+    if (!pin.first || at !== 0 || before !== 0) {
+      // 世界书可在篇幅前展开，行数和长度会改变。只有后面还有两条完整的出厂规则才认领。
+      const suffix = text.slice(at+original.length) + '\n';
+      let witnesses = 0;
+      for (const [body,p] of known) {
+        if (p && p.identifier !== id && p.injection_position !== 1 && body.length >= 64 &&
+            suffix.includes('\n'+body+'\n') && ++witnesses === 2) break;
+      }
+      if (witnesses < 2) return;
+    }
+    hits[0].wordPart = { at, end:at+original.length };
+  }
   function apply(rows, cfg, report, output) {
     const {min,max} = fit(cfg,output);
     if (min === defaults.wordMin && max === defaults.wordMax && cfg.wordMax === max && cfg.wordMin === min) return;
-    const selected = rows.filter(r => r.owner === id);
+    const selected = rows.filter(r => r.owner === id || r.wordPart);
     if (selected.length !== 1) return;
     const r = selected[0], target = targetFor(min,max), text = '<length_target>\n' + render(min,max) + '\n</length_target>';
-    r.msg = { ...r.msg, content: text };
+    const part = r.wordPart;
+    r.msg = { ...r.msg, content: part ? r.msg.content.slice(0,part.at) + text + r.msg.content.slice(part.end) : text };
     report.words = { min, max, target };
     if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
       ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
   }
-  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, apply };
+  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, acceptsText, captureMerged, identifyMerged, apply };
 })();

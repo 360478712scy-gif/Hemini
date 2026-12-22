@@ -124,7 +124,7 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   for (const k of keys) assert.equal((await inspect()).config[k],false);
   await page.evaluate(()=>window.__heminiPanelRuntime.open());
   await act('tab|tools');
-  await page.locator('#hemini-settings-host details[data-fold="advanced"] summary').first().click();
+  assert.equal(await page.locator('#hemini-settings-host details[data-fold="advanced"]').count(),0);
   for (const k of keys) await act('protocol|flag|'+k);
   await shot('资料与前缀','stableCache');
   await act('close');

@@ -23,7 +23,11 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     assert.equal(r.metrics.chars, r.layout.reduce((n,l)=>n+l.chars,0));
     assert.equal(r.layout.length,msgs.length); assert.equal(r.preview.messages.length,msgs.length);
     const calls = [], ids = new Set();
+    let previousRole;
     for(let i=0;i<msgs.length;i++) {
+      if (msgs[i].role==='system') continue;
+      if (msgs[i].tool_calls) assert(['user','tool'].includes(previousRole),'移走系统规则后工具调用仍紧跟玩家或工具结果');
+      previousRole=msgs[i].role;
       const call=msgs[i].tool_calls?.[0]; if (!call) continue;
       assert(!ids.has(call.id));ids.add(call.id);
       const result = msgs[i+1];
@@ -37,6 +41,65 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     assert.equal(calls.at(-1).result.user_input,x.ctx.chat[x.turn.floor].mes);
     return calls;
   }
+  // 酒馆的深度系统条目也会占用一个 chatHistory 编号，显示正则可能已精简开场。
+  function depthFixture(floor) {
+    const x=prep(pairFixture());
+    const raw=x.data.messages, m=[raw[0], {role:'system',content:'[chat]'}];
+    x.turn.floor=floor; x.ctx.chat.splice(floor+1);
+    x.ctx.chat[0].mes+='<options>不能复活</options>';
+    for (let i=0;i<=floor;i++) {
+      if (i===floor) m.push({role:'system',content:'规则甲'.repeat(6893)+'乙丙'});
+      if (i===2) m.push({role:'system',content:'上一轮资料'});
+      m.push(raw[i+1]);
+    }
+    m.push(raw.at(-1));
+    x.data.messages=m;
+    x.draft.pins=new WeakMap();
+    x.draft.pairRows=m.map((msg,i)=>{
+      const id=i===0?'main':i===1?'newMainChat':i===m.length-1?'postHistoryInstructions':'chatHistory-'+(i-1);
+      x.draft.pins.set(msg,{id,role:msg.role,text:msg.content});
+      return {msg,id};
+    });
+    x.turn.report.layout=m.map(v=>({category:v.role==='system'?'preset':'history',role:v.role,chars:v.content.length,tokens:10}));
+    x.turn.report.preview.messages=structuredClone(m);
+    Object.assign(x.turn.report.metrics,{chars:m.reduce((n,v)=>n+v.content.length,0),estimate:m.length*10});
+    return x;
+  }
+  for (const floor of [1,3,5]) {
+    const x=depthFixture(floor);
+    const expected=x.data.messages.filter(v=>v.role!=='system').map(v=>v.content);
+    const calls=verify(x);
+    assert(x.turn.report.channel.session.depth);
+    assert.equal(x.data.messages.at(-1).role,'tool');
+    assert(x.data.messages.slice(x.data.messages.findIndex(m=>m.role!=='system')).every(m=>m.role!=='system'));
+    assert.equal(calls[0].result.opening.game_content,'开场');
+    const content=JSON.stringify(calls);
+    for (const text of expected) assert.equal(content.split(JSON.stringify(text)).length,2,'每楼保留一次');
+    assert(!content.includes('规则甲'));
+    for (const change of [
+      x=>x.draft.pins.delete(x.data.messages.at(-3)),
+      x=>x.draft.pins.delete(x.data.messages.at(-2)),
+      x=>x.draft.pairRows.at(-3).id='chatHistory-321',
+      x=>x.draft.pins.get(x.data.messages[2]).text='来自另一轮的开场',
+      x=>x.draft.pairRows[1].id='unknown',
+      x=>x.draft.packets=[{}],
+      x=>x.ctx.chat[0].is_system=true,
+      x=>x.ctx.chat[1].mes+='已修改',
+      x=>x.config.toolSession=false,
+    ]) {
+      const y=depthFixture(floor);y.config.toolHistory=false;
+      change(y);
+      const before=y.data.messages;
+      y.attach();assert(!y.turn.report.channel.session);assert.equal(y.data.messages,before);
+    }
+  }
+  {
+    const x=depthFixture(5);
+    const msg=x.data.messages.find(v=>v.content==='收起茶杯。');
+    x.draft.pins.delete(msg);
+    x.attach();assert(!x.turn.report.channel.session);
+  }
+
   for (const model of ['pg-gemini-4-neon','pg-gemini-helium']) {
     for (const type of ['normal','swipe','regenerate']) {
       for (const count of [0,3]) {
@@ -120,11 +183,18 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     assert(!JSON.stringify(calls).includes('你好'));
     assert(!x.data.messages.some(m=>m.tool_call_id==='hm_sync_1'));
   }
-  {
-    const x=prep(pairFixture()); x.config.stableCache=true;
+  for(const stableCache of [true,false]) for(const archived of [true,false]) {
+    const x=prep(pairFixture()); x.config.stableCache=stableCache;
     const anchor=x.data.messages[4];anchor.role='system';anchor.content='深度注入';
-    const before=x.data.messages.slice(0,5);
-    assert.equal(verify(x).length,1);
+    if (archived) {
+      for(const i of [1,3]) Object.assign(x.ctx.chat[i], {is_system:true,extra:{hemini_archive:'v1'}});
+      omit(x,2,1);
+    }
+    const before=x.data.messages.slice();
+    x.attach();
+    assert(!x.turn.report.channel.session && !x.turn.report.channel.pairs,'普通回复后隔着系统规则也不产生连续工具请求');
+    assert.equal(x.data.tools?.[0]?.function.name,'soliumbra_reply');
+    assert.equal(x.data.messages.length,before.length);
     before.forEach((msg,i)=>assert.equal(x.data.messages[i],msg));
   }
   {
@@ -141,8 +211,10 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
   }
   {
     const x=prep(pairFixture());
-    const anchor=x.data.messages[4]; anchor.role='system'; anchor.content='深度指令';
-    const first=x.data.messages.slice(0,5);
+    const anchor=x.data.messages[3]; anchor.role='system'; anchor.content='深度指令。';
+    // 前面保留玩家，再接深度规则。合法的 system 间隔仍可配对。
+    omit(x,4,1);
+    const first=x.data.messages.slice(0,4);
     assert.equal(verify(x).length,1);
     first.forEach((msg,i)=>assert.equal(x.data.messages[i],msg));
   }

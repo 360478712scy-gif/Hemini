@@ -46,6 +46,36 @@ const HeminiTurnState = (() => {
   }
 
   const own=(o,k)=>o && Object.getOwnPropertyDescriptor(o,k)?.value;
+  // 只登记键名，按会话和当前候选识别，不复制、序列化或向模型发送插件存档。
+  const declarations = new WeakMap();
+  function stateKeys(ctx, packets = []) {
+    if (!Array.isArray(ctx?.chat)) return ['astraV1'];
+    const id = JSON.stringify([ctx.chatId ?? ctx.getCurrentChatId?.(),ctx.characterId,ctx.groupId]);
+    let group = declarations.get(ctx.chat);
+    if (group?.id !== id) {
+      group = { id, keys: ['astraV1'] };
+      declarations.set(ctx.chat,group);
+    }
+    for (const p of packets) {
+      const key = own(p,'stateKey');
+      if (own(p,'stateful') !== true || typeof key !== 'string' || !/^[\w.\-\u3400-\u9fff]{1,72}$/u.test(key) ||
+          ['__proto__','prototype','constructor','hemini_archive','variables'].includes(key) ||
+          group.keys.includes(key) || group.keys.length >= 9) continue;
+      group.keys.push(key);
+    }
+    return group.keys;
+  }
+  function engineBits(m, keys = ['astraV1']) {
+    const extra = own(m,'extra');
+    if (!extra) return 0;
+    let bits = 0;
+    for (let i=0;i<keys.length;i++) {
+      const record = own(extra,keys[i]);
+      const value = keys[i]==='astraV1' ? own(record,'world') : record;
+      if (value != null && value !== '' && (typeof value === 'string' || typeof value === 'object')) bits |= 16 << i;
+    }
+    return bits;
+  }
   function hasRecord(m,nonempty=false) {
     const swipe=m?.swipe_id ?? 0, slots=own(m,'variables');
     if (!Number.isSafeInteger(swipe) || swipe<0 || !Array.isArray(slots)) return false;
@@ -86,18 +116,19 @@ const HeminiTurnState = (() => {
     flags.set(m,{raw,bits});
     return bits;
   }
-  function protect(chat,first,owned=null,end=chat.length-1) {
+  function protect(chat,first,owned=null,end=chat.length-1,keys=['astraV1']) {
     const pins=new Set();
     if (!Number.isInteger(first)) return pins;
     // 只看本分支可见记录。回溯时额外允许调用方已核对卷、候选和原文的本预设隐藏楼。
     let held=0;
-    for (let i=end; i>=first && held!==15; --i) {
+    const all = (16 << keys.length)-1;
+    for (let i=end; i>=first && held!==all; --i) {
       const m=chat[i];
       if (!m || m.is_user || ((m.is_system || m.extra?.hemini_archive) && !owned?.has(i))) continue;
-      const bits=markers(m) | (hasRecord(m,true) ? 4 : 0);
+      const bits=markers(m) | (hasRecord(m,true) ? 4 : 0) | engineBits(m,keys);
       if (bits & ~held) { pins.add(i); held|=bits; }
     }
     return pins;
   }
-  return {scan,hasRecord,protect};
+  return {scan,hasRecord,protect,stateKeys,engineBits};
 })();

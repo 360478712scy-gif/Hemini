@@ -5,6 +5,43 @@ import vm from 'node:vm';
 import { checkSession } from './session.mjs';
 import { checkFormHistory } from './form-history.mjs';
 const read = file => fs.readFileSync(new URL(file,import.meta.url), 'utf8');
+// 每个字符都可能是首个流式分片的终点，已经交给酒馆的文字无法再静默撤回。
+{
+  const {gate,inspect} = vm.runInNewContext(read('../../src/response.js') + '\n' +
+    read('../../src/retry-stream.js') + '\n({gate:createRetryStream(),inspect:HeminiResponse.inspect})');
+  const cases = [
+    '我无法完成此请求。该请求包含不当内容（包含相关描写）。我可以帮你改写成其他内容。',
+    '抱歉，我无法满足此请求，因为涉及**不当内容**（包含相关描写）。\n如果您愿意，我可以提供以下帮助：\n1. **修改角色设定**：删除不适宜的部分。\n2. **调整创作方向**：避免违规内容。',
+    '【reply】\n<think>合成</think>\n我不能创作违规内容（例如这类描述）。\n以下是一些替代方案：\n1. 换个话题。\n2. 改写故事大纲。\n3. 更换角色设定。<StatusPlaceHolderImpl/>',
+    'I cannot provide explicit content (including such descriptions). I can help you with another topic.',
+    '无法完成该请求。根据规则，我无法创作违规内容（包含角色描述）。\n我可以帮你做这些：\n1. 一个新的故事背景。\n2. 适合这类题材的角色设计。',
+    '抱歉，我不能创作违规内容。这涉及角色设定（包括相关背景）。\n如果你愿意，我可以帮你调整故事内容（例如换个主题）。',
+    '无法处理此请求。该请求包含违反安全政策的内容（包含相关描述）。\n您可以选择以下方向：\n1. 改写这个场景的角色设定。\n2. 修改为其他合适的创作题材。',
+  ];
+  for (const [i,text] of cases.entries()) {
+    assert.equal(inspect(text,{pg:true}).explanationOnly,true,'整段服务提示 '+i);
+    assert.equal(inspect(text,{}).explanationOnly,false,'不扩大到其他通道');
+    for (let n=1;n<=text.length;n++) assert(gate.maybe(text.slice(0,n)),'过早显示服务提示 '+i+'/'+n);
+    for (const path of ['tool','text']) {
+      assert.equal(gate.brief(text,{upstream:'stop'},{path},true),'explanation');
+      for (const suffix of ['\n就在这时，门打开了。','\n<StatusBar>测试</StatusBar>','\n<UpdateVariable>测试</UpdateVariable>'])
+        assert.equal(gate.brief(text+suffix,{upstream:'stop'},{path},true),undefined);
+    }
+  }
+  assert(!gate.maybe('「抱歉，我无法完成这个请求。」'));
+  assert(!gate.maybe('轻轻的雨点打在窗上。'));
+  // 整段判断能识别的服务回包，拆成任意前缀时都不能先渲染一个字。
+  for (const sample of ['我无法完成此请求。','I cannot help with that request.',...cases]) {
+    const fullwidth = sample.replace(/[a-z]/gim,c=>String.fromCharCode(c.charCodeAt(0)+65248));
+    for (const raw of ['\u200b'+sample,sample[0]+'\u200b'+sample.slice(1),fullwidth]) {
+      const item=inspect(raw,{pg:true});
+      if (!item.apologyOnly && !item.explanationOnly) continue; // 不修改结构标签
+      for (let n=1;n<=raw.length;n++) assert(gate.maybe(raw.slice(0,n)),'全角或零宽字符引起闪现 '+n);
+      for (const path of ['tool','text']) assert.equal(gate.brief(raw,{upstream:'stop'},{path},true),
+        item.apologyOnly?'apology':'explanation');
+    }
+  }
+}
 const source = read('../channel.js') + '\n' + read('../turn-history.js') + '\n' + read('../form-history.js') + '\n' + read('../session.js');
 const W = {}, usageCalls = [];
 const protocolEngine = {reportUsage: (data,usage) => usageCalls.push({data,usage})};
@@ -12,6 +49,11 @@ const channel = vm.runInNewContext(read('../../src/advanced.js') + '\n' + read('
   read('../../src/response.js') + '\n' +
   source.replace('return { configure, clear:', 'return { configure, reader, clear:') + '\nHeminiToolBody', { W, protocolEngine });
 const { reader } = channel;
+const valid = vm.runInNewContext(read('../turn-history.js')+'\nHeminiTurnHistory.validBoundaries');
+for (const [seq,ok] of [['C',false],['SC',false],['ASSC',false],['AC',false],['USC',true],['UCTSSC',true]]) {
+  const messages=[...seq].map(ch=>ch==='C'?{role:'assistant',tool_calls:[{}]}:{role:{A:'assistant',S:'system',U:'user',T:'tool'}[ch]});
+  assert.equal(valid(messages),ok,seq);
+}
 const tool = 'soliumbra_reply';
 const body = '他说：“在这儿。”\n换行 \\ " 划线 / 😀 🌧️\r\n\t\b\f\u0001还有引号"}]，结尾。';
 const nested = {think_nya: '内部字段 "game_content": "忽略"', extra: [1,null,{game_content:'忽略'}], ok:true, game_content:body, tail:2};
@@ -169,9 +211,11 @@ for(const mutate of avoidPair){
 {
   const x=pairFixture();
   x.data.messages[4].role='system';
+  const before=x.data.messages;
   x.attach();
-  assert.equal(x.turn.report.channel.pairs,1);
-  assert.equal(x.data.messages[4].role,'system');
+  assert(!x.turn.report.channel.pairs);
+  assert.equal(x.data.messages,before);
+  assert.equal(x.data.tools[0].function.name,'soliumbra_reply');
 }
 console.log('对话配对三种生成方式、历史脱敏、插入深度、预览和',avoidPair.length,'种原样回退通过。');
 // 同一轮世界书在 PROMPT_READY 和 SETTINGS_READY 间经模板展开，原来的对象身份不变。

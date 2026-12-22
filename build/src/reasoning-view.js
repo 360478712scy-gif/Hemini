@@ -116,5 +116,5 @@ const nativeReasoningView = (() => {
       'MESSAGE_REASONING_EDITED', 'MESSAGE_REASONING_DELETED']) on(name, updateMessage);
   }
   sync();
-  return { row, toggle, sync, available };
+  return { row, toggle, sync, available, isHidden: () => hidden };
 })();

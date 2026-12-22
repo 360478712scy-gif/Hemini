@@ -16,11 +16,12 @@ const HeminiTurnHistory = (() => {
   const history = (r, role) => r && !r.owner && !r.world && /^chatHistory-\d+$/.test(r.id) &&
     r.msg.role === role && plain(r.msg);
 
-  // 有些连接会合并同角色消息。不可让一条普通回复直接接上另一条助手工具请求。
+  // 转接端可能单独提取系统规则。检查提取后的回合边界，原消息和规则位置不动。
   function validBoundaries(messages) {
     let prev;
     for (const m of messages) {
-      if (m.tool_calls && prev === 'assistant') return false;
+      if (m.tool_calls && (m.role !== 'assistant' || (prev !== 'user' && prev !== 'tool'))) return false;
+      if (m.role === 'system') continue;
       prev = m.role;
     }
     return true;

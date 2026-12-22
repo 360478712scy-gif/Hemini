@@ -1,4 +1,4 @@
-// 临时的真实酒馆副本。只复制程序、出厂配置、酒馆助手和切换用例指定的 SPreset，不读已有 data 或密钥。
+// 临时的真实酒馆副本。只复制程序、出厂配置、酒馆助手和用例指定的扩展，不读已有 data 或密钥。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -33,6 +33,11 @@ try {
     fs.mkdirSync(local(plugin), { recursive: true });
     sync(path.join(st, plugin), ['manifest.json','index.js','inject.js','bundled.html'], local(plugin));
   }
+  if (process.env.HEMINI_EJS_TEST) {
+    const plugin = 'public/scripts/extensions/third-party/ST-Prompt-Template';
+    fs.mkdirSync(local(plugin), { recursive: true });
+    sync(path.join(st,plugin), ['manifest.json','dist','libs','locales','settings.html'],local(plugin));
+  }
   const config = fs.readFileSync(local('default/config.yaml'), 'utf8')
     .replace(/(browserLaunch:[\s\S]*?enabled: )true/, '$1false')
     .replace(/(autoDownload|enableDownloadableTokenizers|autoUpdate|enableServerPluginsAutoUpdate): true/g, '$1: false');
@@ -47,7 +52,8 @@ try {
     if (i === 239) throw Error('临时酒馆启动超时');
     await pause(250);
   }
-  const check = spawn(process.execPath, ['tests/host-check.mjs'], { cwd: root, stdio: 'inherit',
+  const checkFile = process.env.HEMINI_GUIDE_TEST === 'import' ? 'tests/guide-import.mjs' : 'tests/host-check.mjs';
+  const check = spawn(process.execPath, [checkFile], { cwd: root, stdio: 'inherit',
     env: { ...process.env, HEMINI_ST_TMP: folder, HEMINI_ST_PORT: String(port), HEMINI_HELPER: useHelper ? '1' : '' } });
   const [status] = await once(check, 'exit');
   process.exitCode = status ?? 1;

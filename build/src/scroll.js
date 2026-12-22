@@ -16,11 +16,14 @@ function watchHeminiScroll(dialog) {
   edits.observe(body, { childList: true, subtree: true });
   body.addEventListener('scroll', schedule, { passive: true });
   body.addEventListener('toggle', schedule, true);
-  dialog.addEventListener('close', () => {
+  function stop() {
+    dialog.removeEventListener('close', stop);
     resize.disconnect(); edits.disconnect();
     body.removeEventListener('scroll', schedule);
     body.removeEventListener('toggle', schedule, true);
     if (frame) W.cancelAnimationFrame(frame);
-  }, { once: true });
+  }
+  dialog.addEventListener('close', stop, { once: true });
   schedule();
+  return stop;
 }

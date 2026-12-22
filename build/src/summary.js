@@ -341,14 +341,73 @@ const summaryEngine = (() => {
     } catch { return []; }
   }
 
+  // 酒馆有时把上游状态转成英文短句，连接管理器还会多包一层 cause。
+  // 只用来匹配已知原因，绝不把异常文本、地址或请求内容写入界面、聊天或本地存储。
+  function serviceFailure(error) {
+    if (error instanceof ArchiveError) return error;
+    const clues = [];
+    for (let i=0,e=error; e && i<4; i++, e=e.cause || e.error) {
+      if (typeof e === 'string') { clues.push(e.slice(0,512)); break; }
+      const status = Number(e.status || e.statusCode || e.response?.status);
+      if (status>=400 && status<=599) clues.push('http '+status);
+      for (const key of ['name','message','code','type']) {
+        if (typeof e[key]==='string') clues.push(e[key].slice(0,512));
+      }
+    }
+    const clue=clues.join(' ').toLowerCase();
+    const known = [
+      [/context_length_exceeded|maximum context length|context (?:limit|window).*(?:exceed|too long)|input (?:token count|length).*exceed|prompt (?:is )?too long|上下文.{0,12}(?:超出|超限|过长)/,'输入超过模型容量。请减少每卷消息数，或换用容量更大的总结模型。'],
+      [/payload too large|request entity too large|(?:http|status) 413\b/,'单次请求太大。请减少每卷消息数后再试。'],
+      [/insufficient_quota|quota exceeded|exceeded your current quota|额度不足/,'总结模型额度不足，请检查账户额度。'],
+      [/too many requests|rate[_ -]?limit|resource_exhausted|(?:http|status) 429\b|限流/,'请求过于频繁，请稍后再试。'],
+      [/prompt was blocked|content[_ -]?filter|prohibited_content|blocked by (?:the )?safety|safety settings/,'服务商拦截了这次总结请求。'],
+      [/profile.{0,60}(?:not found|does not exist)|invalid profile/,'找不到所选的连接配置，请重新选择。'],
+      [/connection manager is not available/,'请先启用酒馆的连接管理扩展。'],
+      [/unauthorized|forbidden|invalid[_ -]?api[_ -]?key|permission_denied|(?:http|status) 40[13]\b/,'未通过验证或没有权限，请检查总结连接和账号权限。'],
+      [/model[_ -]?not[_ -]?found|model.{0,80}(?:does not exist|not found|is not supported)|unknown model/,'找不到可用的总结模型，请核对模型名称和连接。'],
+      [/\bnot found\b|(?:http|status) 404\b/,'找不到接口或模型，请核对连接地址和模型名称。'],
+      [/timeout|timed out|(?:http|status) (?:408|504)\b/,'总结连接超时，请稍后重试。'],
+      [/failed to fetch|networkerror|network request failed|load failed|econnreset|econnrefused/,'无法连接总结服务，请检查网络和连接设置。'],
+      [/no candidate|candidate text empty|no message generated/,'总结模型没有返回可用文本。'],
+      [/bad request|invalid_request|unprocessable entity|(?:http|status) (?:400|422)\b/,'接口拒绝了这次请求，请核对模型及请求参数。'],
+      [/bad gateway|internal server error|service unavailable|(?:http|status) 5\d\d\b/,'总结服务暂时不可用，请稍后再试。'],
+      [/syntaxerror|invalid json|unexpected (?:token|end of json)/,'无法读取接口返回的数据，请检查连接配置。'],
+    ];
+    return new ArchiveError(known.find(([re])=>re.test(clue))?.[1] || '总结请求失败，未取得具体原因。请查看酒馆后台报错。');
+  }
+
   function extractServiceText(res) {
     if (typeof res === 'string') return res;
-    if (res && typeof res.content === 'string') return res.content;
-    if (res && res.choices && res.choices[0] && res.choices[0].message) return String(res.choices[0].message.content || '');
+    if (res?.error) throw serviceFailure(res.error);
+    const choice=res?.choices?.[0], reason=String(choice?.finish_reason || res?.stop_reason || '').toLowerCase();
+    if (/^(?:length|max_tokens|max_output_tokens)$/.test(reason))
+      throw new ArchiveError('总结达到输出上限，未写入可能残缺的纪要。请减少每卷消息数。');
+    if (/^(?:content_filter|safety|prohibited_content|blocked)$/.test(reason) || res?.promptFeedback?.blockReason)
+      throw new ArchiveError('服务商拦截了这次总结请求。');
+    if (choice?.message?.refusal) throw new ArchiveError('模型拒绝生成纪要。');
+    const value = res?.content ?? choice?.message?.content ?? choice?.text;
+    if (typeof value==='string') return value;
+    if (Array.isArray(value)) return value.filter(x=>x?.type==='text' && typeof x.text==='string').map(x=>x.text).join('');
     return '';
   }
 
-  async function callSummaryModel(systemPrompt, userPrompt, cfg) {
+  // 同一批失败后不反复消耗额度。换总结模型或连接之后，下一次正常触发可以重新处理。
+  function summaryTarget(ctx,cfg) {
+    const oai=ctx.chatCompletionSettings || {};
+    if (cfg.modelMode==='profile') {
+      const profile=listConnectionProfiles().find(p=>p.id===cfg.profileId);
+      return JSON.stringify(['profile',cfg.profileId,profile?.model]);
+    }
+    let model=cfg.customModel;
+    if (cfg.modelMode==='main') {
+      try { model=ctx.getChatCompletionModel?.() || oai.custom_model || oai.openai_model; } catch { model=''; }
+    }
+    const custom=oai.chat_completion_source==='custom';
+    return JSON.stringify([cfg.modelMode,ctx.mainApi,oai.chat_completion_source,model,
+      heminiStamp(String(custom ? oai.custom_url || '' : oai.reverse_proxy || ''))]);
+  }
+
+  async function callSummaryModel(systemPrompt, userPrompt, cfg, signal) {
     const ctx = getCtx();
     if (!ctx) throw new ArchiveError('未获取到 SillyTavern 上下文');
     if (cfg.modelMode === 'profile' && !cfg.profileId || cfg.modelMode === 'custom' && !cfg.customModel)
@@ -365,6 +424,7 @@ const summaryEngine = (() => {
         includePreset: false,
         includeInstruct: false,
         stream: false,
+        signal,
       });
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('独立连接配置未返回文本内容');
@@ -388,7 +448,8 @@ const summaryEngine = (() => {
         vertexai_region: oai.vertexai_region || undefined,
         vertexai_express_project_id: oai.vertexai_express_project_id || undefined,
         vertexai_auth_mode: oai.vertexai_auth_mode || undefined,
-      }, {}, true);
+      // 读取原始回执，以区分长度截断、服务商拦截与空文本。请求体和采样参数保持原样。
+      }, {}, false, signal);
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('指定模型未返回文本内容');
       return out;
@@ -450,6 +511,7 @@ const summaryEngine = (() => {
     pendingTask = null; busy = false;
     try { quickBar.renderOnly(); } catch { }
     renderModal();
+    try { if (typeof activePanelRefresh === 'function') activePanelRefresh('archive'); } catch {}
   }
   function cancelTask() {
     const task = pendingTask;
@@ -487,7 +549,7 @@ const summaryEngine = (() => {
       }
     }
     if (!owned.size) return;
-    for (const i of HeminiTurnState.protect(chat,first,owned)) {
+    for (const i of HeminiTurnState.protect(chat,first,owned,chat.length-1,HeminiTurnState.stateKeys(getCtx()))) {
       const v=owned.get(i);
       if (!v) continue;
       v.stateKeptIds=[...new Set([...(Array.isArray(v.stateKeptIds)?v.stateKeptIds:[]),i])];
@@ -577,9 +639,10 @@ const summaryEngine = (() => {
         first=Math.min(first,i);
       }
     }
-    const keep=pc?.mode==='full' && pc.keepState ? HeminiTurnState.protect(chat,first) : new Set();
+    const keys=HeminiTurnState.stateKeys(getCtx());
+    const keep=pc?.mode==='full' && pc.keepState ? HeminiTurnState.protect(chat,first,null,chat.length-1,keys) : new Set();
     if (pc?.mode==='full' && pc.keepState) {
-      const local=HeminiTurnState.protect(chat,vol.from,null,vol.to);
+      const local=HeminiTurnState.protect(chat,vol.from,null,vol.to,keys);
       vol.stateCandidates=vol.hiddenIds.filter(i=>local.has(i));
     }
     const held=vol.hiddenIds.filter(i=>keep.has(i));
@@ -611,7 +674,8 @@ const summaryEngine = (() => {
       return { ok: false, msg: m };
     }
     const signature = batch.map(i => i + '/' + sourceStamp(chat[i])).join('|');
-    if (isAuto && lastFailedBatch === signature) return { ok: false, msg: '上次未成功，已保留原文' };
+    const retryKey = summaryTarget(ctx,cfg) + '|' + signature;
+    if (isAuto && lastFailedBatch === retryKey) return { ok: false, msg: '上次未成功，已保留原文' };
     const task = beginTask(ctx);
     setModalStatus('正在总结第 ' + batch[0] + '～' + batch[batch.length - 1] + ' 楼（共 ' + batch.length + ' 条）…', false);
     try { quickBar.renderOnly(); } catch { }
@@ -641,9 +705,14 @@ const summaryEngine = (() => {
         '【本批次待归档楼层（第 ' + batch[0] + '～' + batch[batch.length - 1] + ' 楼）】\n' + transcript + '\n\n' +
         '请输出严格 JSON：';
 
-      const raw = await Promise.race([callSummaryModel(sysPrompt, userPrompt, cfg), new Promise((_, reject) => {
-        task.cancel = () => reject(new ArchiveError('总结任务已过期'));
-        task.timer = setTimeout(task.cancel, 90000);
+      const controller = typeof W.AbortController==='function' ? new W.AbortController() : null;
+      const raw = await Promise.race([callSummaryModel(sysPrompt, userPrompt, cfg,controller?.signal)
+        .catch(error=>{ throw serviceFailure(error); }), new Promise((_, reject) => {
+        task.cancel = (timeout=false) => {
+          reject(new ArchiveError(timeout ? '等待总结超过 90 秒，请稍后再试或减少每卷消息数。' : '总结任务已过期'));
+          controller?.abort();
+        };
+        task.timer = setTimeout(()=>task.cancel(true), 90000);
       })]);
       clearTimeout(task.timer);
       if (!validTask(task) || signature !== nextBatch(cfg, chat, isAuto).map(i => i + '/' + sourceStamp(chat[i])).join('|') ||
@@ -681,9 +750,10 @@ const summaryEngine = (() => {
       }
       return { ok: true, msg: okMsg };
     } catch (err) {
-      const errMsg = '本次总结未完成，保留原对话。' + (task.failure || (err instanceof ArchiveError ? err.message : '请核对模型配置、返回格式或聊天是否变化。'));
+      const errMsg = '第 ' + batch[0] + '～' + batch.at(-1) + ' 楼未归档，原文已保留。' +
+        (task.failure || (err instanceof ArchiveError ? err.message : '处理档案时出错，请检查现有纪要和长期账本。'));
       if (!isCurrent(task)) return { ok: false, msg: errMsg };
-      if (isAuto) lastFailedBatch = signature;
+      if (isAuto) lastFailedBatch = retryKey;
       setModalStatus(errMsg, true);
       if (isAuto) {
         try { quickBar.flash('自动总结失败，旧楼未改动'); } catch { }
@@ -775,6 +845,17 @@ const summaryEngine = (() => {
     return { cfg, badge, vols, ledger:effectiveLedger(store,chat.length),
       pool:new Set((plan?.pool || []).map(item => item.vol)), count:badge.batchCount, busy };
   }
+  // 只读页仅提取当前聊天仍有效的分卷和账本。不要把楼层正文、来源指纹或其他卡的存档交给模板。
+  function album() {
+    const ctx = getCtx(), n = ctx?.chat?.length || 0;
+    const s = isHemini(ctx) ? getStore() : null;
+    const ledger = effectiveLedger(s, n);
+    const text = value => typeof value === 'string' ? value.trim() : '';
+    return {
+      fields: LEDGER_FIELDS.map(([key, title]) => ({key,title,text:text(ledger[key])})),
+      volumes: getActiveVolumes(s,n).map(({from,to,summary,pinned}) => ({from,to,summary:text(summary),pinned:pinned === true})),
+    };
+  }
   const { openModal, closeModal, renderModal, setModalStatus } = createArchiveUI({
     fields: LEDGER_FIELDS, volumeKey, view: archiveView, profiles: listConnectionProfiles,
     prepare: () => syncInjection(), updateCfg, setModel: customModel => writeCfg({ ...readCfg(), customModel }), save: saveManualEdits, run: () => summarizeNow(false),
@@ -812,6 +893,7 @@ const summaryEngine = (() => {
         validateSources();
         syncInjection();
         try { quickBar.renderOnly(); } catch { }
+        try { if (typeof activePanelRefresh === 'function') activePanelRefresh('archive'); } catch {}
       };
       // MVU 更新变量时会重绘同一楼。只让新收件对应的候选触发一次自动总结。
       let pendingRender;
@@ -863,5 +945,5 @@ const summaryEngine = (() => {
     });
   }
 
-  return { start, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, getBadge, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
+  return { start, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
 })();

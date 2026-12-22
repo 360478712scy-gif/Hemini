@@ -6,7 +6,7 @@ function createProtocolUI(semantic) {
   const levels = { off: '关闭', light: '轻度', standard: '标准', deep: '深度' };
   const reasons = { unknown: '未提供', stop: '正常结束', length: '达到上限', blocked: '服务端拦截',
     error: '连接异常', disconnect: '连接中断', tool: '调用工具' };
-  const retryLabels = { running: '正在同楼重抽', received: '已收到新回复', repeat: '仍是短答，已停止重试',
+  const retryLabels = { running: '正在同楼重抽', received: '已收到新回复', repeat: '重试次数已用完，仍未收到正文',
     pending: '等待酒馆完成上一轮', budget: '等待时间不足，保留已有回复',
     interrupted: '重试已中断', failed: '未收到可用的新回复', timeout: '未收到文字，已停止重试' };
   const part = { clock: '时间栏', options: '选项', think: '思考块', thinking: '思考块', mind: '心声',
@@ -25,7 +25,11 @@ function createProtocolUI(semantic) {
     /^hemini_pov/.test(key) ? '叙事视角' : /^style_/.test(key) ? '文风' : /^hemini_agency/.test(key) ? '叙事控制' :
     /^hemini_mind/.test(key) ? '内心模式' : key);
   let api, host, root, releaseTheme, restoreFocus, tab = 'health', index = 0;
-  const label = r => r?.retry === 'timeout' ? '重试等待超时' : HeminiResponse.labels[r?.result?.classification] || '等待发言';
+  const serviceLabel = o => o?.apologyOnly ? HeminiRetryCopy.apology :
+    o?.explanationOnly ? HeminiRetryCopy.explanation : o?.pgNotice ? HeminiRetryCopy.notice : '';
+  const label = r => r?.retry === 'timeout' ? '重试等待超时' :
+    (r?.result?.classification==='possible_refusal' && serviceLabel(r.result)) ||
+    HeminiResponse.labels[r?.result?.classification] || '等待发言';
   function channelName(r) {
     const c = r?.channel;
     if (!c) return '';
@@ -123,12 +127,11 @@ function createProtocolUI(semantic) {
     return title('对话处理') + row('protocol', desc, seg('mode', modes, c.mode), true) +
       flag('isolate', 'isolate', off) +
       (full ? flag('context') + (c.context ? flag('retrieval') : '') : '') + tool +
-      '<details class="fold" data-fold="advanced"><summary><span>进阶功能</span><small>顺序与卡片适配</small></summary><div class="fold-body">' +
+      title('顺序与卡片适配') +
       (full ? Object.entries(HeminiAdvanced.switches).filter(([key]) => key !== 'retrieval')
         .map(([key, entry]) => flag(key, key, false, entry[1])).join('') :
         '<p class="sec-note">切换为满血模式后可调整进阶功能。</p>') +
-      row('protocolReset', '还原消息整理、工具调用和重试等本机偏好，保留酒馆开关与剧情档案。', action('defaults', '还原')) +
-      '</div></details>';
+      row('protocolReset', '还原消息整理、工具调用和重试等本机偏好，保留酒馆开关与剧情档案。', action('defaults', '还原'));
   }
 
   function scale(percent) {
@@ -156,6 +159,12 @@ function createProtocolUI(semantic) {
   }
   function health(r) {
     const o = r.result, m = r.metrics, first = r.lcp?.first;
+    // 结束标记说明连接是否传完，不能单凭 stop 判断写出了正文。
+    const uncertain = o.classification==='possible_refusal' && !serviceLabel(o);
+    const ended = HeminiResponse.completion(o,r.channel)==='stop';
+    const endText = !ended ? reasons[o.upstream] : serviceLabel(o) ? '仅收到服务提示，未收到正文' :
+      uncertain ? '服务已结束回复，请核对原文' : o.upstream==='tool' ? '工具已回传完整数据' : reasons[o.upstream];
+    const retryText = uncertain && r.retry==='received' ? '疑似拒答，已保留原回复' : retryLabels[r.retry];
     const seconds = ms => ms < 100 ? '不足 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
     const flag = o.upstream === 'blocked' || o.possibleRefusal ? '' : o.bodyPresent ? '<span class="tag teal">有正文</span>' : o.recoveredChars ?
       '<span class="tag">临时显示</span>' : o.bodyPresent === false ? '<span class="tag">未见正文</span>' : '';
@@ -182,18 +191,18 @@ function createProtocolUI(semantic) {
         r.channel?.path === 'text' && !r.channel.incomplete ? note('本轮已要求使用正文工具。酒馆没有识别到对应参数，已保留普通文字。') : '') +
       (r.channel?.path === 'pending' && !r.channel.updates ?
         note('有些连接会在完成时一次交回全文。中途断开时，只能保留已经收到的文字。') : '') +
-      group('结束原因 · ' + (o.upstream === 'tool' && HeminiResponse.completion(o,r.channel) === 'stop' ? '工具正文完整返回' : reasons[o.upstream]),
+      group('结束原因 · ' + endText,
         o.streamChars == null ? '' : '流式接收 ' + o.streamChars + ' 字符',
         o.storedChars == null ? '' : '已存 ' + o.storedChars + ' 字符') +
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
       (r.retry ? field('道歉重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
-        (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryLabels[r.retry]) :
+        (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryText) :
         r.retrySkip ? field('道歉重试', r.retrySkip) :
         o.ended && o.contentFilter && !o.apologyOnly && !o.pgNotice && !o.explanationOnly ?
           field('道歉重试', '无法确认只有服务提示，已保留原回复') : '') +
       (r.attempts?.length ? fold('各次结果',r.attempts.map(({reason,usage},i)=>
-        field(i?'重试 '+i:'首次',reason==='received'?'收到回复':HeminiRetryCopy[reason] || '未确认') +
+        field(i?'重试 '+i:'首次',reason==='received' ? (uncertain && i===r.attempts.length-1 ? '疑似拒答，已保留原回复' : '收到回复') : HeminiRetryCopy[reason] || '未确认') +
         (usage ? group(usage.input!=null?'输入 '+usage.input:'',usage.output!=null?'输出 '+usage.output:'',
           usage.cached!=null?'缓存读取 '+usage.cached:'') : '')).join('')) : '') +
       (o.recoveredChars ? note('中断前有 ' + o.recoveredChars + ' 个字符未写入聊天。已临时显示在本楼，换楼前可选中复制。') : '') +

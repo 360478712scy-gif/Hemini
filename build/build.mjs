@@ -213,6 +213,19 @@ const COT_ROW_FIND = `/【\\s*(局势|因果|黑箱|活人|镜头)\\s*】[ \\t�
 // 排在最前面的 <style> 会被浏览器挪进 <head> 后丢掉；前面先有一个元素，<style> 就留在正文里。
 const PARTIAL_TAGS = [...new Set(['clock', 'mind_veil', 'mind_log', 'options', 'thinking']
   .flatMap(t => Array.from(t, (_, i) => t.slice(0, i + 1))))].join('|');
+// 只收起未完成的内心或选项。遇到卡片的下一个独立标签就停，内部选项和行内排版除外。
+const panelEdge = String.raw`<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\s/>]))[a-z_\u3400-\u9fff][\w.\-:\u3400-\u9fff]*(?=[\s/>])`;
+const optionOpen = String.raw`<options(?=[\s>])(?![^<>]*\/\s*>)`;
+const hideUnfinished = (open, tag, edge) =>
+  open + String.raw`[^<>]*>(?:(?!<\/${tag}\s*>|${edge})[\s\S])*(?=$|${edge})`;
+const liveTail = [
+  String.raw`<(clock|mind_veil|mind)(?=[\s>])[^>]*>[^<>\r\n]*(?:<\/\1\s*>|$)`,
+  hideUnfinished(String.raw`<mind_log\b`, 'mind_log', optionOpen + '|' + panelEdge),
+  hideUnfinished(optionOpen, 'options', panelEdge),
+  String.raw`<\/?(?:${PARTIAL_TAGS})$`,
+].join('|');
+const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\1>`;
+const storyEdge = String.raw`<(?:game|story_body)>|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])))`;
 const scripts = [
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
@@ -231,7 +244,7 @@ const scripts = [
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   // 遗漏结束标签时，明确的下一行四字段时间栏/正文外框是可恢复的边界。其余思考残片继续隐藏。
   display({ id: id(5), scriptName: 'Hemini · 流式思考防闪屏',
-    findRegex: '/<(?:think|thinking)\\b[^>]*>(?:(?!<\\/(?:think|thinking)\\s*>)[\\s\\S])*?(?=\\r?\\n[ \\t]*(?:<clock>[^|｜<>\\r\\n]+(?:[|｜][^|｜<>\\r\\n]+){3}<\\/clock>|<(?:game|story_body)>)|$)/gi', replaceString: `\n${SLATE_LIVE_HTML}\n` }),
+    findRegex: String.raw`/<(?:think|thinking)\b[^>]*>(?:(?!<\/(?:think|thinking)\s*>)[\s\S])*?(?=\r?\n[ \t]*(?:${timeEdge}|${storyEdge})|$)/gi`, replaceString: `\n${SLATE_LIVE_HTML}\n` }),
   display({ id: id(16), scriptName: 'Hemini · 时间栏', findRegex: CLOCK_FIND, replaceString: `\n${CLOCK_HTML}\n\n` }),
   display({ id: id(17), scriptName: 'Hemini · 独白分行',
     findRegex: '/^[ \\t　]*([^：:（(\\r\\n<>]{1,16}?)[ \\t　]*(?:[（(]([^）)：:\\r\\n<>]{1,14})[）)])?[ \\t　]*[：:][ \\t　]*([^\\r\\n]+?)[ \\t　]*(?:\\r?\\n|(?=<\\/mind_log))(?=(?:(?!<mind_log)[\\s\\S])*?<\\/mind_log\\s*>)/gim',
@@ -253,7 +266,7 @@ const scripts = [
     findRegex: optionFind, replaceString: '\n\n' + PAST_HTML + '\n' }),
   display({ id: id(19), scriptName: 'Hemini · 流式标签防闪屏',
     // 严格模板未识别的已闭合标签只隐藏标签本身及其内容，不能吞掉后文。
-    findRegex: '/<(clock|mind_veil|mind)(?=[\\s>])[^>]*>[^<>\\r\\n]*(?:<\\/\\1\\s*>|$)|<mind_log\\b[^>]*>(?:(?!<\\/mind_log\\s*>|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<options(?=[\\s>])(?![^<>]*\\/\\s*>)|<UpdateVariable\\b|<events\\b|<game>)|<options(?=[\\s>])(?![^<>]*\\/\\s*>)[^>]*>(?:(?!<\\/options\\s*>|<UpdateVariable\\b|<events\\b|<game>)[\\s\\S])*(?=$|<UpdateVariable\\b|<events\\b|<game>)|<\\/?(?:' + PARTIAL_TAGS + ')$/gi', replaceString: '' }),
+    findRegex: '/' + liveTail + '/gi', replaceString: '' }),
 ];
 
 /* ------------------------------------------------------------------ *
@@ -890,7 +903,7 @@ const PANEL_PATCHES = [
   // 去掉输入框上方的“Hemini 设置”按钮：底栏右侧的齿轮就是入口（魔法棒菜单和 /hemini 照旧）
   [
     /\/\/ 入口 1：酒馆助手快捷脚本按钮栏（Hemini 设置）\n\(function registerScriptButton\(\) \{[\s\S]*?\n\}\)\(\);\n\n(?=\/\/ 入口 2)/,
-    '// 入口 1：正文底栏右侧的齿轮（原先输入框上方的“Hemini 设置”按钮已去掉）\n\n',
+    '// 正文底栏、输入框横条和悬浮按钮统一跟随面板入口设置。\n\n',
   ],
   ['预设脚本入口挂载：快捷按钮栏 + 魔法棒扩展菜单 + /hemini', '预设脚本入口挂载：正文底栏齿轮 + 魔法棒扩展菜单 + /hemini'],
   // 底栏：设置、收起改成图标（齿轮 + 眼睛），去掉 ×，底栏不能再被隐藏
@@ -1103,9 +1116,10 @@ const PANEL_PATCHES = [
           '    const target = el?.isConnected ? el : action && [...(D.getElementById(HOST_ID)?.shadowRoot?.querySelectorAll("[data-act]") || [])].find(n => n.dataset.act === action);\n' +
           '    target?.focus?.({ preventScroll: true });\n  };\n}\n' +
           'function sheetTheme(el) {\n' +
+          '  el.addEventListener("keydown",panelKeys);\n' +
           '  readSavedTheme(); applyTheme(el);\n  const grain = makeGrain();\n' +
           '  if (grain.url) el.style.setProperty("--grain", "url(" + grain.url + ")");\n' +
-          '  return () => { if (grain.isBlob) try { (W.URL || URL).revokeObjectURL(grain.url); } catch {} };\n}\n'],
+          '  return () => { el.removeEventListener("keydown",panelKeys); if (grain.isBlob) try { (W.URL || URL).revokeObjectURL(grain.url); } catch {} };\n}\n'],
   // 摘要逻辑独立维护，保留底稿入口。
   [/const summaryEngine = \(\(\) => \{[\s\S]*?\n\}\)\(\);\n(?=summaryEngine\.start\(\);)/, () => read('src/summary.js').trimEnd() + '\n'],
   ['  return { load, save, refreshPromptManager };', '  return { load, save, refreshPromptManager, getST, loadStOpenAi, readPromptMapFromOai };'],
@@ -1144,8 +1158,14 @@ function patchPanel(js) {
  * ------------------------------------------------------------------ */
 const preset = JSON.parse(read('base/Hemini.base.json'));
 const oldRx = preset.extensions.regex_scripts;
-const keepSensitive = oldRx.find((r) => r.id === id(4));
-must(!!keepSensitive, '底稿里找不到“反代敏感词防误拦”正则');
+const compatSource = oldRx.find((r) => r.id === id(4));
+must(!!compatSource, '底稿里找不到“反代敏感词防误拦”正则');
+// 酒馆对世界书的正则处理早于 EJS 编译。只处理聊天，不碰世界书的程序、变量和宏。
+// 开场白与历史也可能含 EJS，保留到最后一个结束标记为止的全部原文（包括多行、嵌套模板）。
+const keepSensitive = { ...compatSource, placement: [1, 2],
+  findRegex: compatSource.findRegex.replace(/\/gi$/, () => '(?![\\s\\S]*?%>)/gi') };
+must(keepSensitive.findRegex !== compatSource.findRegex && keepSensitive.promptOnly &&
+  keepSensitive.placement.every(n => compatSource.placement.includes(n)), '聊天兼容规则变更，需要重新核对模板保护');
 for (const s of scripts) {
   const old = oldRx.find((r) => r.id === s.id);
   if (old && old.disabled !== s.disabled && s.id !== id(7)) must(false, `${s.scriptName}：启用状态和底稿不同`);
@@ -1209,7 +1229,7 @@ const panelScript = preset.extensions?.tavern_helper?.scripts?.[0];
 must(!!panelScript && typeof panelScript.content === 'string', '底稿里找不到酒馆助手设置面板脚本（extensions.tavern_helper.scripts[0]）');
 panelScript.content = applyLayout(patchPanel(panelScript.content));
 panelScript.button = { enabled: false, buttons: [] };
-panelScript.info = `Hemini ${VER.version} 潮痕设置面板（正文底栏齿轮 / 魔法棒扩展菜单 / /hemini）`;
+panelScript.info = `Hemini ${VER.version} 潮痕设置面板（魔法棒 / 底栏 / 悬浮按钮 / 输入框上方横条 / /hemini）`;
 
 // 用户把它叫“思维链”，不叫“场记单”：所有看得到的地方统一改名（内部 id 如 hemini_slate_cot 不动，免得已有开关失效）
 const rename = (t) => String(t).replace(/场记单 CoT/g, '思维链').replace(/场记单/g, '思维链');
@@ -1234,6 +1254,10 @@ panelScript.content = rename(panelScript.content);
   const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>
     [r.id, stamp(JSON.stringify([r.findRegex, r.replaceString, r.placement, r.minDepth, r.maxDepth, r.trimStrings]))]));
   const source = name => read('src/' + name + '.js').trimEnd()
+    .replace('/* @guide-css */""', () => JSON.stringify(read('src/guide.css')))
+    .replace('/* @guide-figures */', () => read('src/guide-figures.js'))
+    .replace('/* @guide-route */', () => read('src/guide-route.js'))
+    .replace('/* @guide-setup */', () => read('src/guide-setup.js'))
     .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
     .replace('/* @parsed-slate */""', () => JSON.stringify(parsedSlate))
     .replace('/* @own-text */{}', () => JSON.stringify(signatures))

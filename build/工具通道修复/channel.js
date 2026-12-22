@@ -538,5 +538,6 @@ const HeminiToolBody = (() => {
     } else turn.report.notes.push('本轮启用工具正文，' + order + '。估算不含工具定义。');
     if (packed?.follow) HeminiFormHistory.describeFollow(turn.report, snap, packed.follow);
   }
-  return { configure, clear: () => releaseParser?.(), legacyActive, retireLegacy };
+  return { configure, clear: () => releaseParser?.(), legacyActive, retireLegacy,
+    compactMerged: (...args) => HeminiFormHistory.compactMerged(...args) };
 })();

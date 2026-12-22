@@ -139,7 +139,7 @@ const protocolEngine = (() => {
     HeminiToolBody?.retireLegacy?.(env.ctx);
     clearTimeout(continueTimer);
     const at = Date.now();
-    const request = { type: kind(type), automatic: !!args?.automatic_trigger, ticket: ++tick, at };
+    const request = { type: kind(type), automatic: !!args?.automatic_trigger, ticket: ++tick, at, signal:args?.signal };
     semantic.cancel('query');
     if (mainTypes.has(request.type)) {
       lastMainTicket = request.ticket; stream.clear();
@@ -148,10 +148,11 @@ const protocolEngine = (() => {
     retry.started(request, env.ctx);
     // PROMPT_READY 没有 type。若两次生成先后起步，直到 SETTINGS_READY 才能按真实类型认领。
     // 世界书事件没有请求标识，重叠窗口内一律不借用。已出现多份同类草稿时只观察。
-    const waiting = stage && stage.scope === env.scope && at - stage.at <= 60000 && stage.requests.length < 8
-      ? stage.requests.filter(r => !r.bound) : [];
+    // 等待期限属于各自的起点。新发言不能给失联的后台请求续期。
+    const waiting = stage && stage.scope === env.scope && stage.requests.length < 8
+      ? stage.requests.filter(r => !r.bound && !r.signal?.aborted && at-r.at <= 60000) : [];
     stage = { scope: env.scope, requests: [...waiting, request], readyCount: 0,
-      remaining: waiting.length ? stage.remaining + 1 : 1,
+      remaining: waiting.length ? Math.min(waiting.length, stage.remaining) + 1 : 1,
       mixed: waiting.length > 0, at, worlds: waiting.length ? null : [] };
   }
   function onWorldLoaded(payload) {
@@ -246,7 +247,7 @@ const protocolEngine = (() => {
     try {
       const pm = moduleST?.promptManager || env.ctx.promptManager;
       draft.overrides = new Set(pm?.overriddenPrompts || []);
-      if (pm?.messages && !env.settings.squash_system_messages) items = flatten(pm);
+      if (pm?.messages) items = flatten(pm);
     } catch { /* 来源不可读时仍绑定本轮，降为只观察，不借用上一轮记录。 */ }
     // ST 1.19 的 getChat 会丢弃无工具调用的空串，有些适配器则保留。
     // 以实际发包为准，仍须逐项核对角色、内容、名字与工具对象。
@@ -256,11 +257,18 @@ const protocolEngine = (() => {
       return m && m.role === it.role && m.content === it.content && (m.name || '') === (it.name || '') &&
         (!it.tool_calls || it.tool_calls === m.tool_calls);
     });
-    draft.valid = ok;
+    draft.valid = ok && !env.settings.squash_system_messages;
+    if (env.settings.squash_system_messages && pending) {
+      // 合并只可靠地保留第一条的标识。分别核验篇幅和开场，不解锁重排、工具或后台隔离。
+      draft.mergedWords = HeminiWords.captureMerged(event.chat, ok ? items : []);
+      const first = event.chat.find(m => m?.role !== 'system');
+      if (first?.role === 'assistant' && typeof first.content === 'string' && first.content.length >= 4096)
+        draft.mergedPage = { msg:first, text:first.content };
+    }
     for (const [i, msg] of event.chat.entries()) {
       if (!msg || typeof msg !== 'object') continue;
       links.set(msg, draft);
-      if (ok) draft.pins.set(msg, { id: items[i].identifier || '', role: msg.role, text: msg.content,
+      if (draft.valid) draft.pins.set(msg, { id: items[i].identifier || '', role: msg.role, text: msg.content,
         parts: Array.isArray(msg.content) ? msg.content.map(p => p?.type === 'text' ? p.text : p) : null });
     }
   }
@@ -305,7 +313,7 @@ const protocolEngine = (() => {
     }
     const matches = draft.requests.filter(r => r.type === type);
     const request = matches.findLast(r => !r.bound);
-    if (!request || Date.now() - request.at > 180000) return null;
+    if (!request || request.signal?.aborted || Date.now() - request.at > 180000) return null;
     request.bound = true;
     draft.ticket = request.ticket;
     draft.automatic = request.automatic;
@@ -320,6 +328,13 @@ const protocolEngine = (() => {
         stage.remaining -= stale.length;
         if (stage.remaining <= 0) stage = null;
       }
+    }
+    // SETTINGS_READY 给出真实类型。只有一份主请求时，旁边的 quiet / impersonate
+    // 不妨碍认领正文。无请求编号的世界书仍保持原位，不挪用后台资料。
+    if (draft.mixed && mainTypes.has(type) && !draft.ambiguous && request.ticket === lastMainTicket &&
+        draft.requests.every(r => r.type === type || sideTypes.has(r.type))) {
+      draft.sideOverlap = true;
+      draft.mixed = false;
     }
     draft.used = true;
     return draft;
@@ -381,10 +396,10 @@ const protocolEngine = (() => {
       (r.msg.tool_calls || /^(?:EJS 模板|数据库|柏宝书|变量或状态|动态宏)$/.test(AstraContext.sourceTag(r.id, r.msg.content))));
   }
 
-  function restrictedTurn(ctx, rows, data, type) {
+  function restrictedTurn(ctx, rows, data, type, allowMerged = false) {
     return !!(ctx.groupId || type === 'continue' || adv.hasFormat(data) || data.n > 1 ||
       data.request_images || rows.some(r => r.msg.role === 'tool' || r.msg.tool_calls) ||
-      rows.at(-1)?.msg.role === 'assistant' || ctx.chatCompletionSettings.squash_system_messages);
+      rows.at(-1)?.msg.role === 'assistant' || (!allowMerged && ctx.chatCompletionSettings.squash_system_messages));
   }
   const recentOf = (chat, floor) => chat.slice(Math.max(floor - 4, 0), Math.max(floor, 0)).filter(m => m && !m.is_system)
     .map(m => String(m.mes || '').slice(-1200)).join('\n');
@@ -408,7 +423,7 @@ const protocolEngine = (() => {
       Object.values(ctx.extensionPrompts || {}).some(p => p && +p.position === 1 && +p.role === 2 && p.value) ||
       draft.worlds.some(w => w && +w.position === 4 && +w.role === 2);
     if (ambiguous && config.clean !== 'off') report.notes.push('助手消息可能混有深度资料，本轮保留全部旧楼。');
-    const allowHistory = !format && !ambiguous && HeminiHistory.clean(rows, config, settings, report, allowState, ctx.extensionSettings);
+    const allowHistory = !format && !ambiguous && HeminiHistory.clean(rows, config, settings, report, allowState, ctx.extensionSettings, draft);
     if (!full) return { rows, restricted: true };
 
     const slot = list => list.findLastIndex(r => diag.isHistory(r) && ['user', 'assistant'].includes(r.msg.role)) + 1;
@@ -576,6 +591,8 @@ const protocolEngine = (() => {
       refresh(); return;
     }
 
+    if (!draft.ambiguous && !draft.mixed && settings.squash_system_messages && draft.mergedWords)
+      HeminiWords.identifyMerged(rows, draft.mergedWords, known);
     const chat = ctx.chat, floor = lastUser(chat);
     const at = rows.findLastIndex(r => r.msg.role !== 'system'), wi = ctx.extensionPrompts?.customDepthWI_0_1;
     if (wi?.role === 1 && wi.position === 1 && wi.depth === 0 && typeof wi.value === 'string' && wi.value.trim() &&
@@ -639,10 +656,21 @@ const protocolEngine = (() => {
       reanchor(); baseline.previous = null; report.notes.push('剧情档案已更新，重新建立比较基线。');
     }
     summaryRevision = revision;
-    if (draft.mixed) report.notes.push(draft.ambiguous ? '同类请求同时开始，本轮只观察。' : '多轮同时开始，世界书留在原位。');
-    if (!trusted && !draft.ambiguous) report.notes.push('本轮未核对到酒馆条目来源，只观察，不改写。');
-    if (trusted && !draft.mixed && !adv.hasFormat(data)) HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data));
+    if (draft.mixed || draft.sideOverlap) report.notes.push(draft.ambiguous ? '同类请求同时开始，本轮只观察。' : '多轮同时开始，世界书留在原位。');
+    const merged = !trusted && rows.some(r => r.wordPart);
+    if ((trusted || merged) && !draft.mixed && HeminiWords.acceptsText(data))
+      HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data));
     const plan = trusted ? enrich(rows, draft, env, report, data, floor, baseline.previous) : { rows, restricted: true };
+    const mergedPage = draft.mergedPage && env.settings.squash_system_messages;
+    if ((trusted || merged || mergedPage) && !draft.mixed && !draft.ambiguous && !draft.automatic &&
+        !plan.schema && !draft.packets?.length && !restrictedTurn(ctx, rows, data, type, merged || mergedPage)) {
+      if (mergedPage && config.mode === 'full' && config.toolForms && config.clean !== 'off')
+        HeminiToolBody?.compactMerged?.(ctx, plan.rows, draft, floor, report);
+      if ((trusted || merged) && (config.clean === 'standard' || config.clean === 'deep'))
+        HeminiHistory.compactState(plan.rows, report);
+    }
+    if (!trusted && !draft.ambiguous) report.notes.push(merged || report.mergedForm != null ?
+      '酒馆已合并系统消息，保留原通道与消息顺序。' : '本轮未核对到酒馆条目来源，只观察，不改写。');
     const snap = diag.describe(plan.rows, data, report, capture, Number(env.settings.openai_max_context));
     if (config.mode === 'full') {
       diag.compare(baseline.previous, snap, report);
@@ -660,14 +688,16 @@ const protocolEngine = (() => {
     streak = report.lcp?.stable && !report.lcp?.providerChanged ? baseline.streak + 1 : 0;
     report.streak = streak;
     records.unshift(report); records.length = Math.min(records.length, 3);
-    const guarded = draft.mixed || plan.restricted || map.addon_mvu_force === true;
+    const stateKeys = HeminiTurnState.stateKeys(ctx, trusted ? draft.packets : []);
+    const engineState = !!(HeminiTurnState.engineBits(chat[floor-1],stateKeys) || HeminiTurnState.engineBits(chat[floor],stateKeys));
+    const guarded = draft.mixed || plan.restricted || engineState || map.addon_mvu_force === true;
     const pg = data.chat_completion_source === 'custom' && /^pg-gemini-[\w.-]+$/i.test(data.model || '');
-    current = { scope, report, result: report.result, type, at: time, ticket: draft.ticket, cycle, floor,
+    current = { scope, stateKeys, report, result: report.result, type, at: time, ticket: draft.ticket, cycle, floor,
       pg, pgStream: data.stream === true && pg,
       // 普通插图和状态栏也能打开同步提示。只允许未写入聊天、无变量副作用的工具正文走静默处理。
-      pgDisplayOnly: pg && map.addon_mvu_force===true && !draft.mixed && !plan.restricted && !plan.staticCard &&
+      pgDisplayOnly: pg && !engineState && map.addon_mvu_force===true && !draft.mixed && !plan.restricted && !plan.staticCard &&
         !chat[floor]?.variables && !chat[floor]?.extra?.variables && !HeminiTurnState.hasRecord(chat[floor-1]),
-      pgStateOnly: pg && plan.stateOnly && !draft.mixed && map.addon_mvu_force !== true,
+      pgStateOnly: pg && !engineState && plan.stateOnly && !draft.mixed && map.addon_mvu_force !== true,
       stamp: userStamp(chat[floor]), dynamic: snap.dynamic, automatic: draft.automatic,
       restricted: guarded || plan.staticCard, allowSwipe: !guarded, chatLen: chat.length,
       expected: { pg, formatRepair:config.formatRepair, options: !!map.addon_guided_options, clock: !!map.addon_scene_clock } };
@@ -685,6 +715,7 @@ const protocolEngine = (() => {
         report.notes.push('工具正文通道或思考强度切换，不能据此前缀推算缓存。');
       }
     }
+    if (report.mergedForm != null) report.channel[floor === 1 ? 'form' : 'formHistory'] = true;
     try { plan.layers?.finish(snap); }
     catch { delete snap.layers; report.notes.push('本轮未记录资料变化和前缀。'); }
     retry.bound(current, ctx);
@@ -821,6 +852,9 @@ const protocolEngine = (() => {
     review(t);
   }
   function onEnd() {
+    // 尚无草稿就结束的独立后台请求，不留到下一次世界书扫描。
+    if (stage?.requests.length === 1 && !stage.readyCount && sideTypes.has(stage.requests[0].type) &&
+        (!current || current.result.ended)) { stage = null; return; }
     const t = active();
     if (!t || t.result.ended) return;
     HeminiToolBody?.clear();
@@ -926,7 +960,7 @@ const protocolEngine = (() => {
       for (const r of records) clearPreview(r);
       refresh();
     } else if (name === 'flag' && Object.hasOwn(config, arg) && typeof config[arg] === 'boolean') setConfig({ [arg]: !config[arg] });
-    else if (name === 'summary') { ui.close(); summaryEngine.openModal(); }
+    else if (name === 'summary') summaryEngine.openModal();
     else if (name === 'open') ui.open(arg);
   }
   function snapshot(brief = false) {

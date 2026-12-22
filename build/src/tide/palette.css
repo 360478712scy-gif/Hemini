@@ -1,0 +1,14 @@
+/* 酒馆启动时把颜色写到根元素的行内样式。只覆盖显示值，撤下此表即恢复。 */
+:root {
+  color-scheme:var(--tide-scheme) !important;
+  --SmartThemeBodyColor:var(--tide-ink) !important;
+  --SmartThemeEmColor:var(--tide-ink2) !important;
+  --SmartThemeUnderlineColor:var(--tide-teal) !important;
+  --SmartThemeQuoteColor:var(--tide-quote) !important;
+  --SmartThemeBorderColor:var(--tide-line2) !important;
+  --SmartThemeBlurTintColor:var(--tide-surface) !important;
+  --SmartThemeChatTintColor:color-mix(in srgb,var(--tide-bg) 40%,transparent) !important;
+  --SmartThemeUserMesBlurTintColor:var(--tide-user) !important;
+  --SmartThemeBotMesBlurTintColor:transparent !important;
+  --SmartThemeShadowColor:transparent !important;
+}

@@ -1,0 +1,14 @@
+/* 仅同步配色。没有完整主题的背景遮罩，聊天区用更实的底色保持可读性。 */
+:root {
+  --SmartThemeChatTintColor:color-mix(in srgb,var(--tide-bg) 93%,transparent) !important;
+  --SmartThemeBotMesBlurTintColor:var(--tide-surface) !important;
+  --interactable-outline-color:var(--tide-brass);
+  --active:var(--tide-teal);
+  --preferred:var(--tide-brass);
+  --warning:var(--tide-rose);
+}
+body { color-scheme:var(--tide-scheme); color:var(--tide-ink); }
+#chat,#send_textarea,#send_form .menu_button,#top-settings-holder .drawer-icon { color:var(--tide-ink); }
+#top-bar,#send_form { background-color:var(--tide-surface); }
+#send_textarea::placeholder { color:var(--tide-ink3); }
+#send_form :is(.fa-solid,.fa-regular) { color:var(--tide-ink2); }

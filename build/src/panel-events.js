@@ -8,6 +8,13 @@ function handleAction(act) {
   const keep = () => renderAll({ keepScroll: true, focusAct: act });
 
   if (cmd === 'close') { requestClose(); return; }
+  if (cmd === 'entry') { heminiEntrances.toggle(arg); keep(); return; }
+  if (cmd === 'archive') { if (!ui.saving && env.isHemini) { changeArchiveSetting(arg,arg2); keep(); } return; }
+  if (cmd === 'albumPage') {
+    ui.volumePage = Number(arg) || 0; keep();
+    detailEl.querySelector('.album-pages')?.scrollIntoView({block:'start',behavior:'instant'});
+    return;
+  }
   if (cmd === 'find') {
     if (ui.find) { ui.find = false; renderAll({ focusAct: 'find' }); }
     else showFind();
@@ -21,12 +28,11 @@ function handleAction(act) {
       renderAll({ keepScroll: false });
       headingEl.focus({ preventScroll: true });
     }
+    guide.onTab(dlg,arg);
     return;
   }
-  if (cmd === 'theme' && (arg === 'auto' || arg === 'dark' || arg === 'light')) {
-    themeMode = arg;
-    try { W.localStorage.setItem(THEME_KEY, themeMode); } catch { }
-    applyTheme(host);
+  if (cmd === 'theme' || cmd === 'tavernLook') {
+    tavernLook.commit(cmd === 'theme' ? arg : themeMode,cmd === 'tavernLook' ? arg : tavernLook.read());
     keep();
     return;
   }
@@ -37,12 +43,17 @@ function handleAction(act) {
   if (cmd === 'protocol' && externalProtocol) {
     if (env.isHemini && !ui.saving) {
       externalProtocol.action(arg, arg2);
-      if (arg !== 'open') keep();
+      if (arg !== 'open' && arg !== 'models') keep();
     }
     return;
   }
   if (cmd === 'openSummary') {
     try { summaryEngine && summaryEngine.openModal(); } catch { }
+    return;
+  }
+  if (cmd === 'pageHelp') {
+    if (ui.find) { ui.find = false; renderAll({focusAct:'pageHelp'}); }
+    guide.openSection(ui.tab);
     return;
   }
   if (cmd === 'openGuide') {
@@ -198,7 +209,7 @@ function handleAction(act) {
     showToast('已放弃未保存更改', false);
     return;
   }
-  if (cmd === 'save') { commitSave(); return; }
+  if (cmd === 'save') { commitSave().then(ok=>{ if (ok) guide.onSaved(dlg); }); return; }
   if (cmd === 'askReset') {
     openConfirm({
       title: titleOf('preferences'),
@@ -223,6 +234,7 @@ function handleAction(act) {
 }
 
 // ── 事件绑定 ──
+root.addEventListener('keydown',panelKeys);
 root.addEventListener('pointerdown', () => host.setAttribute('data-input', 'pointer'), true);
 root.addEventListener('keydown', e => {
   if (e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === 'Enter' || e.key === ' ') {
@@ -331,6 +343,11 @@ dlg.addEventListener('input', e => {
 
 dlg.addEventListener('change', e => {
   const el = e.target;
+  if (summarySelection(el)) {
+    renderAll({keepScroll:true});
+    detailEl.querySelector('[data-summary="modelSel"]')?.focus({preventScroll:true});
+    return;
+  }
   if (el && el.matches && el.matches('input[type=range][data-param]')) {
     renderAll({ keepScroll: true });
   }

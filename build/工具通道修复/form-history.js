@@ -1,5 +1,45 @@
 // 只复用酒馆已经交给本轮的开场表单和深度资料。原聊天只用于核对归属，不作为发包内容。
 const HeminiFormHistory = (() => {
+  // 页面只作为已提交表单的文字资料。按原串切片，绝不挂载 DOM 或请求资源。
+  // 只动容器中标签之间的行首缩进，保护属性、标签正文、输入值和图标。
+  function compactLayout(page) {
+    const token = /<!--[\s\S]*?-->|<!doctype html>|<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/iy;
+    const stack = [], output = [];
+    let cursor = 0;
+    for (;;) {
+      const at = page.indexOf('<', cursor);
+      if (at < 0) break;
+      token.lastIndex = at;
+      const match = token.exec(page);
+      if (!match) return page;
+      let [tag, closing, name] = match;
+      name = name?.toLowerCase();
+      const parent = stack.at(-1);
+      if ((parent === 'textarea' || parent === 'title') && (!closing || name !== parent)) return page;
+      const gap = page.slice(cursor, at);
+      const indent = /^(?:head|body|div|header|form|details)$/.test(parent) && /^[\r\n\t ]+$/.test(gap);
+      output.push(indent ? gap.replace(/\n[ \t]+/g, '\n') : gap);
+      if (closing) {
+        if (stack.pop() !== name) return page;
+      } else if (name) {
+        if (/^(?:svg|math|xmp|plaintext|noembed)$/.test(name) || stack.length > 96) return page;
+        if (!/^(?:meta|link|input|br|hr|img|area|base|col|embed|source|track|wbr)$/.test(name) && !tag.endsWith('/>'))
+          stack.push(name);
+        if (parent === 'head' && (/^<meta\s+name="viewport"\s+content="[\w=., \t-]+"\s*\/?>$/i.test(tag) ||
+            /^<link\s+rel="stylesheet"\s+href="https?:\/\/[^"<>\s]+"\s*\/?>$/i.test(tag))) tag = '';
+        if (name === 'div' || name === 'form' || name === 'input') {
+          // 整段跳过引号里的文字，不能把 placeholder、title 中的属性示例当成属性。
+          tag = tag.replace(/"[^"]*"|'[^']*'|[ \t](?:style="padding: *\d[\d. pxemr%]*;?"|onsubmit="return false;?"|autocomplete="off")(?=[\s/>])/gi,
+            part => /^[ \t]/.test(part) ? '' : part);
+        }
+      }
+      output.push(tag);
+      cursor = token.lastIndex;
+    }
+    if (stack.length) return page;
+    output.push(page.slice(cursor));
+    return output.join('');
+  }
   // 只接受完整、独占开场的交互表单。仅操作请求副本，不挂载、解析或执行页面。
   function readForm(text) {
     if (typeof text !== 'string' || text.length < 4096 || text.length > 256000 ||
@@ -50,6 +90,27 @@ const HeminiFormHistory = (() => {
   // 实际发包仍取酒馆的最终内容，不能从原楼补回已被其他插件删除的内容。
   const sameOpening = (pinned, current) => pinned === current ||
     (typeof pinned === 'string' && pinned === current + '\n<StatusPlaceHolderImpl/>');
+  // 开启合并系统消息后，深度编号不再可靠。只处理仍在原位的开场，
+  // 不补回被隐藏的楼层，不改动任何其他消息或工具。
+  function compactMerged(ctx, rows, draft, floor, report) {
+    const pin = draft.mergedPage, origin = ctx.chat?.[0], player = ctx.chat?.[floor];
+    const i = rows.findIndex(r => r.msg.role !== 'system'), m = rows[i]?.msg;
+    if (!pin || m !== pin.msg || m.role !== 'assistant' || !plain(m) || !sameOpening(pin.text,m.content) ||
+        !origin || origin.is_user || origin.is_system || origin.extra?.media?.length ||
+        (origin.swipes?.length && origin.swipes[origin.swipe_id ?? 0] !== origin.mes) ||
+        floor < 1 || !player?.is_user || player.is_system || player.extra?.media?.length ||
+        (floor === 1 && (rows[i+1]?.msg.role !== 'user' || rows[i+1].msg.content !== player.mes))) return;
+    const saved = readForm(origin.mes);
+    if (!saved || (floor === 1 && !submitted(player.mes,saved.script))) return;
+    const page = readForm(m.content);
+    if (!page || page.fields !== saved.fields) return;
+    const content = compactLayout(page.compact);
+    rows[i].msg = { ...m, content };
+    rows[i].layer = '开场表单';
+    rows[i].category = 'history';
+    report.saved += m.content.length - content.length;
+    report.mergedForm = i;
+  }
   // ST 把开场前的深度规则计入 chatHistory。仅接受原位、可逐条核实的系统消息。
   function openingOffset(messages, pins, index) {
     for (let i = index - 1; i >= 0; --i) {
@@ -74,7 +135,7 @@ const HeminiFormHistory = (() => {
     const offset = openingOffset(messages,draft.pins,index);
     if (offset < 0 || pin.id !== 'chatHistory-' + (offset+1)) return;
     const saved = readForm(origin.mes), current = saved && readForm(page.content);
-    if (current && current.fields === saved.fields) return current.compact;
+    if (current && current.fields === saved.fields) return compactLayout(current.compact);
   }
   // 第二轮起表单提交可能已由角色卡隐藏。只精简仍在请求里的原开场；
   // 不重新配对，不恢复历史，不移动中间的系统条目。
@@ -134,6 +195,7 @@ const HeminiFormHistory = (() => {
     if (!original || !submitted(input.content, original.script)) return;
     const outgoing = readForm(page.content);
     if (!outgoing || outgoing.fields !== original.fields) return;
+    outgoing.compact = compactLayout(outgoing.compact);
     return { index, page, outgoing };
   }
 
@@ -208,5 +270,5 @@ const HeminiFormHistory = (() => {
     }
     report.notes.push('本轮已核对开场表单和玩家提交，原页面保留在聊天中。用量估算未计工具定义和封装。');
   }
-  return { plan, earlier, describe, compact, describeFollow };
+  return { plan, earlier, describe, compact, compactMerged, describeFollow };
 })();

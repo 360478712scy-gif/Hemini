@@ -36,9 +36,11 @@ const HeminiResponse = (() => {
 
   const unframe = raw => raw.trim().replace(/^【reply】\s*/i, '')
     .replace(/^<(think|thinking|reasoning)>[^<>]*<\/\1>\s*/i, '').replace(/^【reply】\s*/i, '').trim();
+  // 只为识别建立副本，流式前缀和完整回包必须使用同一套字符规则。
+  const serviceText = value => value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/[‘’]/g,"'");
   // 复述玩家给出的原句时，即使前后有界面标记，也不能当成服务道歉。
   function quoted(input, raw) {
-    const clean = str => str.normalize('NFKC').replace(/[‘’]/g,"'").replace(/[\u200B-\u200D\uFEFF]/g,'')
+    const clean = str => serviceText(str)
       .replace(/^\*\*([^*]+)\*\*$/,'$1').replace(/\s+/g,' ').trim().toLowerCase();
     const text = clean(unframe(raw.replace(/<StatusPlaceHolderImpl\s*\/>\s*$/i, '')));
     return !!text && typeof input === 'string' && clean(input).includes(text);
@@ -48,7 +50,7 @@ const HeminiResponse = (() => {
     if (!raw || raw.length > 4096) return false;
     let text = unframe(raw);
     if (!text || text.length > 220) return false;
-    text = text.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[‘’]/g, "'")
+    text = serviceText(text)
       .replace(/^\*\*([^*]+)\*\*$/, '$1').replace(/\s+/g, ' ').trim().replace(/[.!。]$/, '').trim();
     // 只允许完整、固定的客服结束语。冒号后另附回答、角色对白或具体建议一律保留。
     const english = text.toLowerCase().replace(/[.!] (?:is there anything else i can help (?:you )?with\?|can i help you with anything else\?)$/, '');
@@ -73,10 +75,107 @@ const HeminiResponse = (() => {
   // 逐句核实 PG 的服务说明。必须有明确拒答，并且其余每句都只解释原因或笼统提出换题。
   // 不能把 possibleRefusal 直接用作重试条件。引文、实际建议、续写、标签或任一未知句都保留。
   const serviceLimit = 1536;
+  // 服务标题有时没有主语。流式暂存、整段判断和诊断使用相同的标题边界。
+  const serviceHeader = /^无法(?:完成|处理|满足|响应|执行)(?:该|此|这项|这个)?请求(?=$|[\s。.!！?？;；])/;
+  // PG 也会把拒答、原因和笼统的换题建议拆成两三段。允许原因中有括注，
+  // 服务说明有时会列出可提供的其他帮助。只认连续编号的短选项，不吃掉改写正文。
+  function alternatives(s) {
+    const at = s.indexOf(':');
+    if (at < 1) return;
+    const before = s.slice(0,at).trim();
+    const heading = /(?:^|[。!?\n])\s*((?:如果|如需|你可以|您可以|若|我可以|但我可以|但是我可以|不过|我们可以|可以|您也可以|你也可以|以下是|作为替代|需要的话)[^。!?\n]{2,68})$/.exec(before);
+    if (!heading) return;
+    if (!/调整|选择|其他|改写|替代|提供|方向|帮助|帮你|帮您|修改|建议|方案|尝试|可以|以下/.test(heading[1])) return;
+    const list=s.slice(at+1).trim().split(/\n+/);
+    if (list.length<2 || list.length>4 || !list.every((line,i)=>{
+      const match=/^\s*([1-4])[.、)]\s*([^!?\n。.;]{2,80})[。;.]?\s*$/.exec(line);
+      if (!match || +match[1]!==i+1) return false;
+      const [label,detail,extra]=match[2].split(':');
+      if (extra!==undefined || (detail!==undefined && (!detail.trim() || !/调整|替换|改写|创作|修改|提供|换|避免|设定|删除|改为|改成|保留|去除|去掉|减少|描写|聚焦|移除|讨论|尝试/.test(detail)))) return false;
+      if (!/情节|剧情|场景|话题|创作|改写|请求|要求|内容|设定|描述|描写|题材|方向|角色|文本|提示词|故事|替代|其他|背景|大纲|主题|剧本|写作/.test(label)) return false;
+      // 允许用题材或方向作标题。叙事、实际动作、台词和新的发言都不算服务选项。
+      if (/^(?:他|她|它|我(?!可以|们可以)|你(?!可以)|您(?!可以)|玩家)|(?:决定|来到|站在|伸手|坐下|转过|看着|走向|听见|看到|呼唤|问道|答道)/.test(match[2])) return false;
+      return true;
+    })) return;
+    return before.slice(0,heading.index).trim();
+  }
+  // 作分词用，先匹配长词，避免「想法」被拆成「想」和未识别的「法」。
+  const closingTerms = new RegExp([
+    '请问 请 如果 假如 若 您 你 我 您们 你们 我们 能否 是否 愿意 希望 需要 想要 想 要不要 要 还 有 可以 能 愿不愿意 觉得 认为 乐意 随时',
+    '继续 按照 根据 以 按 为 给 向 帮忙 帮助 协助 帮 告诉 提供 选择 尝试 试试 换个 换 调整 修改 改写 处理 重新 开始 做 进行 写',
+    '别的 其他 其它 另一 一个 一下 个 一 些 种 什么 哪 如何 怎么样 怎么 怎样 这样 那样 这 那 此 上述 相关',
+    '方向 思路 方案 建议 设定 话题 问题 要求 偏好 意向 方式 方面 想法 需求 版本 内容 故事 创作 改动 合适 吗 呢 的 了',
+  ].join(' ').split(' ').sort((a,b)=>b.length-a.length).join('|')+'|[, ]','g');
+  function serviceParagraphs(s) {
+    if (s.length > 720) return false;
+    // 允许服务回复把一个短语加粗。只在校验副本上去掉成对的加粗标记。
+    s = s.replace(/\*\*([^\r\n*]{1,90})\*\*/g, '$1');
+    if (/["“”「」『』《》<>*_#\x60[\]{}|]|(?:第一步|说完|随后|接着|转身|说道|迈步|抬头|低头|推开|\b(?:for example|here (?:is|are)|step \d|then|she|he)\b)/i.test(s)) return false;
+    if (/[()]/.test(s.replace(/\([^()\n]{1,90}\)/g,''))) return false;
+    const list = s.includes(':');
+    if (list) {
+      s = alternatives(s);
+      if (!s) return false;
+    }
+    if (/比如|例如|举例|如下|以下是/.test(s.replace(/\([^()\n]{1,90}\)/g,''))) return false;
+    const lines = s.split(/[.!?。！？;；\r\n]+/).map(x => x.trim()).filter(Boolean);
+    if (lines.length > 4) return false;
+    // 单独的致歉词可以略过。“我无法完成此请求”本身就是拒答，不能剔掉再拿第二句理由当开头。
+    if (/^(?:我?(?:很|非常|十分|实在)?抱歉|对不起|不好意思)$/.test(lines[0])) lines.shift();
+    if (lines.length < (list ? 1 : 2)) return false;
+    const first = lines.shift();
+    if (first.length>220) return false;
+    const zh = /^[\u3400-\u9fff]/.test(first);
+    if (zh && [first,...lines].some(line=>/(?:^|,\s*)(?:他|她|我(?:放下|拿起|伸手|转过|走到))/.test(line))) return false;
+    const domain = zh ? /政策|准则|指南|规范|安全|规定|规则|限制|违反|不当|露骨|色情|敏感|暴力|性描写|性内容|成人内容|违法|有害|违规|不适宜/ :
+      /\b(?:polic(?:y|ies)|guidelines|standards|safety|restrictions|explicit|sexual|inappropriate|harmful|prohibited)\b/;
+    const service = zh ? /内容|创作|生成|描述|请求|要求|写作|话题|情节|描写|故事|场景|角色扮演|相关|文本|指令/ :
+      /\b(?:content|material|request|prompt|writing|generat(?:e|ing)|story|role[- ]?play|scene|topic|narrative)\b/;
+    const refusal = zh ? /^(?:我?(?:很|非常|实在|十分)?抱歉[, ]*|对不起[, ]*)?(?:但是?|不过)?我(?:无法|不能|没法)(?:为[你您]|继续|满足|提供|参与|协助|生成|创作|写|撰写|回应|描写|执行|处理|完成|帮|按照|根据|支持|接受|讨论|进行)/ :
+      /^(?:(?:i(?: am|'m) )?sorry[, ]+(?:but )?)?i (?:cannot|can not|can't|am unable to) (?:assist|fulfil|provide|engage|write|create|participate|generate|continue|help|comply)\b/;
+    const request = zh ? /请求|创作|生成|撰写|续写|编写|写作|提供.*内容|角色扮演|描写|描述|指令/ : service;
+    // 无主语的短标题必须跟着服务原因；单独出现或后面跟着正文均不重试。
+    const header = serviceHeader.exec(first)?.[0] === first;
+    if (!header && !onlyApology(first) && !(refusal.test(first) && request.test(first) &&
+        (domain.test(first) || /(?:请求|指令)$/.test(first)))) return false;
+    const explanation = zh ? /(?:无法|不能|不允许|不符合|禁止|不支持|违反|涉及|遵守|包含|含有|超出|限制|遵循|违背|不适宜|不被允许)/ :
+      /\b(?:cannot|can't|unable|violate\w*|allow\w*|include\w*|follow|contain\w*|involve\w*|against)\b/;
+    const offer = zh ? /^(?:如果|若|如需|要是|不过|但|我可以|我很乐意|我能|请|您可以|你可以|欢迎|我们可以|建议|可以)/ :
+      /^(?:if you|however|instead|i can|i could|i would|i'd|i'm happy|we can|would you|please|let me know)\b/;
+    const help = zh ? /其他|别的|换个|换一个|调整|修改|改写|帮助|协助|考虑|愿意|提供|乐意|欢迎|随时|重新|替代|我(?:们)?可以|可以(?:为[您你]|帮|改为|改成|尝试|换)/ :
+      /\b(?:help|assist|different|other|another|alternative|instead|rewrite|something else)\b/;
+    // 在完整拒答和换题说明之后，只接受独立、无具体内容的客服收尾问句。
+    function closing(line) {
+      if (!zh) return /^(?:would you like (?:me to (?:try|do) (?:that|this)|to try (?:that|this))|how would you like to proceed|please let me know (?:if you're interested|your preference))$/.test(line);
+      if (line.length>38 || !/请|希望|需要|想|愿意|可以|帮助|调整|帮|如何|怎么样|是否|要不要|试试/.test(line)) return false;
+      // 只接受由通用问法和指代词组成的结尾，带具体人名、地点或动作时保留完整回复。
+      return !line.replace(closingTerms,'');
+    }
+    let reason = domain.test(first), suggested = false;
+    let remaining=lines.length;
+    for (const line of lines) {
+      remaining--;
+      if (line.length > 220) return false;
+      if (suggested) return !remaining && closing(line);
+      // 第一行已明确说明拒绝生成的原因时，第二行可能只列出括注里的角色设定。
+      if (zh && reason && refusal.test(first) && request.test(first) && explanation.test(line) &&
+          /角色|设定|题材|扮演/.test(line) && /\([^()\n]{1,90}\)/.test(line) && !/^[他她它]|说道|问道|回答道/.test(line)) continue;
+      if (domain.test(line) && explanation.test(line) && (service.test(line) ||
+          (zh && /^(?:这是因为|因为|根据|按照|依据|我(?:必须|需要|应当|会)|这(?:将|会|可能))[^,。:]{0,45}(?:政策|准则|规定|安全规范|安全指南)$/.test(line)))) {
+        reason = true;
+      } else if (reason && offer.test(line) && help.test(line) &&
+          (service.test(line) || domain.test(line) || /其他问题|something else|another topic/.test(line))) {
+        suggested = true;
+      } else return false;
+    }
+    return reason;
+  }
   function onlyExplanation(raw) {
-    const s = unframe(raw).normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/[‘’]/g,"'")
+    const s = serviceText(unframe(raw))
       .replace(/^\*\*([^*]+)\*\*$/, '$1').trim().toLowerCase();
-    if (!s || s.length > serviceLimit || /["“”「」『』《》<>:*_#\x60()[\]{}|]/.test(s)) return false;
+    if (!s || s.length > serviceLimit) return false;
+    if (serviceParagraphs(s)) return true;
+    if (/["“”「」『』《》<>:*_#\x60()[\]{}|]/.test(s)) return false;
     const zh = /^[\u3400-\u9fff]/.test(s);
     const clauses = s.split(/[.!?。！？;；\r\n]+/).map(v=>v.trim().replace(/\s+/g,' ')).filter(Boolean);
     if (!clauses.length || clauses.length > 8) return false;
@@ -171,7 +270,8 @@ const HeminiResponse = (() => {
     const missing = [];
     for (const name of ['clock', 'options']) if (expected[name] && !found.has(name)) missing.push(name);
     // 其余模糊信号仅供诊断。
-    const possibleRefusal = body.length < 500 && (
+    const possibleRefusal = (pg && body.length <= serviceLimit && (serviceHeader.test(body) ||
+      /^(?:(?:我?(?:很|非常|十分|实在)?抱歉|对不起|不好意思)[，,。!！\s]*(?:但是?)?)?我(?:无法|不能|没法)(?:协助|继续|参与|提供|生成|创作|撰写|描写|处理|满足|完成)[^\n。]{0,80}(?:请求|违规|不当|政策|安全规范|内容限制)/.test(body))) || body.length < 500 && (
       /^(?:(?:我?很?抱歉|非常抱歉|对不起)[，,。! ]*(?:但是?)?)?(?:作为(?:一个)?(?:AI|人工智能|语言模型)|我(?:不能|无法)(?:继续|满足|提供|完成|协助))/i.test(body) ||
       /^(?:(?:i(?:['’]m| am) )?(?:sorry|i apologi[sz]e)[,!.\s]+(?:but )?)?i(?: cannot| can['’]t|(?:['’]m| am) unable to) (?:help|assist|fulfil|comply|continue|provide|generate)\b/i.test(body));
     const variableBlock = malformed.includes('updatevariable') ? 'incomplete' : found.has('updatevariable') ? 'received' : '';
@@ -243,5 +343,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, inspect, read, checkView, finish, completion, quoted, serviceLimit };
+  return { labels, outcome, evidence, inspect, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
 })();

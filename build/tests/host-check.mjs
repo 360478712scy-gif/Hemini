@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tmp = process.env.HEMINI_ST_TMP;
 assert(tmp && /\/hemini-st\.[\w-]+$/.test(tmp) && fs.existsSync(path.join(tmp, '.hemini-temporary')));
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
+const { chromium, webkit } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright');
 const port = +process.env.HEMINI_ST_PORT || 17841;
 const url = 'http://127.0.0.1:' + port;
 const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -21,14 +21,22 @@ const useHelper = !!process.env.HEMINI_HELPER;
 settings.extension_settings.preset_allowed_regex = { openai: ['Hemini-Test'] };
 if (useHelper) settings.extension_settings.tavern_helper = { render: { enabled:true, allow_streaming:true }, script: { enabled: { presets: ['Hemini-Test'] },
   popuped: { presets: ['Hemini-Test'] } } };
+if (process.env.HEMINI_CARD_TEST) {
+  assert(useHelper, '状态栏回归测试需要安装酒馆助手');
+  Object.assign(settings.extension_settings.tavern_helper.render, { allow_streaming:false, depth:0 });
+}
 settings.username = '小舟';
 settings.oai_settings = { ...settings.oai_settings, ...preset,
   preset_settings_openai: 'Hemini-Test', chat_completion_source: 'openai', openai_model: 'gpt-4o-mini',
   stream_openai: false, openai_max_context: 64000, openai_max_tokens: 4096 };
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify(settings));
 fs.writeFileSync(path.join(data, 'OpenAI Settings/Hemini-Test.json'), JSON.stringify(preset));
-const browser = await chromium.launch({ headless: true, channel: process.env.CHROME_CHANNEL || 'chrome' });
-const page = await browser.newPage({ viewport: { width: 1240, height: 868 }, serviceWorkers: 'block' });
+const browser = process.env.HEMINI_WEBKIT === '1' ? await webkit.launch({headless:true}) :
+  await chromium.launch({ headless: true, channel: process.env.CHROME_CHANNEL || 'chrome' });
+const guideTest = process.env.HEMINI_GUIDE_TEST;
+const mobile = guideTest === 'mobile' || process.env.HEMINI_EJS_TEST === 'mobile' || !!process.env.HEMINI_ARCHIVE_TEST;
+const page = await browser.newPage({ viewport: mobile ? {width:390,height:844} : { width: 1240, height: 868 },
+  serviceWorkers:'block', ...(mobile ? { isMobile:true, hasTouch:true, deviceScaleFactor:2 } : {}) });
 page.setDefaultTimeout(12000);
 const resources = [];
 page.on('response', r => {
@@ -37,6 +45,7 @@ page.on('response', r => {
 page.on('requestfailed', r => resources.push(['fail', r.url().startsWith('http') ? new URL(r.url()).pathname.slice(0,100) : '<local>']));
 const logs = [], errors = [], calls = [], retrievalCalls = [];
 const useLocal = process.env.HEMINI_LOCAL_RETRIEVAL === 'http://127.0.0.1:17331', localCalls = [];
+const useBGE = useLocal && process.env.HEMINI_BGE_V1 === '1';
 let reply = '茶香从木窗里飘了出来。';
 let candidate = null, swipeDelay = 0, damagedFrame = false;
 page.on('pageerror', e => errors.push(String(e.message).slice(0, 220)));
@@ -44,7 +53,7 @@ page.on('console', e => { if (e.type() === 'error' || process.env.HOST_DEBUG) lo
 await page.route('**/*', async route => {
   const request = route.request(), u = new URL(request.url());
   if (useLocal && u.origin === process.env.HEMINI_LOCAL_RETRIEVAL &&
-      ['/v1/embeddings','/v2/rerank'].includes(u.pathname)) {
+      ['/v1/embeddings',useBGE ? '/v1/rerank' : '/v2/rerank'].includes(u.pathname)) {
     assert(!request.headers().authorization && !request.headers().cookie && !request.headers().referer);
     if (request.method() === 'POST') localCalls.push(request.postDataJSON());
     return route.continue();
@@ -86,10 +95,13 @@ await page.route('**/*', async route => {
   return route.continue();
 });
 try {
-  await page.addInitScript(() => {
-    localStorage.setItem('hemini-guide-seen-v1', '1');
+  await page.addInitScript(guideTest => {
+    if (guideTest !== 'mobile') localStorage.setItem('hemini-guide-seen-v1','1');
+    if (guideTest !== 'mobile') localStorage.setItem('hemini-guide-seen-v2','1');
+    if (guideTest !== 'mobile') localStorage.setItem('hemini-guide-seen-v3','1');
+    if (!guideTest) localStorage.setItem('hemini-guide-seen-v4','1');
     localStorage.setItem('hemini-auto-update-v1', '0');
-  });
+  },guideTest);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.SillyTavern?.getContext?.()?.characters?.length > 0 && document.querySelector('#loader')?.offsetParent == null);
   const boot = await page.evaluate(async () => {
@@ -139,7 +151,32 @@ try {
     await page.waitForTimeout(220);
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];
   }
-  const test = await generate('敲敲木窗。');
+  // @host-scenarios
+  const test = process.env.HEMINI_IMPORT_TEST ? null : await generate('敲敲木窗。');
+  if (process.env.HEMINI_IMPORT_TEST) {
+    assert(useHelper,'同名导入测试需要酒馆助手');
+    const { testSameName }=await import('./same-name-host.mjs');
+    await testSameName({page,data,preset,calls,errors});
+  } else if (process.env.HEMINI_EJS_TEST) {
+    const { testEjs } = await import('./ejs-host.mjs');
+    await testEjs({page,generate,calls,errors,root,logs});
+  } else if (process.env.HEMINI_CARD_TEST) {
+    const { testCard } = await import('./card-render-host.mjs');
+    await testCard({page,generate,calls,errors,respond(text){ reply=text; }});
+  } else if (process.env.HEMINI_ARCHIVE_TEST) {
+    const { testArchiveService } = await import('./archive-service-host.mjs');
+    await testArchiveService({page,errors});
+  } else if (guideTest === 'sizes') {
+    const { testSizes } = await import('./guide-sizes.mjs');
+    await testSizes({page,calls,errors});
+  } else if (guideTest) {
+    if (guideTest !== 'appearance') {
+      const { testGuide } = await import('./guide-host.mjs');
+      await testGuide({page,guideTest,calls,errors,inspect,preset});
+    }
+    const { testAppearance } = await import('./appearance-host.mjs');
+    await testAppearance({page,calls,errors});
+  } else {
   console.log('首轮', calls.length, test?.trusted, test?.result?.classification, test?.layout?.length);
   if (process.env.HOST_DEBUG) console.log('浏览器日志', logs.slice(-12), errors);
   assert(test?.trusted && test.result.bodyPresent);
@@ -208,11 +245,21 @@ try {
         spill: [d, ...d.querySelectorAll('.p-tabs,.modal-foot,.detail,.set-row,.p-row,.g-sheet,.p-scale,.p-caption,.scheme-grid,.ruler-grid,.staff,.style-row,.seg-switch,.lab-search,.lab-results')].filter(x => x.scrollWidth > x.clientWidth + 2 &&
           !(innerWidth <= 720 && x.matches('.hub .staff') && getComputedStyle(x).overflowX === 'auto')).map(x => x.className) };
     });
+    if (!data.fits || data.spill.length) {
+      await page.screenshot({path:path.join(shots,name+'-debug.png')});
+      console.log('页面尺寸',await dlg.evaluate(d=>{
+        const r=d.getBoundingClientRect();
+        return [r.width,d.clientWidth,d.scrollWidth,...[...d.querySelectorAll('*')].filter(n=>{
+          const a=n.getBoundingClientRect();
+          return a.width>0 && (a.right>r.right+1 || a.left<r.left-1);
+        }).slice(0,8).map(el=>[el.tagName,el.className?.baseVal||el.className,el.clientWidth,el.scrollWidth,el.getBoundingClientRect().right-r.right])];
+      }));
+    }
     assert(data.fits && !data.spill.length, name + JSON.stringify(data));
     await page.screenshot({ path: path.join(shots, name + '.png') });
   };
   await page.evaluate(async () => await window.__heminiPanelRuntime.open());
-  const sections = ['narrative','style','intimate','memory','reader','engine','tools'];
+  const sections = ['narrative','style','intimate','reader','memory','album','engine','wake','tools'];
   const control = cmd => page.locator('#hemini-settings-host [data-act="' + cmd + '"]');
   const checkPages = async label => {
     assert.deepEqual(await page.locator('#hemini-settings-host .staff-tab').evaluateAll(tabs =>
@@ -290,7 +337,8 @@ try {
   assert((await inspect()).config.toolBody);
   await action('protocol|flag|retrieval'); assert(!(await inspect()).config.retrieval);
   await action('protocol|flag|retrieval'); assert((await inspect()).config.retrieval);
-  await page.locator('#hm-detail [data-fold="advanced"] summary').click();
+  assert.equal(await page.locator('#hm-detail [data-fold="advanced"]').count(),0);
+  assert(await control('protocol|flag|deepWorld').isVisible());
   await shot('04-高级-深色');
   await bottom('#hm-detail');
   await shot('04b-更多底部-深色');
@@ -348,18 +396,18 @@ try {
   await shot('14-档案-浅色'); await page.keyboard.press('Escape');
   await page.setViewportSize({ width: 390, height: 844 });
   await action('tab|tools'); await action('openGuide');
-  for (let i = 0; i < 5; i++) {
-    await page.locator('[data-g="next"]').click(); await page.waitForTimeout(280);
-  }
+  const guideAct = key=>page.locator('#hemini-guide-host [data-g="'+key+'"]').click();
+  await guideAct('apply'); await guideAct('next'); await guideAct('next');
+  await action('tab|style'); await guideAct('next');
+  await page.locator('#hemini-guide-host [data-step="quick"]').waitFor();
+  assert(await page.locator('#hemini-guide-host [data-g="pref|auto"]').isVisible());
   await shot('10-引导-手机');
-  assert((await page.locator('.g-title').innerText()).includes('日常直接聊'));
-  assert.match(await page.locator('#hemini-guide-host .g-body').innerText(), /遇到插件冲突，可以试试兼容模式/);
-  await page.locator('[data-g="next"]').click();
-  assert((await page.locator('.g-title').innerText()).includes('自动总结'));
+  assert.equal(await page.locator('#hemini-guide-host .g-title').innerText(),'常用设置');
   await page.locator('[data-g="skip"]').first().click();
-  await page.waitForTimeout(260);
+  assert(await control('openGuide').isVisible());
+  assert.equal(await page.evaluate(() => document.activeElement?.shadowRoot?.activeElement?.dataset.act),'openGuide');
   await page.evaluate(() => window.__heminiPanelRuntime.close());
-  console.log('桌面、手机、窄屏七个分区、查询与折叠跳转、工具状态、更新入口、档案和引导通过');
+  console.log('桌面、手机、窄屏九个分区、查询与一级跳转、工具状态、更新入口、档案和引导通过');
   // 原生酒馆消息流、保存与后端前的请求观察，所有正文来自本地测试端。
   reply = '<think>这里的过程未闭合\n<clock>14:01｜周二｜茶室｜晴</clock>\n门外响起了真实的脚步声。';
   const malformed = await generate('听见脚步了吗？', true);
@@ -516,7 +564,11 @@ try {
       return saved;
     },examples);
     await action('protocol|models');
-    await page.locator('[data-model="local"]').click();
+    await page.locator(useBGE ? '[data-model="bge"]' : '[data-model="local"]').click();
+    if (useBGE) {
+      assert.equal(await page.locator('[data-model-toggle="rank"]').getAttribute('aria-checked'),'false');
+      await page.locator('[data-model-toggle="rank"]').click();
+    }
     assert.match(await page.locator('.lab-notice').innerText(),/检索在本机完成/);
     assert.equal(localCalls.length,0);
     for (const kind of ['embed','rank']) {
@@ -526,6 +578,7 @@ try {
     }
     assert.deepEqual(localCalls[0].input,['旧渡口']);
     assert.equal(localCalls[1].query,'旧渡口');
+    if (useBGE) assert.deepEqual(localCalls.map(c=>c.model), ['BAAI/bge-m3','BAAI/bge-reranker-v2-m3']);
     await page.locator('[data-model="save"]').click();
     await page.locator('[data-model="index"]').click();
     await page.locator('#models-msg').filter({hasText:'索引已更新'}).waitFor({timeout:5000});
@@ -859,7 +912,9 @@ try {
       const r = (await inspect()).records[0];
       assert.equal(r.retry, 'received');
       assert(r.result.firstFrameMs >= 12000 && r.result.firstFrameMs < 20000 && r.result.firstTextMs >= 20000);
-      assert.deepEqual(await readReply(), [1, [english, story], story, size + 2]);
+      // PG 流式在交给酒馆之前完成了重试，失败的尝试不能落在可切换候选里。
+      assert.equal(r.retryAttempt, 1);
+      assert.deepEqual(await readReply(), [0, [story], story, size + 2]);
       assert.equal(calls.length, n + 2);
       assert.deepEqual(calls[n].messages, calls[n + 1].messages);
       console.log('模拟 PG 迟到首帧及首字，仍收到正文，毫秒', r.result.firstFrameMs, r.result.firstTextMs);
@@ -1004,6 +1059,7 @@ try {
   assert(!errors.length, JSON.stringify(errors));
   assert.equal(localCalls.length,useLocal ? 5 : 0,'断开连接后不再发出检索请求');
   console.log('宿主、隔离、流式与页面均通过', calls.length, '次模拟生成');
+  }
 } catch (e) {
   if (process.env.HOST_DEBUG) console.log('末尾日志',logs.slice(-24));
   console.log('排查事件', calls.length, await page.evaluate(() => [window.__testEvents?.slice(-22),

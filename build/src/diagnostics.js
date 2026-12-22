@@ -84,7 +84,11 @@ const HeminiDiagnostics = (() => {
         dynamic.set(id, dynamic.has(id) ? dynamic.get(id) + '|' + stamp : stamp);
       }
       layout.push({ zone, role, source: id, chars: n, category: key, tokens });
-      if (capture) view.push(preview(m, used));
+      if (capture) {
+        if (i === report.mergedForm) view.push({ role, content:'〔表单内容已省略〕' });
+        else if (report.floor === 1 && report.mergedForm === i - 1) view.push({ role, content:'〔玩家提交已省略〕' });
+        else view.push(preview(m, used));
+      }
       // 含媒体、签名、工具参数、未知对象时只统计形状。不缓存原对象或媒体的任何片段。
       if (!exact || typeof m.content !== 'string' || chars > 256000 || Object.keys(m).some(k => !simpleKeys.has(k))
         || (m.name != null && typeof m.name !== 'string') || /data:[^\s,]{1,128};base64,/i.test(t)) {

@@ -1,3 +1,37 @@
+// 只有用户主动点击时打开外部页面。说明和助理提示词无需读取编辑器、地址或任何聊天内容。
+function modelResources(compact = false) {
+  const tourCopy = GUIDE_TEXT;
+  const link = (label, url) => '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="' +
+    url + '">' + esc(label) + ' <span aria-hidden="true">↗</span></a>';
+  const steps = (key,title,items) => '<details class="agent-preview model-manual" data-manual="'+key+'"><summary>' +
+    esc(title) + '</summary><ol>' + items.map(x=>'<li>'+esc(x)+'</li>').join('') + '</ol></details>';
+  const instructions = compact ? '' :
+    steps('local',tourCopy.localManual,[tourCopy.localOne,tourCopy.localTwo,tourCopy.localThree]) +
+    steps('cloud',tourCopy.cloudManual,[tourCopy.cloudOne,tourCopy.cloudTwo,tourCopy.cloudThree]);
+  return '<div class="model-help">' + instructions + '<div class="model-sources">' +
+    '<div><b>' + esc(tourCopy.download) + '</b>' + link(tourCopy.linkEmb,'https://huggingface.co/BAAI/bge-m3') +
+    link(tourCopy.linkRank,'https://huggingface.co/BAAI/bge-reranker-v2-m3') + '</div>' +
+    '<div><b>' + esc(tourCopy.cloud) + '</b>' + link(tourCopy.platform,'https://www.siliconflow.cn/models/BAAI%2Fbge-m3') +
+    link(tourCopy.getKey,'https://cloud.siliconflow.cn/account/ak') + '</div></div>' +
+    '<p class="p-note">' + esc(tourCopy.manual) + '</p>' +
+    '<div class="agent-tools"><button type="button" class="quiet" data-agent="copy">' + esc(tourCopy.agent) +
+    '</button><span data-agent-msg role="status"></span></div><details class="agent-preview"><summary>' + esc(tourCopy.viewAgent) +
+    '</summary><textarea readonly spellcheck="false" rows="6" aria-label="' + esc(tourCopy.agent) + '">' +
+    esc(tourCopy.agentPrompt) + '</textarea></details></div>';
+}
+async function copyModelPrompt(b) {
+  const area = b.closest('.model-help'), label = area.querySelector('[data-agent-msg]');
+  try {
+    await W.navigator.clipboard.writeText(GUIDE_TEXT.agentPrompt);
+    label.textContent = GUIDE_TEXT.copied;
+  } catch {
+    if (!area.isConnected) return;
+    const text = area.querySelector('textarea');
+    text.closest('details').open = true;
+    text.focus(); text.select(); text.setSelectionRange(0,text.value.length);
+    label.textContent = GUIDE_TEXT.select;
+  }
+}
 // 检索连接单独建草稿。只在点保存时替换运行中的连接，密钥不进入 HTML 或诊断快照。
 function createModelUI(model, refresh) {
   let host, root, release, restore, indexing = false;
@@ -23,6 +57,9 @@ function createModelUI(model, refresh) {
     dialog.className = 'hm-sheet lab-models';
     dialog.setAttribute('aria-labelledby','models-title');
     const start = model.editor();
+    const tourCopy = GUIDE_TEXT;
+    const preset = (id,label) => '<button type="button" class="quiet" data-model="' + id +
+      '" aria-pressed="false">' + esc(label) + '</button>';
     const checkbox = (key, checked, text) => '<button type="button" class="sw-btn' + (checked ? ' active' : '') +
       '" role="switch" aria-label="' + esc(text) + '" data-model-toggle="' + key + '" aria-checked="' + checked +
       '"><span class="sw-knob" aria-hidden="true"></span></button>';
@@ -42,12 +79,13 @@ function createModelUI(model, refresh) {
     };
     dialog.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2 tabindex="-1" id="models-title">检索模型</h2></div>' +
       '<button type="button" class="close-btn" data-model="close" aria-label="关闭">×</button></header><main class="detail">' +
-      '<p class="lab-notice">' + esc(hintOf('privacy')) + '</p>' +
-      '<p class="p-note">' + esc(hintOf('directOnly')) + '</p>' +
-      '<div class="lab-local"><span>' + esc(hintOf('localChoice')) + '</span>' +
-        '<button type="button" class="quiet" data-model="local">' + esc(titleOf('localChoice')) + '</button></div>' +
+      '<p class="p-note">' + esc(tourCopy.explain) + '</p>' +
+      '<div class="model-choices" role="group" aria-label="' + esc(tourCopy.way) + '">' + preset('bge',tourCopy.local) +
+      preset('cloud',tourCopy.cloud) + preset('local',tourCopy.light) + '</div><p class="p-note" data-model-tip>' + esc(hintOf('directOnly')) + '</p>' +
+      '<p class="lab-notice">' + esc(hintOf('privacy')) + '</p>' + modelResources() +
+      '<p class="p-note">' + esc(tourCopy.secretTip) + '</p>' +
       card('embed','OpenAI','/v1/embeddings') + card('rank','Cohere','/v2/rerank') +
-      '<p class="p-note">' + esc(hintOf('test')) + '</p>' +
+      '<p class="p-note" data-rank-help hidden>' + esc(tourCopy.helpStep) + '</p>' +
       '<div class="set-row"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf('publicCards')) +
         '</b></span><small>' + esc(hintOf('publicCards')) + '</small></div>' +
         checkbox('cards',start.cards,titleOf('publicCards')) + '</div>' +
@@ -65,15 +103,27 @@ function createModelUI(model, refresh) {
     const index = find('[data-model="index"]'), msg = find('#models-msg'), count = find('#mem-count');
     // 窗口打开后换聊天时由协议层关闭，不能把下一张卡的档案送进上次任务。
     const pool = () => summaryEngine.getMemoryPlan(adapter.getST())?.pool || [];
+    const silicon = 'https://api.siliconflow.cn';
+    function service(url) {
+      try { return new URL(url).origin; } catch { return ''; }
+    }
+    function missingSecret(data, kind) {
+      if (data.key.trim() || service(data.url) !== silicon) return false;
+      const key = field(kind,'key');
+      msg.textContent = tourCopy.wrongKey;
+      find('[data-response="' + kind + '"]').textContent = tourCopy.wrongKey;
+      key.focus();
+      return true;
+    }
     let dirty = false;
     function status() {
       const n = pool().length, state = model.state();
       const enabled = ['embed','rank'].filter(checked);
-      const local = enabled.length && enabled.every(kind => {
-        try { return new URL(field(kind,'url').value).origin === 'http://127.0.0.1:17331'; }
-        catch { return false; }
-      });
-      find('.lab-notice').textContent = hintOf(local ? 'localPrivate' : 'privacy');
+      const origins = enabled.map(kind => service(field(kind,'url').value));
+      const local = origins.length && origins.every(x => x === 'http://127.0.0.1:17331');
+      const cloud = origins.length && origins.every(x => x === silicon);
+      find('.lab-notice').textContent = cloud ? tourCopy.cloudNote : hintOf(local ? 'localPrivate' : 'privacy');
+      find('[data-rank-help]').hidden = !local || enabled.length !== 2;
       index.disabled = !indexing && (!state.embed || !n || dirty);
       index.textContent = indexing ? '停止' : '建立索引';
       count.textContent = indexing ? '正在建立索引…' : dirty ? '保存连接后可建立索引。' :
@@ -98,6 +148,10 @@ function createModelUI(model, refresh) {
         const input = field(key.split('-')[0], 'key');
         input.value = ''; input.placeholder = '本地服务可留空'; input.dataset.reset = '1';
       }
+      if (key && !key.endsWith('-key')) {
+        for (const option of dialog.querySelectorAll('.model-choices button')) option.setAttribute('aria-pressed','false');
+        find('[data-model-tip]').textContent = hintOf('directOnly');
+      }
       msg.textContent = '有修改待保存'; status();
     }
     dialog.addEventListener('input', edited);
@@ -105,6 +159,7 @@ function createModelUI(model, refresh) {
     dialog.addEventListener('click', async e => {
       if (e.target === dialog) return close();
       const b = e.target.closest('button'); if (!b || b.disabled) return;
+      if (b.dataset.agent === 'copy') return copyModelPrompt(b);
       const k = b.dataset.modelToggle, action = b.dataset.model, test = b.dataset.test;
       if (k) {
         const on = !checked(k); b.setAttribute('aria-checked', String(on)); b.classList.toggle('active',on);
@@ -113,6 +168,7 @@ function createModelUI(model, refresh) {
       if (test) {
         const reply = find('[data-response="' + test + '"]');
         const attempt = values();
+        if (missingSecret(attempt[test],test)) return;
         const same = () => ['url','model','key'].every(k => attempt[test][k] === values()[test][k]);
         b.disabled = true; reply.textContent = '测试中…';
         try {
@@ -123,18 +179,26 @@ function createModelUI(model, refresh) {
         return;
       }
       if (action === 'close') return close();
-      if (action === 'local') {
-        for (const [kind,name] of [['embed','bge-base-zh-v1.5'], ['rank','mmarco-mMiniLMv2']]) {
+      if (['local','bge','cloud'].includes(action)) {
+        model.cancel('test');
+        const legacy = action === 'local', cloud = action === 'cloud';
+        const endpoint = cloud ? silicon : 'http://127.0.0.1:17331';
+        for (const [kind,name] of [['embed',legacy?'bge-base-zh-v1.5':'BAAI/bge-m3'],
+          ['rank',legacy?'mmarco-mMiniLMv2':'BAAI/bge-reranker-v2-m3']]) {
           const url = field(kind,'url');
-          url.value = 'http://127.0.0.1:17331';
+          url.value = endpoint + (legacy ? '' : kind === 'embed' ? '/v1/embeddings' : '/v1/rerank');
           edited({target:url});
           field(kind,'model').value = name;
+          if (cloud) field(kind,'key').placeholder = 'API Key';
           const toggle = find('[data-model-toggle="' + kind + '"]');
-          toggle.setAttribute('aria-checked','true');
-          toggle.classList.add('active');
+          const enabled = legacy || kind === 'embed';
+          toggle.setAttribute('aria-checked',String(enabled));
+          toggle.classList.toggle('active',enabled);
           find('[data-response="' + kind + '"]').textContent = '';
         }
-        msg.textContent = '已填写本机参数，保存后生效。';
+        b.setAttribute('aria-pressed','true');
+        find('[data-model-tip]').textContent = cloud ? hintOf('directOnly') : legacy ? tourCopy.lightNote : tourCopy.localNote;
+        msg.textContent = cloud ? tourCopy.cloudReady : tourCopy.localReady;
         status();
         return;
       }
@@ -145,13 +209,16 @@ function createModelUI(model, refresh) {
       if (action === 'save') {
         try {
           const data = values();
-          for (const kind of ['embed','rank']) if (!data[kind].on) data[kind].key = '';
+          for (const kind of ['embed','rank']) {
+            if (!data[kind].on) data[kind].key = '';
+            else if (missingSecret(data[kind],kind)) return;
+          }
           const stored = model.configure(data);
           for (const kind of ['embed','rank']) {
             const endpoint = model.editor()[kind], secret = field(kind,'key');
             field(kind,'url').value = endpoint.url;
             secret.value = ''; delete secret.dataset.reset;
-            secret.placeholder = endpoint.key ? '已填写 · 仅本页' : '本地服务可留空';
+            secret.placeholder = endpoint.key ? '已填写 · 仅本页' : service(endpoint.url) === silicon ? 'API Key' : '本地服务可留空';
           }
           msg.textContent = stored ? '已保存' : '本页已生效'; dirty = false;
           status(); refresh();
