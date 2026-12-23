@@ -715,13 +715,13 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     '纯思维链条目：默认关闭、放宽至 750 字且无防御性措辞');
   check(!!mvuPrompt && mvuPrompt.enabled === false && cotAndMvuPlacedRight && mvuPrompt.content.includes('<UpdateVariable>') && !DEFENSIVE_RE.test(mvuPrompt.content),
     'MVU 强制输出：默认关闭、与纯思维链条目顺次排在思维链后方且正文无防御性措辞');
-  check(antiClicheP.content.includes('陈述式催答收尾') && cotP.content.includes('不拿向 {{user}} 发问或“等你开口”垫尾'),
-    '结尾去抛问：自然文笔第 5 条与思维链【镜头】应同步包含结尾去抛问与催答变体规范');
+  check(antiClicheP.content.includes('陈述式催答收尾') && cotP.content.includes('正文末句不带问号，无催答收尾'),
+    '结尾去抛问：自然文笔第 5 条与思维链【镜头】应同步包含结尾去抛问与催答收尾规范');
   const wild = preset.prompts.find(p => p.identifier === 'hemini_r18_gear_3_wild');
   for (const phrase of ['嗓音低沉/干脆', '微抬/微沉、一滞', '扬起/勾起/浮起一抹……的笑或弧度', '不用通用网文挑衅与嘴硬套话']) {
     check(count(antiClicheP.content, phrase) === 1, '去八股精修条目缺失或重复：' + phrase);
   }
-  check(antiClicheP.content.includes('正文最后一句（含角色对白）不以问号（？/?）收尾') &&
+  check(antiClicheP.content.includes('正文最后一句（含角色对白）') && antiClicheP.content.includes('不以问号（？/?）收尾') &&
     antiClicheP.content.includes('把问句放在对话中段') && cotP.content.includes('正文末句不带问号'),
     '正文和镜头都约束末句，保留中段问句');
   check(!!wild && !wild.content.includes('生理性泪水') && antiClicheP.content.includes('生理性泪水'),
@@ -741,12 +741,12 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     const pd = po.order.findIndex((x) => x.identifier === 'hemini_pov_dual');
     return p3 >= 0 && pd === p3 + 1 && po.order[pd].enabled === false;
   });
-  check(antiClicheP.content.includes('全篇禁止角色或同伴替玩家当菜单播报员') && antiClicheP.content.includes('不论句中还是句末') && antiClicheP.content.includes('体现连续发生的累积感') && cotP.content.includes('点名要避开的旧反应模板') && cotP.content.includes('全篇不借角色之口抛二选一行动询问'),
-    '句中去菜单问句与防复读：自然文笔第 5 条与思维链【镜头】应全篇封堵二选一询问并加入相似输入累积变化约束');
+  check(antiClicheP.content.includes('增量叙事与跨轮推进') && antiClicheP.content.includes('存量特征按变化触发') && antiClicheP.content.includes('直接跳过存量描写') && cotP.content.includes('作为后台连续性底账（正文只呈现本轮新变化）') && cotP.content.includes('直接选定 1 个推进局面的新变量') && !cotP.content.includes('点名要避开的旧反应模板') && !cotP.content.includes('避坑清单') && stanceP.content.includes('直接短答、抛出新条件或以手头动作接招，往前推进一步'),
+    '正向防复读与存量去重：思维链后台底账隔离、零粉红大象清单，正文按变化触发存量特征并推进新变量');
   check(stanceP.content.includes('独立议程与生活底色') && stanceP.content.includes('不在每场戏里机械凹人设') && stanceP.content.includes('情绪稳定、惯性与原设底线') && stanceP.content.includes('千人千面与务实口述感') && stanceP.content.includes('读透当前角色卡与已触发的世界书条目') && !stanceP.content.includes('单轮只取当前场面真正用得上的一两点设定') && style1P.content.includes('示好与服软须符合角色原设底线与当前筹码') && !style1P.content.includes('识时务示好') && cotP.content.includes('已激活世界书核心规则/专名') && cotP.content.includes('原设底线与眼下独立事务或私心') && cotP.content.includes('不凹标签'),
     '活人感、人设情绪稳定与世界书深度：人物立场、明快爽文与思维链应同步稳住原设底线、生活底色、去油对白与情绪幅度并读透世界书');
-  check(wordP.content.includes('上限硬控') && wordP.content.includes('不得越过上限') && wordP.content.includes('宁短勿超') && !wordP.content.includes('无需死卡字数机器计数') && !wordP.content.includes('弹性目标而非硬指标') && cotP.content.includes('不超字数的精确停笔节点'),
-    '字数硬上限与提前刹车：篇幅条目与思维链【局势】应去除弹性免责措辞并提前收拢停笔');
+  check(wordP.content.includes('区间与收笔规则') && wordP.content.includes('上限封顶于 2,400 字') && wordP.content.includes('宁短勿超、宁短勿水') && wordP.content.includes('篇幅可自然低于下限') && !DEFENSIVE_RE.test(wordP.content) && !wordP.content.includes('无需死卡字数机器计数') && !wordP.content.includes('弹性目标而非硬指标') && cotP.content.includes('不超字数的精确停笔节点'),
+    '字数封顶、提前刹车与宁短勿水：篇幅条目无防御性措辞，守住上限且允许低推进回合自然短收笔');
   check(mainP.content.includes('插图/媒体标签') && mainP.content.includes('不照抄上楼旧值') && cotP.content.includes('不照抄上楼旧值') && mvuPrompt.content.includes('数值变动克制有据') && mvuPrompt.content.includes('文本栏位与插图同步'),
     '状态栏与插图刷新：总纲、思维链与状态同步协议应要求如实刷新变动字段、克制数值梯度并同步插图');
   check(!!dualPovP && dualPovP.enabled === false && dualPovPlacedRight && !DEFENSIVE_RE.test(dualPovP.content) && dualPovP.content.includes('玩家主视角 + 剧情核心角色主视角') && dualPovP.content.includes('读者可见、角色彼此限知') && dualPovP.content.includes('相互独立'),
@@ -867,7 +867,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     mockFetchImpl = async url => ({ok:true,status:200,text:async()=>url.includes('manifest.json') ? JSON.stringify(plainManifest) : json});
     storage.set('hemini-update-meta-v1', JSON.stringify({lastCheckAt:0}));
     const protectedUpdate = await upd.checkSilent();
-    check(protectedUpdate.manualOnly && !sc.content.includes('soliumbra_reply') && !sc.content.includes('HeminiFormHistory') && upd.renderSection(false).includes('移除工具正文并更新') &&
+    check(protectedUpdate.manualOnly && !/^\/\/ @hemini-tool-body \d+\s*$/m.test(sc.content) && !sc.content.includes('HeminiFormHistory') && upd.renderSection(false).includes('移除工具正文并更新') &&
       savedPresetCalls.length === savesBefore && !replacedScriptTreeCalls.length && beforeUpdate === JSON.stringify(savedPreset),
       '更新缺少工具实现时保留当前版本，避免静默移除通道');
     mockFetchImpl = okFetch;

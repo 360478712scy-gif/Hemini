@@ -5,7 +5,7 @@ const HeminiRetryCopy = Object.freeze({
     notice:'仅收到一条服务提示', empty:'未返回任何正文内容', connection:'连接或内容接收未完成',
     timeout:'等待自动重试已超时', budget:'剩余时间不足以再次重试',
     mixed:'起初{first}，最终{last}', attempts:'已为你自动重试{n}次', next:'你可以稍后重新生成本轮回复',
-    details:'查看诊断详情', original:'查看原回复',
+    details:'查看诊断详情', log:'导出报错日志', original:'查看原回复',
 });
 function createRetryView(ctxNow) {
   const copy=HeminiRetryCopy;
@@ -59,7 +59,7 @@ function createRetryView(ctxNow) {
       add(box,'div',(first && first!==last && copy[first] ? copy.mixed.replace('{first}',copy[first]).replace('{last}',copy[last]) : copy[last])+'。');
       add(box,'small',copy.attempts.replace('{n}',report.retryAttempt)+'。'+copy.next+'。');
       const actions=add(box,'footer','');
-      for (const [label,action] of [[copy.details,()=>protocolEngine.open('health')],[copy.original,()=>{t.originalShown=true;clear();}]]) {
+      for (const [label,action] of [[copy.log,()=>protocolEngine.action('logSave')],[copy.details,()=>protocolEngine.open('health')],[copy.original,()=>{t.originalShown=true;clear();}]]) {
         const button=add(actions,'button',label);
         button.type='button';
         button.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();action();});

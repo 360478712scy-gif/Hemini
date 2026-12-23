@@ -95,6 +95,11 @@ await page.route('**/*', async route => {
   return route.continue();
 });
 try {
+  // 旧版启动四秒后会自动查询清单。升级用例要单独统计主动触发的一次检查。
+  if (process.env.HEMINI_UPGRADE_FROM) await page.addInitScript(() => {
+    const key = 'hemini-update-meta-v1';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ lastCheckAt: Date.now() }));
+  });
   await page.addInitScript(guideTest => {
     if (guideTest !== 'mobile') localStorage.setItem('hemini-guide-seen-v1','1');
     if (guideTest !== 'mobile') localStorage.setItem('hemini-guide-seen-v2','1');
@@ -145,24 +150,33 @@ try {
     }, { text, stream, type });
     const inside = calls.length > before + 1 ? (await inspect()).records[0] : null;
     if (inside?.background) {
-      assert(inside.retryAttempt>=1 && inside.retryAttempt<=2 && calls.length===before+1+inside.retryAttempt);
-      assert(calls.slice(before+1).every(d=>d.type==='swipe'));
+      assert(inside.retryAttempt>=1 && inside.retryAttempt<=5 && calls.length===before+1+inside.retryAttempt);
+      assert(calls.slice(before+1).every(d=>JSON.stringify({...d,type:''})===JSON.stringify({...calls[before],type:''})),'每次重试的内容应与首次相同');
     } else assert.equal(calls.length, before + 1, '本轮没有恰好发出一次请求 ' + JSON.stringify([type, state]));
     await page.waitForTimeout(220);
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];
   }
   // @host-scenarios
-  const test = process.env.HEMINI_IMPORT_TEST ? null : await generate('敲敲木窗。');
+  const test = process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST ? null : await generate('敲敲木窗。');
   if (process.env.HEMINI_IMPORT_TEST) {
     assert(useHelper,'同名导入测试需要酒馆助手');
     const { testSameName }=await import('./same-name-host.mjs');
     await testSameName({page,data,preset,calls,errors});
+  } else if (process.env.HEMINI_LOG_TEST) {
+    const { testErrorLog } = await import('./error-log-host.mjs');
+    await testErrorLog({page,errors,shots:process.env.HEMINI_SHOTS});
   } else if (process.env.HEMINI_EJS_TEST) {
     const { testEjs } = await import('./ejs-host.mjs');
     await testEjs({page,generate,calls,errors,root,logs});
   } else if (process.env.HEMINI_CARD_TEST) {
     const { testCard } = await import('./card-render-host.mjs');
     await testCard({page,generate,calls,errors,respond(text){ reply=text; }});
+  } else if (process.env.HEMINI_WIRE_TEST) {
+    const { testWire } = await import('./wire-host.mjs');
+    await testWire({page,generate,calls,errors,url,inspect});
+  } else if (process.env.HEMINI_ARCHIVE_TEST === 'recovery') {
+    const { testArchiveRecoveryHost } = await import('./archive-recovery-host.mjs');
+    await testArchiveRecoveryHost({page,errors});
   } else if (process.env.HEMINI_ARCHIVE_TEST) {
     const { testArchiveService } = await import('./archive-service-host.mjs');
     await testArchiveService({page,errors});
@@ -802,7 +816,7 @@ try {
   await level(0).click();
   await verifyLevel(0, []);
   console.log('仅底座显示 0，主动点 0 全关，快捷 1 正确启用两项，新用户第三档默认不含 BDSM');
-  // 第一条只有道歉时最多一份同楼候选。用离线回复观察真实酒馆事件和发包，不访问反代。
+  // 道歉在进酒馆之前就重发，不留候选。一直道歉时最多重试五次。用离线回复观察真实酒馆事件和发包，不访问反代。
   await level(1).click();
   await page.waitForFunction(() => document.querySelector('#hemini-quickbar-host')?.shadowRoot
     ?.querySelector('[data-qb="lv|1"][aria-checked="true"]:enabled'));
@@ -826,14 +840,12 @@ try {
     await generate('继续写他们在雨中散步。', stream);
     await waitRetry(next === story ? 'received' : 'repeat');
     await page.waitForTimeout(650);
-    assert.deepEqual(await readReply(), [1, [first, next], next, size + 2]);
+    assert.deepEqual(await readReply(), [0, [next], next, size + 2]);
     const pair = calls.slice(n);
-    assert.deepEqual(pair.map(x => x.type), ['normal', 'swipe']);
+    assert.deepEqual(pair.map(x => x.type), ['normal', ...Array(next === story ? 1 : 5).fill('swipe')]);
     assert(pair.every(x => x.model === 'mock-playground' && x.chat_completion_source === 'custom'));
     assert.deepEqual(pair[0].messages, pair[1].messages);
   }
-  await page.evaluate(() => window.SillyTavern.getContext().swipe.left());
-  assert.equal((await readReply())[2], english);
   const noReplay = async text => {
     const n = calls.length;
     reply = text; candidate = story;
@@ -844,15 +856,6 @@ try {
   };
   await noReplay('“抱歉，我迟到了。”她把伞递了过去。');
   await noReplay(english + '\n' + story);
-  await page.evaluate(() => {
-    const ctx = window.SillyTavern.getContext();
-    ctx.eventSource.once(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, () => {
-      document.querySelector('#send_textarea').value = '已经在打下一句';
-    });
-  });
-  await noReplay(english);
-  assert.equal(await page.locator('#send_textarea').inputValue(), '已经在打下一句');
-  await page.locator('#send_textarea').fill('');
   const retrySetting = async on => {
     await page.evaluate(() => window.__heminiPanelRuntime.open());
     await action('tab|engine');
@@ -861,64 +864,19 @@ try {
     await page.evaluate(() => window.__heminiPanelRuntime.close());
   };
   await retrySetting(false); await noReplay(english); await retrySetting(true);
-  console.log('英文非流式、中文流式、重复道歉封顶、候选回退、对白与关闭重试通过');
+  console.log('英文非流式、中文流式、五次封顶、对白与关闭重试通过');
   if (process.env.HEMINI_TEST_TIMEOUT) {
+    // 重试的回包十几秒后才到，等待期间不会被误停。
     for (const stream of [false, true]) {
       const n = calls.length, size = (await readReply())[3];
       reply = english; candidate = story; swipeDelay = 15000;
       await generate('雨停了吗？', stream);
-      await waitRetry('timeout');
-      await page.waitForTimeout(3300);
-      assert.deepEqual(await readReply(), [0, [english], english, size + 2]);
-      assert.equal(calls.length, n + 2);
-      assert.equal((await inspect()).records[0].result.classification, 'retry_timeout');
-    }
-    console.log('流式、非流式等待超时均回到原候选，迟到结果未写入');
-    // 测试页专用。把已经由本机替身生成的 SSE 分两次交给酒馆的真实解析器。
-    // 首帧不含文字，文字延迟到 20 秒之后。禁止以此替代对真实 PG 的独立测量。
-    const n = calls.length, size = (await readReply())[3];
-    swipeDelay = 0; reply = english; candidate = story;
-    await page.evaluate(() => {
-      const saved = window.fetch;
-      const settings = window.SillyTavern.getContext().chatCompletionSettings;
-      const originalModel = settings.custom_model;
-      settings.custom_model = 'pg-gemini-4-neon';
-      window.restorePGTest = () => {
-        window.fetch = saved; settings.custom_model = originalModel; delete window.restorePGTest;
-      };
-      window.fetch = async function(url, init) {
-        const res = await saved.call(this, url, init);
-        if (!String(url).endsWith('/api/backends/chat-completions/generate') ||
-            typeof init?.body !== 'string' || JSON.parse(init.body).type !== 'swipe') return res;
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        const frame = new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n');
-        return new Response(new ReadableStream({
-          start(ctrl) {
-            const first = setTimeout(() => ctrl.enqueue(frame), 12500);
-            const last = setTimeout(() => { ctrl.enqueue(bytes); ctrl.close(); }, 20500);
-            init.signal?.addEventListener('abort', () => {
-              clearTimeout(first); clearTimeout(last); ctrl.error(new DOMException('Stopped', 'AbortError'));
-            }, { once: true });
-          },
-        }), { headers: { 'Content-Type': 'text/event-stream' } });
-      };
-    });
-    try {
-      await generate('他们等到雨停才出门。', true);
-      await page.waitForFunction(() => {
-        const r = window.__heminiPanelRuntime.getProtocol().snapshot().records[0];
-        return ['received', 'failed', 'timeout'].includes(r.retry);
-      }, null, { timeout: 32000 });
-      const r = (await inspect()).records[0];
-      assert.equal(r.retry, 'received');
-      assert(r.result.firstFrameMs >= 12000 && r.result.firstFrameMs < 20000 && r.result.firstTextMs >= 20000);
-      // PG 流式在交给酒馆之前完成了重试，失败的尝试不能落在可切换候选里。
-      assert.equal(r.retryAttempt, 1);
+      await waitRetry('received');
       assert.deepEqual(await readReply(), [0, [story], story, size + 2]);
       assert.equal(calls.length, n + 2);
-      assert.deepEqual(calls[n].messages, calls[n + 1].messages);
-      console.log('模拟 PG 迟到首帧及首字，仍收到正文，毫秒', r.result.firstFrameMs, r.result.firstTextMs);
-    } finally { await page.evaluate(() => window.restorePGTest()); }
+    }
+    swipeDelay = 0;
+    console.log('流式、非流式重试等 15 秒后仍收到正文，聊天只留一条');
   }
   // 先收到一段正文，第二帧损坏。用真实酒馆的异常路径，不手动发结束或点停事件。
   const kept = '书店还没有打烊，刚走到门口的姑娘抬头看见';

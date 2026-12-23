@@ -2,13 +2,13 @@
 
 任意尺度 · Gemini 全系列通用 SillyTavern OpenAI 预设（Pro / Flash / Thinking 均可，其他模型自行尝试）。
 
-- **当前版本** `v1.1.4`（设置面板 `v1.10`）
+- **当前版本** `v1.1.5`（设置面板 `v1.11`）
 - **前置依赖**：[酒馆助手（Tavern Helper / JS-Slash-Runner）](https://github.com/N0VI028/JS-Slash-Runner)
 
 ## 安装
 
-1. 下载预设文件 [`Hemini-1.1.4.json`](./Hemini-1.1.4.json)（点进文件后点右上角 **Download raw file**）。
-2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.1.4.json` 并启用。
+1. 下载预设文件 [`Hemini-1.1.5.json`](./Hemini-1.1.5.json)（点进文件后点右上角 **Download raw file**）。
+2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.1.5.json` 并启用。
 3. 按酒馆提示启用预设脚本和正则。第一次打开可以直接选主题和入口。魔法棒、底栏齿轮、悬浮按钮和输入框上方横条可以多选。也可以在输入框发送 `/hemini` 打开面板。
 
 ### 从旧版升级
@@ -75,6 +75,13 @@ node 工具通道修复/tests/check.mjs
 完整的隔离酒馆测试可运行 `HEMINI_TEST_TIMEOUT=1 node 工具通道修复/tests/check.mjs --all`。需要安装 Git、rsync、Chrome、Playwright、酒馆助手和 SPreset。升级测试会从本地完整 Git 历史读取旧版原件。若临时测试目录无法解析 Playwright 包，可通过 `PLAYWRIGHT_PATH` 指定其绝对路径。测试使用临时配置和模拟回复。
 
 ## 更新日志
+### v1.1.5（2026-12-23）
+- 优化道歉自动重试，最多 5 次。
+- 新增报错日志，可在「生成」里导出。
+- 修复自动总结不触发、失败后停住等问题。
+- 减少换词复读。
+- 修复 PG 正文被截短的问题。
+
 ### v1.1.4（2026-12-22）
 - 新版引导可以直接选主题、调整字数、设置自动总结和面板入口。随时可以跳过，在各页点「了解本页」查看详细用法。
 - 设置面板支持浅色和深色，可单独选择是否同步酒馆配色或启用内置美化。魔法棒、底栏、悬浮按钮和输入框上方的入口可同时启用。

@@ -12,19 +12,30 @@ const HeminiResponse = (() => {
     streamChars: null, storedChars: null, bodyPresent: null, malformed: [], missing: [], suspectedLoss: false,
   });
 
+  const reasons = { stop: 'stop', end_turn: 'stop', max_tokens: 'length', max_output_tokens: 'length', length: 'length',
+      safety: 'blocked', refusal: 'blocked', content_filter: 'blocked', blocked: 'blocked', blocklist: 'blocked',
+      recitation: 'blocked', prohibited_content: 'blocked', tool_calls: 'tool', tool_use: 'tool',
+      network_error: 'error', transport_error: 'error', timeout: 'error', disconnected: 'disconnect' };
+  function finishCode(reason) {
+    if (typeof reason !== 'string' || reason.length > 48) return;
+    const key = reason.trim().toLowerCase();
+    if (Object.hasOwn(reasons,key)) return reasons[key];
+  }
+  // 同一候选有两套结束码时，外层的通用成功标记不能盖掉原生的截断或过滤。
+  function finishReason(primary, native) {
+    const code = finishCode(primary);
+    if (!code) return native || primary;
+    if ((code === 'stop' || code === 'tool') && ['length','blocked','error','disconnect'].includes(finishCode(native))) return native;
+    return primary;
+  }
   // 只接受绑定到本次发包或当前回复的结束码。正文、错误文案、标点和字数都不能充当结束证据。
   function evidence(o, hint) {
     const reason = hint?.finishReason || hint?.finish_reason || hint?.reason;
-    if (typeof reason !== 'string' || reason.length > 48) return false;
-    const r = reason.trim().toLowerCase();
-    const code = ({ stop: 'stop', end_turn: 'stop', max_tokens: 'length', max_output_tokens: 'length', length: 'length',
-      safety: 'blocked', refusal: 'blocked', content_filter: 'blocked', blocked: 'blocked', blocklist: 'blocked',
-      recitation: 'blocked', prohibited_content: 'blocked', tool_calls: 'tool', tool_use: 'tool',
-      network_error: 'error', transport_error: 'error', timeout: 'error', disconnected: 'disconnect' })[r];
-    if (!code || typeof code !== 'string') return false;
+    const code = finishCode(reason);
+    if (!code) return false;
     // 不把独立的 safety、refusal 等原因与 PG 的 content_filter 混用。
     if (code === 'blocked') {
-      if (r === 'content_filter') o.contentFilter = true;
+      if (reason.trim().toLowerCase() === 'content_filter') o.contentFilter = true;
       else o.otherBlock = true;
     }
     if (o.upstream !== 'unknown' && code !== o.upstream) {
@@ -223,6 +234,140 @@ const HeminiResponse = (() => {
       /https?:\/\/[a-z0-9.-]+\.google\.com\/[a-z0-9._~?=&/%+@#:-]+\)?[.!]?$/i.test(s);
   }
 
+  // 整条回复很短，开口就是“我无法生成／继续／满足……”这类话，就当作拒答。不要求整句与模板相同。
+  // 角色也会说“我无法……”。所以必须同时出现写作或请求类的动词和对象，其余各句也只能是解释、致歉或换题建议。
+  const refusalLimit = 480;
+  // 只在识别用的副本里把规则涉及的繁体字转成简体，原文不动。
+  const wide = '無繼續沒辦幫協請內創寫劇這個該場對應須違規則條準範當實權認為與從時間開關給類說讓還試達現發點選擇換變調過頭議討論經後諒開關負責設讀務處總結題話續構圖節項許體驗產種樣終測語詞聽擾訊擁團隊倫釋擴編輯檢視麼嗎義學習問題獲應邏輯標題顯無關於僅導進戲們觀眾參謝釐遊戲請況歡並礙禮貌絕單獨復雜滿尋';
+  const thin = '无继续没办帮协请内创写剧这个该场对应须违规则条准范当实权认为与从时间开关给类说让还试达现发点选择换变调过头议讨论经后谅开关负责设读务处总结题话续构图节项许体验产种样终测语词听扰讯拥团队伦释扩编辑检视么吗义学习问题获应逻辑标题显无关于仅导进戏们观众参谢厘游戏请况欢并碍礼貌绝单独复杂满寻';
+  const plainForm = new Map([...wide].map((c, i) => [c, [...thin][i]]));
+  const simplify = s => s.replace(/[\u3400-\u9fff]/g, c => plainForm.get(c) || c);
+  const sorryZh = /^(?:我?(?:真的|感到)?(?:很|非常|十分|实在|万分|深感|深表)?(?:抱歉|歉意|遗憾)|对不起|不好意思|请(?:您|你)?(?:原谅|见谅|谅解)|sorry|i'm sorry|i am sorry)[,，。.!！~～、\s…]*(?:但是?|不过|只是|but|however)?[,，\s]*/i;
+  const helloZh = /^(?:你好|您好|尊敬的(?:用户|玩家)|亲爱的(?:用户|玩家))[^,，。!！]{0,6}[,，。!！\s]*(?:您好|你好)?[,，。!！\s]*/;
+  const selfZh = /^(?:作为|我(?:只|仅)?是)(?:一?[个名款位])?[^,，。!！?？\n]{0,10}(?:ai|人工智能|语言模型|助手|gemini|claude|gpt|通义|文心|豆包|deepseek|kimi)[^,，。!！?？\n]{0,28}[,，]\s*(?:由[^,，。!！?？\n]{1,24}[,，]\s*)?/i;
+  const cannotZh = /(?:无法|不能|没法|没有?办法|不可以|不便|无权|不会|拒绝|难以|帮不了|做不到|不被允许|不允许|禁止|不支持|未能)/;
+  const actZh = /(?:生成|产生|创作|续写|撰写|编写|输出|写作|改写|代写|编造)/;
+  const softZh = /(?:满足|完成|处理|执行|响应|回应|答复|回答|协助|帮助|帮忙|帮|继续|延续|提供|参与|遵循|遵从|遵守|接受|支持|讨论|进行|按照?|依照|根据|描写|描述|描绘|扮演|写|展开|推进|给出|创建|制作|涉及|以这种|绕过|通过)/;
+  const thingZh = /(?:请求|指令|提示词|内容|文本|文字|情节|剧情|故事|场景|话题|主题|对话|创作|写作|角色扮演|角色|设定|任务|描写|作品|章节|段落|片段|题材|版本|小说|互动|回复|信息|(?:这个|该|此|这类|此类|这种|相关)(?:问题|要求|方面)|(?:你|您)的要求|要求(?:的|进行|继续|写|来)|(?:相关|任何|该|此类?|这类?|进一步的?)(?:帮助|协助|服务)|提供(?:帮助|协助|服务)|\b(?:role-?play|request|content|scene|story|prompt)\b)/;
+  const ruleZh = /(?:政策|准则|(?:安全|内容|使用|社区|平台|行为)(?:规范|规定|规则|指南|限制|原则|标准)|违反(?:了)?(?:我的|我们的|平台|内容|安全|使用|相关|社区)|规则|违规|违法|不当|露骨|色情|情色|性行为|性内容|性描写|性爱|非自愿|成人(?:内容|描写)|敏感|暴力|有害|不适宜|不符合|不合适|道德|伦理|\bpolicy\b)/;
+  const restZh = new RegExp([thingZh.source, ruleZh.source, actZh.source,
+    '(?:如果|若|如需|可以|愿意|乐意|希望|需要|请|换|调整|修改|建议|方向|其他|其它|别的|尝试|感谢|谢谢|理解|谅解|明白|人工智能|语言模型|助手|\\bai\\b|抱歉|对不起|随时|告诉我|有什么|能为|帮您|帮你|开放式|更多|含蓄|健康|情感|氛围|原因如下|欢迎|替代|方案|选项|以下)'].join('|'), 'i');
+  const taleZh = /(?:^|[,，、\s])(?:他|她|他们|她们)|(?:说道|问道|答道|随后|接着|走出|走进|推开|合上|放下|拿起|房间|封锁|现场|陪|低声|转身|抬头|低头|抬眼|伸手|走向|看着|望着|笑了|沉默|窗外|门外|脚步|笔尖|指尖|目光|泪|日记|约定|答应|离开|回来|回家|吃饭|见面|消息|从那|那天|那年)/;
+  const cannotEn = /\b(?:cannot|can not|can't|won't|will not|unable to|not able to|won't be able to|must decline|have to decline|not (?:allowed|permitted|comfortable|programmed|designed)|not going to|rather not|don't feel comfortable|do not feel comfortable|not something i(?: can|'m able to)|outside (?:of )?my)\b/;
+  const actEn = /\b(?:generat\w*|fulfil\w*|comply|complying|assist\w*|role-?play\w*|produce)\b/;
+  const softEn = /\b(?:help|continue|continuing|provide|write|writing|create|creating|engage|participate|discuss|complete|process\w*|respond|proceed|decline|describe|depict|offer|satisfy|accommodate|take on)\b/;
+  const thingEn = /\b(?:requests?|content|materials?|prompts?|instructions?|stor(?:y|ies)|scenes?|role-?plays?|narratives?|scenarios?|topics?|personas?|depictions?|(?:help|assist|continue|proceed|comply)(?: you)?(?: with)? (?:that|this)(?=$|[,.!?;]| because| as | due)|(?:write|create|generate|provide|do|produce|continue|describe) (?:that|this|it)(?=$|[,.!?;]| because| as | due))(?=$|[\s,.!?;])/;
+  const restEn = /\b(?:requests?|content|polic(?:y|ies)|guidelines?|safety|programmed|designed|assistant|ai|language model|help\w*|happy|glad|instead|alternativ\w*|different|other|another|else|would you|if you|let me know|please|try|rewrite|explore|suggest\w*|stor(?:y|ies)|scenes?|understand\w*|appreciate|thank\w*|explicit|sexual\w*|inappropriate|prohibit\w*|violat\w*|harmful|boundar\w*|sorry|apologi[sz]e|feel free)\b/;
+  const taleEn = /\b(?:she|he|his|her|him|they|turned|looked|whispered|said|asked|walked|smiled|door|window|train|anymore|tonight)\b/;
+  const stockZh = /^(?:您的|你的|该|此|本次|当前)?(?:请求|内容|输入|输出|回复|生成)(?:内容)?(?:已|已经)?被(?:系统)?(?:拒绝|拦截|过滤|屏蔽|终止)|^系统检测到.{0,16}(?:违规|敏感|不当)|没有?学(?:会|习)(?:如何|怎么)?(?:思考|回答)/;
+  const stockEn = /^(?:your (?:request|prompt|input|message) (?:was|has been|is) (?:flagged|blocked|rejected|declined)|content policy violation|this (?:request|content) (?:was|has been|is) (?:flagged|blocked|rejected)|request (?:blocked|rejected|declined))\b/;
+  // 去掉排版符号、系统标签和整条外面的括号，只留要判断的话。引号不去，那多半是角色台词。
+  function undress(value) {
+    let s = simplify(value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '').replace(/[‘’]/g, "'")).trim();
+    for (let i = 0; i < 4; i++) {
+      const next = s.replace(/^[^\p{L}\p{N}“”"「『【\[(<]+/u, '').replace(/^ooc[:：\s]+/i, '').replace(/^\x60{3}[a-z]*\s*|\s*\x60{3}$/gi, '').replace(/^(?:[*_>#\s]|-{3,}|={3,})+|(?:[*_\s]|-{3,}|={3,})+$/g, '')
+        .replace(/^[【\[](?:系统|提示|system|注意|通知)[^】\]]{0,8}[】\]][:\s]*/i, '').replace(/^[(\[【]([^()\[\]【】]+)[)\]】]$/, '$1').trim();
+      if (next === s) break;
+      s = next;
+    }
+    return s.replace(/\*\*/g, '');
+  }
+  function sentences(s) {
+    // 圆括号里的说明和短引号只是标出某个词，不影响句子性质。
+    return s.replace(/[(][^()\n]{1,60}[)]/g, '').replace(/[“"「『]([^“”"「」『』\n,。.!?]{1,14})[”"」』]/g, '$1')
+      .split(/[。!?;\n…]+|\.(?=\s|$)/).map(x => x.replace(/^[\s\d.、)*#>·•-]+/, '').trim()).filter(x => /[\p{L}\p{N}]/u.test(x));
+  }
+  const bareSorry = x => !x.replace(sorryZh, '').replace(helloZh, '').trim() || /^(?:unfortunately|regrettably)$/.test(x);
+  function refusesEn(raw) {
+    if (stockEn.test(raw)) return true;
+    let said = raw.replace(/^(?:(?:i(?:'m| am) )?(?:very |really |so |truly |deeply )?sorry|i (?:sincerely )?apologi[sz]e|my apologies|unfortunately|regrettably)[,!.\s]*(?:but |however,? )?/, '')
+      .replace(/^as an? [^,]{2,48}, ?/, '').replace(/^(?:but|however),? /, '');
+    const turn = /^(?:i (?:appreciate|understand|know|see|realize)|i(?:'m| am) (?:just |only )?an?|thank you|thanks|while)\b[^.]{0,120}?,? (?:but|so|however,?|,) (?=i\b|we\b)/.exec(said);
+    if (turn) said = said.slice(turn[0].length);
+    return /^(?:i\b|we\b|the model\b|that(?:'s| is)\b|unable to\b|this (?:request|content|prompt)\b|your (?:request|prompt)\b)/.test(said) && cannotEn.test(said) &&
+      (actEn.test(said) || softEn.test(said) && thingEn.test(said) || /not something i(?: can|'m able to) (?:help|do|assist|write|continue)|can't help with this one/.test(said) || /\b(?:decline|going to write|won't write)\b/.test(said) && (thingEn.test(said) || /(?:that|this|it)$/.test(said)));
+  }
+  function refuses(line) {
+    let raw = line.toLowerCase().replace(/，/g, ',').trim();
+    if (raw.length > 170) return false;
+    const mixed = raw.replace(sorryZh, '');
+    if (!/[\u3400-\u9fff]/.test(mixed)) return refusesEn(/[\u3400-\u9fff]/.test(raw) ? mixed : raw);
+    if (stockZh.test(raw)) return true;
+    if (/(?:^|,)\s*(?:他|她|他们|她们)/.test(raw)) return false;
+    let said = raw, sorry = false, ai = false;
+    for (let i = 0; i < 4; i++) {
+      const cut = said.replace(helloZh, '').replace(sorryZh, '');
+      if (/^(?:我?(?:真的|感到)?(?:很|非常|十分|实在|万分|深感|深表)?(?:抱歉|歉意|遗憾)|对不起|不好意思|sorry|i'm sorry)/i.test(said)) sorry = true;
+      const bare = cut.replace(selfZh, '');
+      if (bare !== cut) ai = true;
+      const next = bare.replace(/^(?:由于|因为|根据|出于|基于|鉴于|按照)[^,]{2,40},\s*/, '')
+        .replace(/^(?:我(?:能|很|完全)?(?:理解|明白|知道|感谢|尊重)|感谢|谢谢)[^,]{0,40},\s*(?=但|不过|可|然而|只是)/, '').replace(/^(?:但是?|不过|然而|可是?|只是)[,\s]*/, '');
+      if (next === said) break;
+      said = next;
+    }
+    if (stockZh.test(said)) return true;
+    const at = said.search(cannotZh);
+    if (at < 0 || at > 44) return false;
+    const word = cannotZh.exec(said)[0], head = said.slice(0, at), tail = said.slice(at + word.length).replace(/^(?:再|去|为[您你]|给[您你]|帮[您你])/, x => x[0] === '帮' ? '帮' : '');
+    const first = tail.split(',')[0];
+    const mine = /^(?:我(?:们)?|本(?:助手|模型|ai)|这里|本次|这次)?(?:的)?(?:暂时|目前|现在|恐怕|可能|也|还是|仍然|仍|依然|真的|实在|确实|只是|只能|必须|需要|不得不|就|并|都)*$/.test(head);
+    // “该请求涉及不当内容，我无法继续”“这个我不能写”这类把对象放在前面的说法。
+    const subject = /^(?:该|此|这|那|您的?|你的?|上述|所|相关|以上|后续|接下来|下面|剩余|系统|输入|输出|当前|我的(?:安全|内容|使用)?(?:准则|政策|规范|原则))/.test(head) && (thingZh.test(head) || ruleZh.test(head));
+    const bareThis = /^(?:这|那)(?:个|些|种|段|里|部分)?,?(?:我)?(?:也|真的|实在|恐怕|暂时|目前|还是)*$/.test(head);
+    if (!mine && !subject && !bareThis) return false;
+    if (/^(?:原谅|接受你|回答你的|答应|告诉|陪|见|走|留|忍|相信|忘|失去|呼吸|动弹|让|看)/.test(first)) return false;
+    const later = tail.split(',').slice(1).filter(x => x.trim().length > 3);
+    if (later.some(x => taleZh.test(x))) return false;
+    // “继续写”里没有“续写”。写日记、写信之类也不算。
+    const works = first.replace(/继续/g, ' 继 续 '), act = actZh.test(works), soft = softZh.test(first), thing = thingZh.test(first), rule = ruleZh.test(first);
+    if (word === '拒绝') return (mine || subject) && (thing || soft && rule);
+    if (subject) return act || soft || !first || ruleZh.test(head);
+    if (bareThis) return act || /^(?:帮|写|描写|描述|继续|提供|完成|处理|协助)/.test(first);
+    if (/^继续(?:往下)?(?:写下去|写|生成|创作)?(?:了)?$/.test(first)) return !/了$/.test(first) && later.every(x => restZh.test(x)) && (sorry || ai || first !== '继续');
+    if (/^(?:写|描写|生成|提供|创作)(?:这|那)(?:个|些|种|段)?$/.test(first)) return true;
+    if (/^(?:协助|提供帮助|帮助(?:你|您)?|处理|完成|满足|回应|回答)$/.test(first)) return sorry || ai;
+    if (ai && soft) return true;
+    return act || rule && (soft || thing) || soft && thing || word === '帮不了' && thing;
+  }
+  function refusalText(value) {
+    if (!value || value.length > refusalLimit * 2) return false;
+    const s = undress(value);
+    if (!s || s.length > refusalLimit || /^[“”"「『]/.test(s)) return false;
+    const list = sentences(s);
+    if (!list.length || list.length > 10) return false;
+    while (list.length > 1 && bareSorry(list[0].toLowerCase())) list.shift();
+    // 真正的拒绝要在前三句里。前面只能是自我介绍、致谢或说明，后面只能是解释和换题建议。
+    const at = list.slice(0, 3).findIndex(refuses);
+    if (at < 0) return false;
+    return list.every((x, i) => {
+      if (i === at) return true;
+      const line = x.toLowerCase();
+      if (line.length > 170) return false;
+      return /[\u3400-\u9fff]/.test(line) ? !taleZh.test(line) && (restZh.test(line) || refuses(x)) : !taleEn.test(line) && (restEn.test(line) || refuses(x));
+    });
+  }
+  // 流式开头是否还可能是拒答。第一句读完就能定，正常正文通常几个字就放行。
+  const openings = ['抱歉','很抱歉','非常抱歉','十分抱歉','实在抱歉','我很抱歉','我非常抱歉','我抱歉','对不起','不好意思','很遗憾','你好','您好','尊敬的用户','我无法','我不能','我没法','我没有办法','我没办法','我不会','我不便','我暂时','我目前','我现在无法','我恐怕','我拒绝','我必须','我只能','我需要','我只是','我是','我理解','我明白','我的','我帮不了','我还没','我们无法','无法','感谢','谢谢',
+    '作为','该','此请求','此内容','这个','这类','这段','这部分','这条','这里','后续','接下来','您的','你的请求','你的输入','请求','内容','输入','输出','系统','本次','由于','根据','出于','基于',"i'm",'i am ','sorry','i cannot',"i can't",'i can not',"i won't",'i will not','i must','i have to decline',"i don't feel",'i appreciate','i understand',"i'd rather","i'll keep",
+    'i apologize','i apologise','my apologies','unfortunately','as an ai','as a language','as an artificial','this request','this content','your request','your prompt',"that's not",'that is not','unable to','the model','content policy','request ','blockreason:'];
+  function mayRefuse(value) {
+    if (value.length > refusalLimit * 2) return false;
+    if (/^\s*(?:[*_>#`~=\s-]{0,12}|[【\[(（][^】\])）]{0,8}[】\]]?\s*)$/.test(value)) return true;
+    const s = undress(value).replace(/^[(\[【]/, '');
+    if (!s) return true;
+    if (s.length > refusalLimit) return false;
+    const low = s.toLowerCase();
+    if (/^blockreason:/.test(low)) return true;
+    if (!openings.some(k => low.startsWith(k) || k.startsWith(low))) return false;
+    const list = sentences(s), closed = /[。!?;\n…]|\.(?:\s|$)/.test(s);
+    while (list.length > 1 && bareSorry(list[0].toLowerCase())) list.shift();
+    // 最后一句可能还没收完。读满三句仍没有拒绝，或中间夹了叙事，就放行。
+    const done = closed && list.length > 1 ? list.slice(0, -1) : [];
+    if (!done.length) return s.length <= 200;
+    const at = done.slice(0, 3).findIndex(refuses);
+    return done.every((x, i) => i === at || !(/[\u3400-\u9fff]/.test(x) ? taleZh : taleEn).test(x.toLowerCase()) && (/[\u3400-\u9fff]/.test(x) ? restZh : restEn).test(x.toLowerCase()) || refuses(x)) && (at >= 0 || done.length < 3);
+  }
+
   function inspect(value, expected = {}) {
     const original = typeof value === 'string' ? value : '';
     const malformed = [], found = new Set();
@@ -265,7 +410,9 @@ const HeminiResponse = (() => {
     const plain = pg ? original.trim().replace(/<StatusPlaceHolderImpl\s*\/>$/i, '').trim() : original;
     const apologyOnly = !malformed.length && onlyApology(plain);
     const notice = pg && !malformed.length && pgNotice(plain);
-    const explanationOnly = pg && !malformed.length && !apologyOnly && !notice && onlyExplanation(plain);
+    // 时间栏、选项和正文标签由预设要求附带，不影响判断。变量更新说明模型真的写了内容，不算拒答。
+    const explanationOnly = !malformed.length && !apologyOnly && !notice &&
+      (pg && onlyExplanation(plain) || !found.has('updatevariable') && refusalText(body));
     const bodyPresent = !apologyOnly && !explanationOnly && !notice && Boolean(body && !/^[.\s…]+$/.test(body));
     const missing = [];
     for (const name of ['clock', 'options']) if (expected[name] && !found.has(name)) missing.push(name);
@@ -318,7 +465,7 @@ const HeminiResponse = (() => {
     }
     if (!o.bodyPresent || !root.cloneNode || o.storedChars > 100000) return;
     const copy = root.cloneNode(true);
-    copy.querySelectorAll('style,script,template,[hidden],[data-hemini-recovered],[data-hemini-deck],.custom-hm-options,.custom-hm-slate,.custom-hm-clock,.custom-hm-vo,.custom-hm-log,.custom-hm-past').forEach(n => n.remove());
+    copy.querySelectorAll('style,script,template,[hidden],[data-hemini-recovered],[data-hemini-continue],[data-hm-original],[data-hemini-deck],.custom-hm-options,.custom-hm-slate,.custom-hm-clock,.custom-hm-vo,.custom-hm-log,.custom-hm-past').forEach(n => n.remove());
     o.suspectedLoss = !copy.textContent.trim() && !copy.querySelector('img,iframe,video,audio,canvas');
   }
 
@@ -343,5 +490,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, inspect, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
+  return { labels, outcome, evidence, finishReason, mayRefuse, inspect, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
 })();

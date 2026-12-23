@@ -19,11 +19,13 @@ const HeminiAdvanced = (() => {
     Object.keys(m).every(key => key === 'role' || key === 'content');
   // 只复用已核对的出厂原文。用户宏、开关、覆盖关系和同文冲突仍逐轮检查。
   const verified = new WeakMap();
+  // 篇幅条目的旧出厂原文，依次为 1.0.1～1.1.2 和 1.1.3～1.1.4。
+  const pastWords = ['425.1669652446.63108662', '395.2640084443.2940390317'];
   function factoryText(p) {
     const last = verified.get(p);
     if (last && last.id === p.identifier && last.text === p.content) return true;
-    const stamp = originals[p.identifier];
-    if (heminiStamp(p.content) !== stamp) return false;
+    const stamp = heminiStamp(p.content);
+    if (stamp !== originals[p.identifier] && !(p.identifier === 'hemini_word_count_2000' && pastWords.includes(stamp))) return false;
     verified.set(p, { id: p.identifier, text: p.content, stamp });
     return true;
   }
@@ -140,10 +142,12 @@ const HeminiAdvanced = (() => {
     } catch { return skip(); }
   }
 
-  function canContinue(turn, ctx, last) {
+  function canContinue(turn, ctx, last, manual = false) {
     const o = turn.result;
-    return turn.authorized && !turn.retried && turn.type === 'normal' && !turn.restricted && !turn.automatic &&
-      o.upstream === 'disconnect' && o.ended && o.bodyPresent && o.rendered && !o.stopped && !o.conflict &&
+    const trigger = manual ? !turn.authorized && ['transport_error','length_limit'].includes(o.classification) :
+      turn.authorized && o.upstream === 'disconnect';
+    return trigger && !turn.retried && turn.type === 'normal' && !turn.restricted && !turn.automatic &&
+      o.ended && o.bodyPresent && o.rendered && !o.stopped && !o.conflict &&
       // 正文途中断流，末尾的选项常常还没到。缺整块附加信息不影响已收到的纯正文。
       !o.malformed.length && !o.possibleRefusal && !o.tool && !o.suspectedLoss && !o.recoveredChars &&
       ctx.powerUserSettings?.auto_continue?.enabled === false && !ctx.groupId && typeof ctx.generate === 'function' &&

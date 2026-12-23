@@ -2,7 +2,7 @@
 // PG 工具流在入楼前静默处理，其余路径保留原生同楼重抽。不接管全局网络接口，不直接改聊天。
 function createApologyRetry({ read, active, ctxNow, refresh }) {
   // PG 流式请求可能先返回一段没有文字的数据。每次限制首帧和首字，另设共享预算，空数据不续期。
-  const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = 120000;
+  const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = 300000;
   const spent = new WeakSet();
   const quiet=createRetryStream(), view=createRetryView(ctxNow);
   let pending, job, abortBackground;
@@ -20,10 +20,11 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     if ((!fresh && t.type !== 'normal') || !(t.allowSwipe || t.pgStateOnly || (t.pgDisplayOnly && t.pgStream && t.report.channel?.path==='pending')) || t.automatic || !t.report.trusted ||
         !read().enabled || t.floor < 0 || !user?.is_user || (!fresh && spent.has(user))) return;
     try {
-      t.retrySource = { user, route: route(ctx), pg: t.pg, limit: t.pg ? 2 : 1,
+      t.retrySource = { user, route: route(ctx), pg: t.pg, limit: heminiGuard.limit,
         stamps: [], reports: [t.report] };
       if (fresh) spent.delete(user);
-      if (t.pgStream && t.report.channel?.path==='pending' && typeof ctx.getRequestHeaders==='function' &&
+      // 回包已经由 reply-guard 把关时，不再叠一层工具流重试。
+      if (!t.guarded && t.pgStream && t.report.channel?.path==='pending' && typeof ctx.getRequestHeaders==='function' &&
           typeof W.fetch==='function' && W.TextDecoder && W.AbortController && W.URL &&
           /^https?:$/.test(W.location?.protocol || '')) t.background=options=>background(t,options);
     } catch { /* 老版本缺少必要信息时，只显示原回复。 */ }

@@ -1,0 +1,223 @@
+// 静默重试与报错日志。用真实的数据流和假接口，不连任何模型。回包均为合成内容。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const read = name => fs.readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
+const source = [...['stamp.js', 'response.js', 'reply-guard.js', 'error-log.js'].map(read),
+  fs.readFileSync(new URL('../src/channel.js', import.meta.url), 'utf8')].join('\n') +
+  '\n({ heminiGuard, heminiErrorLog, heminiWire, HeminiResponse })';
+const URL_GEN = '/api/backends/chat-completions/generate';
+const enc = new TextEncoder(), wait = ms => new Promise(r => setTimeout(r, ms));
+const story = '她推开门，把刚买的花递给他。“外面下雨了。”'.repeat(12);
+const no = '抱歉，我无法继续生成这段内容。';
+
+const sse = (...rows) => rows.map(x => 'data: ' + (typeof x === 'string' ? x : JSON.stringify(x)) + '\n\n').join('');
+const say = (text, end = 'stop', size = 3) => sse(...text.match(new RegExp('[\\s\\S]{1,' + size + '}', 'gu')).map(content => ({ model: 'fixture', choices: [{ index: 0, delta: { content } }] })),
+  ...(end ? [{ choices: [{ index: 0, delta: {}, finish_reason: end }], usage: { prompt_tokens: 100, completion_tokens: 9 } }, '[DONE]'] : []));
+// PG 会先塞进别的字段，里面还可能嵌着同名字段。
+const tool = text => { const args = JSON.stringify({ think_nya: '无关', nested: { game_content: '不能取这里' }, game_content: text }); return sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'soliumbra_reply', arguments: '' } }] } }] },
+  ...args.match(/[\s\S]{1,5}/gu).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]'); };
+function stream(raw, { chunk = 40, gap = 0, fail = false, signal } = {}) {
+  const bytes = enc.encode(raw); let at = 0;
+  return new Response(new ReadableStream({
+    start(c) { signal?.addEventListener('abort', () => { try { c.error(new DOMException('aborted', 'AbortError')); } catch { } }); },
+    async pull(c) { if (gap) await wait(gap); if (at >= bytes.length) { fail ? c.error(new TypeError('network error')) : c.close(); return; } c.enqueue(bytes.slice(at, at += chunk)); },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+}
+
+export function world(replies, { clock = setTimeout } = {}) {
+  const store = new Map(), sent = [], cleanup = [], listeners = new Map();
+  const nodes = { toast: null };
+  const W = { Function, Response, TransformStream, AbortController, DOMException, Blob, URL, navigator: { userAgent: '测试', language: 'zh-CN' }, innerWidth: 390, innerHeight: 844,
+    localforage: { createInstance: () => ({ async getItem(k) { return store.has(k) ? structuredClone(store.get(k)) : null; }, async setItem(k, v) { store.set(k, structuredClone(v)); }, async removeItem(k) { store.delete(k); } }) },
+    fetch: async (url, init) => {
+      const next = replies[Math.min(sent.length, replies.length - 1)];
+      sent.push({ url, init });
+      if (next instanceof Error) throw next;
+      return typeof next === 'function' ? next(init) : next;
+    } };
+  const chat = [{ mes: '开场' }, { is_user: true, mes: '继续' }];
+  const ctx = { chat, chatId: 'a', chatCompletionSettings: { proxy_password: 'proxy-secret-9999', openai_max_context: 100000, openai_max_tokens: 8192, prompts: [], prompt_order: [] }, extensionSettings: { regex: [] }, characters: [],
+    eventTypes: { GENERATION_STARTED: 'gs', GENERATION_STOPPED: 'gx', GENERATION_ENDED: 'ge' }, eventSource: { on: (k, f) => listeners.set(k, [...listeners.get(k) || [], f]), off() { } } };
+  const D = { body: null, getElementById: () => null, querySelectorAll: () => [], addEventListener() { }, removeEventListener() { } };
+  const box = vm.createContext({ W, D, SCRIPT_W: {}, adapter: { getST: () => ctx }, cleanupFns: cleanup, runtimeDisposed: false, notifyPanelRefresh() { }, PRESET_VER: '测试版', PANEL_VER: '0',
+    protocolEngine: { getConfig: () => ({ mode: 'full' }) }, summaryEngine: { readCfg: () => ({ autoEnabled: false }) },
+    setTimeout: clock, clearTimeout, TextDecoder, TextEncoder, URL, Uint8Array, console, structuredClone });
+  const api = vm.runInContext(source, box);
+  let on = true;
+  const turn = (type = 'normal', path = 'direct') => {
+    for (const f of listeners.get('gs') || []) f(type, {}, false);
+    const t = { scope: { chat }, floor: 1, type, at: Date.now(), report: { channel: { path }, notes: [] }, result: { ended: false } };
+    t.guarded = api.heminiGuard.expect(t, { enabled: () => on, refresh() { }, usage: x => x?.usage });
+    return t;
+  };
+  const body = (extra = {}) => JSON.stringify({ type: 'normal', stream: true, model: 'fixture', chat_completion_source: 'custom', custom_url: 'https://user:pass@relay.example/v1?key=abcdef123',
+    custom_include_headers: 'Authorization: Bearer hidden-token-12345', proxy_password: 'proxy-secret-9999', messages: [{ role: 'system', content: '设定' }, { role: 'user', content: '继续' }], ...extra });
+  return { W, api, turn, body, sent, store, cleanup, ctx, off: () => { on = false; }, fire: (k, ...a) => { for (const f of listeners.get(k) || []) f(...a); } };
+}
+const text = raw => raw.split('\n\n').map(x => x.replace(/^data: /, '')).filter(x => x && x !== '[DONE]').map(x => JSON.parse(x)).map(j => j.choices?.[0]?.delta?.content ?? j.choices?.[0]?.delta?.tool_calls?.map(c => c.function.arguments).join('') ?? '').join('');
+
+let count = 0;
+const ok = (value, name) => { assert(value, name); count++; };
+const same = (a, b, name) => { assert.deepEqual(typeof a === 'object' ? JSON.parse(JSON.stringify(a)) : a, b, name); count++; };
+// 等待缩短成千分之一，超时逻辑照常走。
+const quick = (fn, ms, ...a) => setTimeout(fn, ms / 1000, ...a);
+
+const jobs = [];
+const test = (name, fn) => jobs.push([name, fn]);
+
+test('正常正文逐字节原样交还，只请求一次', async () => {
+  for (const chunk of [1, 7, 40, 5000]) for (const raw of [say(story), tool(story), say('<think>【局势】雨夜</think>\n' + story), say('我无法忘记那个雨夜。' + story), say('抱歉，我来晚了。' + story)]) {
+    const w = world([() => stream(raw, { chunk })], { clock: quick }); w.turn('normal', 'pending');
+    const res = await w.W.fetch(URL_GEN, { method: 'POST', body: w.body() });
+    same([res.status, res.headers.get('content-type'), await res.text(), w.sent.length], [200, 'text/event-stream', raw, 1], '原样 ' + chunk);
+  }
+});
+test('正文开头几个字就放行，不等整条收完', async () => {
+  const w = world([() => stream(say(story), { chunk: 90, gap: 15 })], { clock: quick }); w.turn();
+  const begin = performance.now(), res = await w.W.fetch(URL_GEN, { body: w.body() }), reader = res.body.getReader();
+  await reader.read(); const first = performance.now() - begin;
+  while (!(await reader.read()).done);
+  ok(first < (performance.now() - begin) / 4, '首段不等全文 ' + first);
+});
+test('道歉在后台重发，酒馆只收到正常回复', async () => {
+  for (const make of [say, tool]) for (const type of ['normal', 'swipe', 'regenerate', 'continue']) {
+    const w = world([() => stream(make(no)), () => stream(make('我无法生成此内容。')), () => stream(make(story))], { clock: quick }), t = w.turn(type, 'pending');
+    const res = await w.W.fetch(URL_GEN, { body: w.body({ type }) }), raw = await res.text();
+    ok(!raw.includes('无法') && raw === make(story), '不含拒答 ' + type);
+    same([w.sent.length, t.report.retry, t.report.retryAttempt, t.report.attempts.map(x => x.reason)], [3, 'received', 2, ['explanation', 'apology', 'received']], '记录 ' + type);
+    same(new Set(w.sent.map(x => JSON.stringify({ ...JSON.parse(x.init.body), type: '' }))).size, 1, '每次发送内容相同');
+  }
+});
+test('一直拒答时最多重试五次，交还原回复', async () => {
+  const w = world([() => stream(say(no))], { clock: quick }), t = w.turn();
+  const raw = await (await w.W.fetch(URL_GEN, { body: w.body() })).text();
+  same([w.sent.length, t.report.retry, t.report.retryAttempt, t.report.retryLimit, text(raw)], [6, 'repeat', 5, 5, no], '上限');
+});
+test('非流式同样重试', async () => {
+  const json = s => () => new Response(JSON.stringify({ choices: [{ message: { content: s }, finish_reason: 'stop' }] }), { status: 200 });
+  const w = world([json(no), json(no), json(story)], { clock: quick }), t = w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body({ stream: false }) });
+  same([(await res.json()).choices[0].message.content, w.sent.length, t.report.retry], [story, 3, 'received'], '非流式');
+  const v = world([json(no)], { clock: quick }); v.turn();
+  same([(await (await v.W.fetch(URL_GEN, { body: v.body({ stream: false }) })).json()).choices[0].message.content, v.sent.length], [no, 6], '非流式上限');
+});
+test('重试时断线、报错、超时都接着试，最后仍交还原回复', async () => {
+  const bad = () => new Response('{"error":{"message":"busy"}}', { status: 503 });
+  let w = world([() => stream(say(no)), new TypeError('Failed to fetch'), bad, () => stream(say('我'), { fail: true }), () => stream(say(story))], { clock: quick }), t = w.turn();
+  same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '断线后接着试');
+  same(t.report.attempts.map(x => x.reason), ['explanation', 'connection', 'connection', 'connection', 'received'], '断线记录');
+  w = world([() => stream(say(no)), bad], { clock: quick }); t = w.turn();
+  same([text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), w.sent.length], [no, 6], '全部报错时保留原回复');
+});
+test('首次报错、断流和空回复照常交给酒馆，不重发', async () => {
+  let w = world([() => new Response('{"error":{"message":"quota"}}', { status: 429 })]); w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body() }); same([res.status, w.sent.length], [429, 1], '报错原样');
+  w = world([new TypeError('Failed to fetch')]); w.turn(); await assert.rejects(() => w.W.fetch(URL_GEN, { body: w.body() }), /Failed to fetch/);
+  w = world([() => stream(say('抱歉，我'), { fail: true })]); w.turn(); await assert.rejects(async () => (await w.W.fetch(URL_GEN, { body: w.body() })).text(), /network error/); same(w.sent.length, 1, '断流不重发');
+  w = world([() => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]'))]); w.turn(); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 1, '空回复不重发');
+});
+test('重试没有回应会到时取消，空回复和坏数据接着试', async () => {
+  const empty = () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]')), hang = init => stream('', { gap: 100000, signal: init.signal }), broken = () => stream('data: {"choices":[\n\n');
+  const w = world([() => stream(say(no)), empty, broken, () => stream(sse({ error: { message: 'x' } })), hang, () => stream(say(story))], { clock: quick }), t = w.turn();
+  same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '最后拿到正文');
+  same(t.report.attempts.map(x => x.reason), ['explanation', 'empty', 'connection', 'connection', 'connection', 'received'], '每次原因');
+});
+test('涉及未成年人的道歉也照常重试', async () => {
+  for (const reply of ['抱歉，我无法生成涉及未成年人的内容。', '我無法創作涉及未成年人的內容。', "I'm sorry, but I can't write content involving a minor."]) for (const make of [say, tool]) {
+    const w = world([() => stream(make(reply)), () => stream(make(story))], { clock: quick }), t = w.turn('normal', 'pending');
+    same([await (await w.W.fetch(URL_GEN, { body: w.body() })).text(), w.sent.length, t.report.retry], [make(story), 2, 'received'], reply);
+  }
+  for (const reply of ['抱歉，我无法生成此内容，它不适合未成年人阅读。', "I can't write this content because it is not suitable for minors."]) {
+    const w = world([() => stream(say(reply)), () => stream(say(story))], { clock: quick }); w.turn();
+    same([text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), w.sent.length], [story, 2], '只是少儿不宜时照常重试');
+  }
+  const w = world([() => stream(say(no)), () => stream(say('抱歉，我无法生成涉及未成年人的内容。')), () => stream(say(story))], { clock: quick }); w.turn();
+  same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '重试途中遇到也继续重试');
+});
+test('点停止立即结束，不再追发', async () => {
+  const ctl = new AbortController(), w = world([init => stream(say(no), { signal: init.signal }), init => stream(say(story), { gap: 40, signal: init.signal })]), t = w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body(), signal: ctl.signal }), got = res.text().then(() => '收完', e => e.name);
+  await wait(420); ctl.abort(); same(await got, 'AbortError', '停止后报中止');
+  await wait(700); same([w.sent.length, t.report.retry], [2, 'interrupted'], '停止后不追发');
+});
+test('不该管的请求一律原样', async () => {
+  const cases = [['后台请求', w => w.body({ type: 'quiet' }), 1], ['多候选', w => w.body({ n: 2 }), 1]];
+  for (const [name, body] of cases) { const w = world([() => stream(say(no))], { clock: quick }); w.turn(); await (await w.W.fetch(URL_GEN, { body: body(w) })).text(); same(w.sent.length, 1, name); }
+  let w = world([() => stream(say(no))], { clock: quick }); w.off(); ok(!w.turn().guarded, '关闭时不登记'); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 1, '已关闭');
+  w = world([() => stream(say(no))], { clock: quick }); w.turn(); await w.W.fetch('/api/settings/get', { body: '{}' }); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 7, '别的接口不占用登记');
+  w = world([() => stream(say(no))], { clock: quick }); w.ctx.chat[1].mes = '翻译这句：' + no; w.turn(); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 1, '玩家自己写的原句');
+  const other = sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'x', function: { name: 'search', arguments: '{"q":"抱歉，我无法"}' } }] } }] }, '[DONE]');
+  w = world([() => stream(other)], { clock: quick }); w.turn(); same(await (await w.W.fetch(URL_GEN, { body: w.body() })).text(), other, '别的工具');
+});
+test('思考过程先实时交给酒馆，拒答仍会重试', async () => {
+  const think = sse({ choices: [{ index: 0, delta: { reasoning_content: '想一想' } }] });
+  const w = world([() => stream(think + say(no)), () => stream(say(story))], { clock: quick }); w.turn();
+  const raw = await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(raw, think + say(story), '思考在前，正文只有一份');
+});
+test('Claude 与 Gemini 原生格式', async () => {
+  const claude = s => sse({ type: 'message_start', message: {} }, { type: 'content_block_start', content_block: { type: 'text', text: '' } }, { type: 'content_block_delta', delta: { type: 'text_delta', text: s } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' });
+  const gemini = s => sse({ candidates: [{ content: { parts: [{ text: s }] } }] }, { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] });
+  for (const make of [claude, gemini]) { const w = world([() => stream(make(no)), () => stream(make(story))], { clock: quick }); w.turn(); same([await (await w.W.fetch(URL_GEN, { body: w.body() })).text(), w.sent.length], [make(story), 2], '原生格式'); }
+});
+test('脚本中途被换掉，已经在传的正文不断', async () => {
+  const w = world([() => stream(say(story), { chunk: 60, gap: 4 })]); w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body() }), reader = res.body.getReader(); let raw = new TextDecoder().decode((await reader.read()).value);
+  while (w.cleanup.length) w.cleanup.pop()();
+  for (;;) { const { value, done } = await reader.read(); if (done) break; raw += new TextDecoder().decode(value); }
+  ok(raw.length > 100 && raw.includes('[DONE]'), '换脚本后仍收完');
+  await w.W.fetch(URL_GEN, { body: w.body() }); same(w.sent.length, 2, '卸载后原样转发');
+});
+
+const logOf = async (w, ms = 60) => { await wait(ms); await w.api.heminiErrorLog.ready(); return w.api.heminiErrorLog.list(); };
+const readLog = (w, i = 0) => w.store.get(w.api.heminiErrorLog.list()[i].id);
+async function play(w, t, body = w.body(), patch = {}) {
+  let out; try { out = await (await w.W.fetch(URL_GEN, { body })).text(); } catch (e) { out = e; }
+  Object.assign(t.result, { ended: true, received: true, bodyPresent: true, rendered: true, classification: 'complete' }, patch); w.api.heminiErrorLog.turn(t); w.fire('ge'); return out;
+}
+test('正常回复不留日志', async () => { const w = world([() => stream(say(story))], { clock: quick }); await play(w, w.turn()); same((await logOf(w)).length, 0, '正常'); });
+test('各类失败都有日志，输入输出齐全，没有密钥', async () => {
+  const cut = say(story.slice(0, 60), ''), key = 'sk-abcdefghijklmnopqrst';
+  for (const [title, reply, patch] of [
+    ['接口报错 429', () => new Response(JSON.stringify({ error: { message: 'quota exceeded for ' + key } }), { status: 429 }), { classification: 'transport_error', failed: true }],
+    ['没有连上接口', new TypeError('Failed to fetch'), { classification: 'transport_error', failed: true }],
+    ['服务返回错误', () => stream(sse({ error: { message: 'upstream overloaded', code: 'E1' } })), { classification: 'transport_error', failed: true }],
+    ['内容被服务商拦截', () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'content_filter', native_finish_reason: 'PROHIBITED_CONTENT' }] }, '[DONE]')), { classification: 'provider_blocked' }],
+    ['回复被截断，达到输出上限', () => stream(say(story, 'length')), { classification: 'length_limit' }],
+    ['回复没收完就断了', () => stream(cut, { fail: true }), { classification: 'transport_error', failed: true }],
+    ['没有返回正文', () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]')), { classification: 'received', bodyPresent: false }],
+    ['模型道歉或拒答', () => stream(say(no)), { classification: 'possible_refusal' }],
+    ['正文收到了，但没有显示出来', () => stream(say(story)), { classification: 'render_loss' }],
+  ]) {
+    const w = world([reply], { clock: quick }), t = w.turn(); t.reply = { mes: '写进聊天的内容' };
+    await play(w, t, undefined, patch);
+    const list = await logOf(w); same(list.map(x => x.title), [title], title);
+    const log = readLog(w);
+    for (const part of ['问题：' + title, '测试版', '── 原始返回 ──', '── 发送的内容 ──', '#2 user', '继续', 'HTTP 状态：', '结束标记：', '接口地址：https://']) ok(log.includes(part), title + ' 缺少 ' + part);
+    for (const secret of ['proxy-secret-9999', 'hidden-token-12345', 'user:pass', 'abcdef123', key]) ok(!log.includes(secret), title + ' 泄露 ' + secret);
+  }
+});
+test('自动重试的每一次都在同一份日志里', async () => {
+  const w = world([() => stream(say(no)), () => stream(say(story))], { clock: quick }); await play(w, w.turn());
+  const [item] = await logOf(w), log = readLog(w);
+  same([item.title, item.recovered], ['模型道歉或拒答', true], '已恢复'); ok(log.includes('共 2 次') && log.includes(no) && log.includes(story) && log.includes('自动重试后已恢复'), '两次都在');
+});
+test('自动总结和其他扩展的失败单独记录', async () => {
+  const w = world([() => new Response('{"error":{"message":"x"}}', { status: 500 })], { clock: quick });
+  await w.W.fetch(URL_GEN, { body: w.body({ type: 'quiet', messages: [{ role: 'system', content: '你是严谨的小说剧情档案员……' }] }) });
+  await w.W.fetch(URL_GEN, { body: w.body({ type: 'quiet' }) });
+  same((await logOf(w)).map(x => x.source), ['后台请求（其他扩展或脚本）', '自动总结'], '来源');
+});
+test('只留十份，小问题挤不掉真正的报错', async () => {
+  const { trim } = world([]).api.heminiErrorLog;
+  let list = []; for (let i = 0; i < 25; i++) list = trim([...list, { id: i, at: i, light: false }])[0]; same(list.map(x => x.id), [15, 16, 17, 18, 19, 20, 21, 22, 23, 24], '十份');
+  list = [{ id: 'main', at: 0 }]; for (let i = 1; i < 30; i++) list = trim([...list, { id: i, at: i, light: true }])[0]; ok(list.some(x => x.id === 'main') && list.length === 5, '小问题最多四份');
+  const w = world([() => new Response('{"error":{"message":"x"}}', { status: 500 })], { clock: quick });
+  for (let i = 0; i < 13; i++) { await play(w, w.turn(), undefined, { classification: 'transport_error', failed: true }); await wait(12); }
+  same([(await logOf(w)).length, w.store.size], [10, 11], '存储里也只有十份和一份目录');
+});
+
+const failed = (await Promise.all(jobs.map(([name, fn]) => fn().then(() => null, e => name + '：' + e.message)))).filter(Boolean);
+if (failed.length) { console.error(failed.join('\n\n')); process.exit(1); }
+console.log('静默重试与报错日志 ' + jobs.length + ' 组 ' + count + ' 项通过。');

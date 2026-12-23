@@ -14,6 +14,8 @@ export function sendTool(route, d, text, scenario) {
     body:(scenario==='corrupt'?'data: {"choices":[\n\n':'')+'data: [DONE]\n\n'});
   if (scenario==='delayed') return new Promise(resolve=>setTimeout(resolve,1250)).then(()=>
     sendTool(route,d,text,'batch').catch(()=>{}));
+  if (scenario==='slow') return new Promise(resolve=>setTimeout(resolve,60000)).then(()=>
+    sendTool(route,d,text,'batch').catch(()=>{}));
   if (scenario==='pieces') return route.fulfill({contentType:'text/event-stream',body:
     [...text].map(content=>frame({content})).join('')+frame({},'stop')+'data: [DONE]\n\n'});
   if (scenario==='filtered') return route.fulfill({contentType:'text/event-stream',
@@ -449,28 +451,9 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   });
   console.log('真实深度 0 世界书已与玩家发言分离，开关恢复原格式，原生正文写入和后续历史通过。');
   if (process.env.HEMINI_TEST_TIMEOUT) {
-    // 仅在临时测试页将本机合成的工具回包分时交给 ST，真实等待 60 秒，验证 40 秒旧定时器不误杀。
+    // 重试的回包真实等 60 秒才到，验证等待期间不会被误停。
     const start=calls.length, slowText='窗玻璃上的雾散了。';
-    respond(apology,'batch',slowText);
-    await page.evaluate(()=>{
-      const saved=window.fetch;
-      window.__bodyProbe.wait=null;
-      window.restoreSlowFixture=()=>{window.fetch=saved;delete window.restoreSlowFixture;};
-      window.fetch=async function(url,init){
-        const res=await saved.call(this,url,init);
-        if(!String(url).endsWith('/api/backends/chat-completions/generate') ||
-          typeof init?.body!=='string'||JSON.parse(init.body).type!=='swipe')return res;
-        const bytes=new Uint8Array(await res.arrayBuffer());
-        const empty=new TextEncoder().encode('data: {"choices":[{"index":0,"delta":{}}]}\n\n');
-        return new Response(new ReadableStream({
-          start(ctrl){
-            const timers=[45000].map(ms=>setTimeout(()=>ctrl.enqueue(empty),ms));
-            timers.push(setTimeout(()=>{ctrl.enqueue(bytes);ctrl.close();},60000));
-            init.signal?.addEventListener('abort',()=>{timers.forEach(clearTimeout);ctrl.error(new DOMException('Stopped','AbortError'));},{once:true});
-          }
-        }),{headers:{'Content-Type':'text/event-stream'}});
-      };
-    });
+    respond(apology,'batch',()=>({text:slowText,scenario:'slow'}));
     try {
       await generate('在窗前等雨停。',true);
       await page.waitForFunction(()=> {
@@ -484,7 +467,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
       assert.deepEqual(saved().swipes,[slowText]);
       assert.equal(await page.locator('[data-hemini-wait]').count(),0);
       console.log('实时时钟下的同楼自动重抽到达并写入原候选组，首帧、首字毫秒',result.result.firstFrameMs,result.result.firstTextMs);
-    } finally { await page.evaluate(()=>window.restoreSlowFixture()); }
+    } finally { respond(slowText); }
   }
   await page.evaluate(()=>{
     const c=window.SillyTavern.getContext();

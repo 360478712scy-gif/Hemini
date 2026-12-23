@@ -134,8 +134,9 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(custom.channel.path,'tool');
   assert.equal(calls.at(-1).max_tokens,65535);
   assert.equal(words().length,1);
-  assert.match(words()[0].content,/1,400 字左右.*1,000～1,800/);
-  assert.match(words()[0].content,/写到约 1,800 字/);
+  assert.match(words()[0].content,/目标 1,400 字，常规范围 1,000～1,800 字，上限封顶于 1,800 字/);
+  assert.match(words()[0].content,/接近 1,476 字.*写到约 1,800 字/);
+  assert.match(words()[0].content,/篇幅可靠近下限/);
   assert(!/2000字|2,400|三四千/.test(words()[0].content));
   assert.equal(await page.evaluate(()=>SillyTavern.getContext().chat.at(-1).mes),'店员拿走了茶盘。');
   await page.reload({waitUntil:'domcontentloaded'});

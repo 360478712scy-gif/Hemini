@@ -101,7 +101,7 @@ function wordRange(lock) {
   const id = HeminiWords.id, on = !!draft.prompts[id];
   const unavailable = on && wordRangeUnavailable();
   const toggle = setting(id, 'words', lock, !on ? '开启后可指定每轮正文的字数范围。' :
-    unavailable || '只对正文提出篇幅要求。慢速时优先保持剧情节奏，超出范围也会正常显示。');
+    unavailable || '只对正文提出篇幅要求。输入很短或慢速时可能写得更短，超出范围也会正常显示。');
   if (!on || unavailable) return toggle;
   const info = wordStatus();
   const linked = draft.words.gap != null;
@@ -190,7 +190,7 @@ function renderEngine(lock) {
 }
 function renderMemory(lock) {
   const badge = summaryEngine.getBadge();
-  const archive = item('manual',button('openSummary','管理档案',lock,'quiet'), '已归档 ' + badge.volumeCount + ' 卷 · 待归档 ' + badge.pendingCount + ' 条');
+  const archive = item('manual',button('openSummary','管理档案',lock,'quiet'), badge.issue || '已归档 ' + badge.volumeCount + ' 卷 · 待归档 ' + badge.pendingCount + ' 条');
   return archive + section('归档方式',instant) + summaryControls(lock || badge.busy) + protocolPart('memory',lock) +
     section('手动摘要') + setting('addon_story_summary','brief',lock) +
     (env.regexAvailable ? section('旧消息的附加内容') + ['001','012','002'].map(id => regexRow(id, lock)).join('') : '');
@@ -240,7 +240,7 @@ const aliases = {
   intChoices:'风格 一档 二档 三档 强度 慢火温存 强势征服 狂野极限', words:'字数 篇幅 长度 正文 上限 下限 范围 字数上限 字数下限 1700 2000 2400', native:'英文 思考中 隐藏 推理记录', limit:'字数 截断 长度 上限 token',
   manual:'失忆 总结 总结模型 自动归档 自动总结 归档 账本 笔记 忘记 副模型',
   toolBody:'函数调用 正文 工具 通道 PG Gemini Neon',toolForms:'开场 表单 精简 直出',toolContext:'世界书 工具 PG Gemini',forwardEffort:'思考 强度 档位 PG Gemini',updates:'自动更新 版本 升级 检查更新', clean:'历史 清理 省钱 正则', slateShow:'思维链 折叠 五栏 隐藏', rx014:'正文美化 字体',
-  mvu:'变量 MVU 状态栏 状态更新 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p top p', receipt:'诊断 原因 断流 缓存 用量 token 预览 导出',
+  mvu:'变量 MVU 状态栏 状态更新 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p top p', receipt:'诊断 原因 断流 缓存 用量 token 预览 导出', errorLog:'错误 日志 报错 截断 空回 反馈 导出',
   retry:'拒答 道歉 自动重试', reconnect:'断流 续写', prefix:'缓存 前移', context:'分级 人物 世界书', world:'世界书 后移',
   theme:'深色 浅色 黑色 白色 夜间', tavernLook:'潮痕 美化 皮肤 同步配色 酒馆主题', options:'行动 建议 选项', clock:'时间 地点 天气 日期', natural:'八股 套话', effort:'推理强度 思考',
 };

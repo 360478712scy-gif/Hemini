@@ -1,6 +1,5 @@
-// 酒馆的流式解析异常与用户点停会走不同分支。只观察本轮处理器，不修改处理器、网络或聊天。
-// 原生流可能已经收到字，但页面还没来得及更新。只把能核对的缺口临时显示在本楼旁边。
-function createStreamRecovery() {
+// 已入楼的残篇交给酒馆续写。来不及入楼的片段仅在本楼旁显示，玩家可以放进原生编辑框。
+function createStreamRecovery(ctxNow, current) {
   const streams = new WeakMap();
   let mounted, waiting;
   function clearWait(t) {
@@ -82,7 +81,7 @@ function createStreamRecovery() {
     if (!body || /[<>{}\x60]|【(?:局势|因果|黑箱|活人|镜头)】|(?:^|\n)\s*(?:analysis|reasoning|thinking|思考|分析|error)\s*[:：]/i.test(body)) return '';
     const prefix = /^(?:\.\.\.|…)$/.test(before) ? '' : before;
     if (!body.startsWith(prefix)) return '';
-    const text = body.slice(prefix.length).trim();
+    const text = body.slice(prefix.length);
     if (!text || !/[\p{L}\p{N}]/u.test(text)) return '';
     const check = HeminiResponse.inspect(body);
     return check.bodyPresent && !check.possibleRefusal ? text : '';
@@ -105,10 +104,56 @@ function createStreamRecovery() {
       .replace(/<\/?(?:p|br|em|strong|q|b|i)\s*\/?>/gi, '').replace(/\s/g, '') === text.replace(/\s/g, '');
   }
 
+  function action(text, run) {
+    const button = D.createElement('button');
+    button.type = 'button';
+    button.textContent = text;
+    button.style.cssText = 'display:inline-flex;align-items:center;padding:.28em .7em;margin:.25em .3em;min-height:2.1em;border:1px solid color-mix(in srgb,currentColor 36%,transparent);font:inherit;font-size:.9em;color:inherit;background:transparent;cursor:pointer';
+    button.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); run(button); });
+    return button;
+  }
+  function canUse(t, ctx, m) {
+    return mounted?.result === t.result && mounted.node.isConnected && current(t) && ctx?.chat === t.scope.chat &&
+      ctx.chat.at(-1) === m && (m.swipe_id ?? 0) === t.replySwipe && heminiStamp(m.mes) === t.replyStamp &&
+      !D.querySelector('#chat .edit_textarea, #chat .reasoning_edit_textarea') && !D.getElementById('mes_stop')?.offsetParent;
+  }
+  function offerContinue(t, ctx, m) {
+    if (mounted || !t.pgStream || !m || !t.report.trusted || t.report.mode !== 'full' ||
+        !HeminiAdvanced.canContinue(t, ctx, m, true)) return;
+    const anchor = D.querySelector('#chat .mes[mesid="' + (ctx.chat.length-1) + '"] > .mes_block > .mes_text');
+    if (!anchor?.isConnected) return;
+    const node = D.createElement('aside'), label = D.createElement('small');
+    node.setAttribute('data-hemini-continue','');
+    label.textContent = t.result.upstream === 'length' ? '已达到输出上限' : '本轮回复未收全';
+    const button = action('续写', async button => {
+      const live = ctxNow();
+      if (!canUse(t,live,m) || !HeminiAdvanced.canContinue(t,live,m,true)) {
+        label.textContent = current(t) ? '请先退出编辑并清空输入框，再续写' : '按钮已过期，请用酒馆菜单里的「继续」';
+        return;
+      }
+      t.retried = button.disabled = true;
+      try { await live.generate('continue'); }
+      catch { label.textContent = '续写未完成，已保留原文'; }
+      finally {
+        if (mounted?.node === node) t.retried = button.disabled = false;
+      }
+    });
+    button.title = '用酒馆的续写功能再生成一次';
+    node.append(label,button);
+    anchor.appendChild(node);
+    mounted = { node, result: t.result };
+  }
   function show(t, ctx) {
+    const o = t.result;
+    if (mounted && (mounted.result !== o || o.stopped || o.conflict ||
+        !['transport_error','length_limit'].includes(o.classification))) clear();
+    if (!ctx || !o.rendered || !o.ended || o.stopped || o.conflict || o.tool || o.possibleRefusal) return;
+    fragment(t,ctx);
+    if (!o.recoveredChars && (o.storedChars >= o.streamChars || !o.failed)) offerContinue(t,ctx,t.reply);
+  }
+  function fragment(t, ctx) {
     const o = t.result, m = t.reply, stream = ctx?.streamingProcessor;
-    if (mounted && (mounted.result !== o || o.stopped || o.conflict || o.classification !== 'transport_error')) clear();
-    if (!o.failed || !o.rendered || !o.ended || o.stopped || o.conflict || o.tool || o.possibleRefusal || t.checkedFragment ||
+    if (!o.failed || t.checkedFragment ||
         !['error', 'disconnect', 'unknown'].includes(o.upstream) || t.report.mode !== 'full' || !t.report.trusted ||
         t.type !== 'normal' || !t.allowSwipe || t.automatic || !m || m.is_user || m.is_system || m.swipe_id > 0 ||
         m.swipes?.length > 1 || m.variables || m.extra?.variables || m.extra?.media?.length || m.extra?.image ||
@@ -133,7 +178,31 @@ function createStreamRecovery() {
       content.style.userSelect = 'text';
       label.textContent = '中断前收到 · 仅临时显示，未写入聊天';
       content.textContent = text;
-      node.append(label, content);
+      const copy = action('复制片段', async button => {
+        try {
+          await W.navigator.clipboard.writeText(text);
+          button.textContent = '已复制';
+        } catch {
+          W.getSelection?.()?.selectAllChildren(content);
+          button.textContent = '请手动复制';
+        }
+      });
+      node.append(label, copy);
+      const edit = anchor.closest?.('.mes_block')?.querySelector('.mes_buttons .mes_edit');
+      if (edit) node.append(action('放入编辑框', () => {
+        if (!canUse(t,ctxNow(),m) || !edit.isConnected) { label.textContent = '现在放不进编辑框，请用「复制片段」'; return; }
+        const before = m.mes;
+        edit.click();
+        const input = anchor.querySelector('textarea.edit_textarea');
+        if (!input || input.value.trim() !== before.trim()) return;
+        // 与原文一起交给玩家确认。触发 input 会使启用自动保存的酒馆立即落盘。
+        const start = /^(?:\.\.\.|…)$/.test(before.trim()) ? '' : before.trimEnd();
+        input.value = start + text;
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+        clear();
+      }));
+      node.append(content);
       // 底栏也会插在 mes_text 后面。放进正文末尾，避免临时片段落到底栏下面。
       anchor.appendChild(node);
       mounted = { node, result: o };

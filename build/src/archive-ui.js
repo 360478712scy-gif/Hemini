@@ -128,7 +128,8 @@ function createArchiveUI(port) {
     const banner = (text,button) => '<div class="sum-banner"><span>' + esc(text) + '</span>' + button + '</div>';
     body.innerHTML =
       (badge.leakCount ? banner(badge.leakCount + ' 条已归档消息仍会随对话发送。', btn('repair','重新隐藏')) : '') +
-      (badge.staleCount ? banner('原文已变更，' + badge.staleCount + ' 卷纪要已停用。', btn('prune','清理过期卷','quiet grave')) : '') +
+      (state.cfg.autoEnabled ? badge.rewriteCount ? banner('有 ' + badge.rewriteCount + ' 卷的原文改过，之后会自动重写。','') : '' :
+        badge.staleCount ? banner('原文已变更，' + badge.staleCount + ' 卷纪要已停用。', btn('prune','清理过期卷','quiet grave')) : '') +
       ({settings,ledger,volumes})[draft.tab]();
     if (draft.tab === 'volumes') list();
     else restoreFields(body);
@@ -138,7 +139,9 @@ function createArchiveUI(port) {
         btn('runNow',busy ? '正在处理…' : count ? '立即归档（' + count + ' 条）' : '立即归档','primary',
           busy || !count ? ' disabled' : '') + '</div>';
     const message = draft.message;
-    setModalStatus(message || (draft.edits.size ? '' : hint),draft.err);
+    const issue = !message && !draft.edits.size && !busy && badge.issue;
+    setModalStatus(message || (draft.edits.size ? '' : issue ? issue + (state.cfg.autoEnabled ? '处理好后会自动继续。' : '') : hint),draft.err || !!issue);
+    if (issue) draft.err = false;
     draft.message = message;
     if (field && !active.isConnected) {
       const ta = [...body.querySelectorAll('textarea')].find(t => (t.dataset.vol ?? t.dataset.ledger) === field.key);

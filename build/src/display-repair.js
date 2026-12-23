@@ -3,7 +3,7 @@ const HeminiDisplay = (() => {
   const owned = new WeakSet();
   const clock = /^<clock>[ \t]*[^|｜<>\n]{1,128}(?:[|｜][^|｜<>\n]{1,128}){3}[ \t]*$/i;
   const head = /^(\s*(?:【reply】\s*)?)<(think|thinking)>/i;
-  const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|action|think|thinking)>/i;
+  const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|mind_log|action|think|thinking)>/i;
   const unsafe = /<%|%>|{{|<\s*(?:!doctype|html|script|iframe|svg|style|pre|code|object|embed|textarea|details)\b|<!--|\x60{3}|~{3}/i;
 
   // 只解开整个结构块外的一对纯文本围栏。真实代码、示例和卡片自己的 HTML 不动。
@@ -14,6 +14,39 @@ const HeminiDisplay = (() => {
     if (!tag || !inner.toLowerCase().endsWith('</'+tag.toLowerCase()+'>') ||
         unsafe.test(inner) || /<(?!\/?(?:now_plot|story_body|game|clock|options|option|action)>)/i.test(inner)) return s;
     return inner;
+  }
+
+  // 流结束后才处理没有收尾的选项/独白。只解开独立成段的普通文字，
+  // 不把半截选项做成可发送的操作。其他块、代码和思考内容不参与推断。
+  function tailProse(story) {
+    const tags = [...story.matchAll(/<(\/?)(options|mind_log)>/gi)];
+    const open = tags.at(-1);
+    if (!open || open[1]) return story;
+    const pos = open.index + open[0].length;
+    const text = story.slice(pos);
+    if (!text.includes('\n')) return story;
+    const options = open[2].toLowerCase() === 'options';
+    let previous = '', gap = false;
+    for (const match of text.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+      const line = match[0].trim();
+      if (!line) { if (previous) gap = true; continue; }
+      if (previous && !/[<>{}]/.test(line) && !/^(?:[-*•·]|[\dA-F一二三四五六七八九十]+[.、)）:：]|[^\n:：]{1,16}[：:])/.test(line) &&
+          (/[。！？!?…][」』”’"]?$/.test(line) || gap && line.length >= 16)) {
+        const block = text.slice(0,match.index).trimEnd();
+        const rest = text.slice(match.index);
+        if (/[<>]/.test(rest)) return story;
+        if (options && /^(?:\s*<option>[^<>]{1,1024}<\/option>){1,12}$/i.test(block))
+          return story.slice(0,pos) + block + '</options>\n' + rest;
+        if (/[<>]/.test(block)) return story;
+        // 整段已看起来像一组选项或独白时，保留在原文查看入口。
+        if (!gap && options && /^(?:[-*•·]|[\dA-F一二三四五六七八九十]+[.、)）:：])/.test(previous)) return story;
+        return story.slice(0,open.index) + '\n' + rest;
+      }
+      if (/<(?!\/?option>)/i.test(line)) return story;
+      previous = line;
+      gap = false;
+    }
+    return story;
   }
 
   function repair(raw, wrap = false) {
@@ -50,7 +83,7 @@ const HeminiDisplay = (() => {
     const at = text.search(/<(?:UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])/i);
     const tail = at < 0 ? '' : text.slice(at);
     if (/<\/(?:options|action|now_plot|story_body|game)>/i.test(tail)) return raw;
-    let story = at < 0 ? text : text.slice(0,at);
+    let story = tailProse(at < 0 ? text : text.slice(0,at));
     const first = /^(\s*)(<clock>[^\r\n<]{1,520})(?=\r?\n)/i.exec(story);
     if (first && clock.test(first[2]) && !/<\/clock>/i.test(story) && story.slice(first[0].length).trim())
       story = first[0]+'</clock>'+story.slice(first[0].length);
@@ -92,20 +125,22 @@ const HeminiDisplay = (() => {
   }
 
   // 没有明确分隔时不推测哪一段是正文。只有原本整段被折叠时才给出手动查看入口。
-  function offerOriginal(id, msg, text, enabled) {
+  function offerOriginal(id, msg, text, enabled, tail) {
     queueMicrotask(()=>{
       const same = () => !runtimeDisposed && enabled() && adapter.getST()?.chat?.[id]===msg && msg.mes===text;
       if (!same()) return;
-      const box = D.querySelector('#chat .mes[mesid="'+id+'"] .mes_text .custom-hm-slate-live');
-      if (!box || box.parentElement.querySelector('[data-hm-original]')) return;
+      const root = D.querySelector('#chat .mes[mesid="'+id+'"] .mes_text');
+      const box = tail ? root : root?.querySelector('.custom-hm-slate-live');
+      if (!box || root.querySelector('[data-hm-original]') || root.querySelector('.edit_textarea')) return;
       const fold = D.createElement('details'), label = D.createElement('summary'), body = D.createElement('div');
       owned.add(fold);
       fold.dataset.hmOriginal='1';
-      label.textContent='正文边界不明 · 展开核对原文';
+      label.textContent=tail ? '末尾标签未闭合 · 查看原文' : '正文边界不明 · 展开核对原文';
       body.style.whiteSpace='pre-wrap';
       fold.append(label,body);
-      fold.addEventListener('toggle',()=>{ body.textContent=fold.open && same() ? text : ''; });
-      box.after(fold);
+      fold.addEventListener('toggle',()=>{ body.textContent=fold.open && same() ? tail || text : ''; });
+      if (tail) root.appendChild(fold);
+      else box.after(fold);
     });
   }
 
@@ -136,6 +171,14 @@ const HeminiDisplay = (() => {
       const wrap = Array.isArray(scripts) && scripts.some(r=>r?.markdownOnly && !r.disabled && r.enabled!==false &&
         Array.isArray(r.placement) && r.placement.includes(2) && typeof r.findRegex==='string' && r.findRegex.includes('<now_plot>'));
       const result = repair(text, wrap);
+      if (!unsafe.test(text)) {
+        const last = [...text.matchAll(/<(\/?)(options|mind_log|think|thinking)>/gi)].at(-1);
+        if (last && !last[1] && /^(options|mind_log)$/i.test(last[2]) &&
+            !/<\/(?:options|mind_log)>/i.test(result.slice(last.index))) {
+          const suffix = text.slice(last.index + last[0].length).trim();
+          if (suffix && !/<(?!\/?option>)/i.test(suffix)) offerOriginal(id,msg,text,enabled,suffix);
+        }
+      }
       if (result===text && head.test(text) && !/<\/think(?:ing)?>/i.test(text) && !unsafe.test(text)) {
         // 把首个换行只找一次，避免连续空行时反复扫描剩余全文。
         const line = text.indexOf('\n');

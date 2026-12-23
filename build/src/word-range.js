@@ -63,13 +63,13 @@ const HeminiWords = (() => {
     return {min,max};
   }
   // 构建与发送共用一份模板。只对已核实、未经玩家改写的正文篇幅条目生效。
-  function render(min=defaults.wordMin,max=defaults.wordMax) {
+  function render(min=defaults.wordMin,max=defaults.wordMax,own=false) {
     const fmt = n => n.toLocaleString('en-US');
     const target = targetFor(min,max), soft = Math.max(1, Math.floor(max * 82 / 100));
-    return `【单轮正文字数：上限硬控】
-- 仅计正式小说正文（不含思维链、时间栏、选项、变量块与状态栏），目标 ${fmt(target)} 字左右，范围 ${fmt(min)}～${fmt(max)} 字，不得越过上限。
-- 篇幅分配与提前刹车：落笔前先按本轮目标区间敲定场景节拍数（单拍只写最推动局面的动作细节与短促交锋，不把一件事拆成多轮来回拉扯、不重复写景注水）；行文接近 ${fmt(soft)} 字即主动收拢当拍，写到约 ${fmt(max)} 字前就在自然交互节点果断停笔，绝不越过上限继续硬开新话题、追加新回合、擅自替未完事件结案，或将单轮拖到上限以外。
-- 宁短勿超与节奏优先：篇幅上限优先于“把每句交锋都写完”；未写完的后续交锋留给下一轮展开。若当前开启【极慢】或【慢速】推进挡位（尤其搭配【防抢话】时），更以守住时间跨度与停笔边界为先，当前一拍写透即收笔，不靠注水或偷跑推进凑字数。`;
+    return `【单轮正文字数：区间与收笔规则】
+- 仅计正式小说正文（不含思维链、时间栏、选项、变量块与状态栏），目标 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，上限封顶于 ${fmt(max)} 字。
+- 信息密度与收笔刹车：篇幅用于写实新推进的动作过程、现场变化与有来有往的对白交锋，每段提供新信息；行文接近 ${fmt(soft)} 字开始收拢当拍，写到约 ${fmt(max)} 字前在自然交互节点停笔，未完交锋留给下一轮。
+- 宁短勿超、宁短勿水：信息有效度与上限边界优先于凑满字数。遇到玩家输入简短、连续几轮动作相近，或当前【推进速度 / 抢话】挡位只容纳较短一拍时，写清本拍新变化即可利落收笔，${own ? '篇幅可靠近下限' : '篇幅可自然低于下限'}。`;
   }
   // 普通正文仍可带可选工具。强制工具或结构化任务保留各自的输出协议。
   function acceptsText(data) {
@@ -119,7 +119,9 @@ const HeminiWords = (() => {
     if (min === defaults.wordMin && max === defaults.wordMax && cfg.wordMax === max && cfg.wordMin === min) return;
     const selected = rows.filter(r => r.owner === id || r.wordPart);
     if (selected.length !== 1) return;
-    const r = selected[0], target = targetFor(min,max), text = '<length_target>\n' + render(min,max) + '\n</length_target>';
+    const r = selected[0], target = targetFor(min,max);
+    const own = cfg.wordMin !== defaults.wordMin || cfg.wordMax !== defaults.wordMax;
+    const text = '<length_target>\n' + render(min,max,own) + '\n</length_target>';
     const part = r.wordPart;
     r.msg = { ...r.msg, content: part ? r.msg.content.slice(0,part.at) + text + r.msg.content.slice(part.end) : text };
     report.words = { min, max, target };

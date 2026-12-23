@@ -1,6 +1,7 @@
 import { testTurnState } from './turn-state.mjs';
 import { testLayers, testDisplay } from './layers.mjs';
 import { testLongMemory } from './long-memory.mjs';
+import { testArchiveRecovery } from './archive-recovery.mjs';
 import { sampleCases } from './recovery-cases.mjs';
 import { testRetry } from './retry.mjs';
 import { testStream } from './stream.mjs';
@@ -1039,6 +1040,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   fire('CHARACTER_MESSAGE_RENDERED',2);
   check(scheduled.length===1 && sig(scheduled)===sig(autoIds()),'正常收件只安排一次总结，MVU 重绘不延后也不重启计时');
   fire('CHAT_CHANGED');
+  check(autoIds().length===1,'重载同一聊天不丢掉待触发的自动总结');
+  ctx.chatId='chat-other';fire('CHAT_CHANGED');
   check(!autoIds().length,'切换聊天清除原自动总结任务');
   makeLongChat();
   let cleanedTranscript;
@@ -1092,17 +1095,20 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const releaseOld = release; makeLongChat(); releaseOld(sample);
   check(!(await switched).ok && preserved() && !oldMeta.hemini_summary, '等待时切换聊天不写入任一聊天');
   const pendingTimeout = se.summarizeNow(false);
-  await advance(90000);
+  await advance(180000);
   check(!(await pendingTimeout).ok && preserved() && !se.getBadge().busy, '辅助模型超时后解除占用，不需要刷新页面');
   ctx.generateRaw = async () => '{"volume_summary":{}}';
   check(!(await se.summarizeNow(false)).ok && preserved(), '无效总结内容不能代替已写正文');
+  makeLongChat();
   let attempts = 0;
   ctx.generateRaw = async () => { attempts++; throw Error('offline'); };
   await se.summarizeNow(true); await se.summarizeNow(true);
-  check(attempts === 1 && preserved(), '相同失败批次避免重复自动模型调用');
+  check(attempts === 2 && preserved(), '偶发失败后，下一次新回复就自动重试');
+  await se.summarizeNow(true);
+  check(attempts === 2 && preserved(), '接着失败就让过一次新回复，不逐轮扣费');
   makeLongChat();
   for (let i = 1; i <= 15; i++) ctx.chat[i].extra = { media: [{ type: 'image' }] };
-  check(!(await se.summarizeNow(true)).ok && attempts === 1 && preserved(), '跳过的媒体楼不计入自动总结付费门槛');
+  check(!(await se.summarizeNow(true)).ok && attempts === 2 && preserved(), '跳过的媒体楼不计入自动总结付费门槛');
   makeLongChat();
   const save = ctx.saveChat; ctx.generateRaw = async () => sample;
   ctx.saveChat = async () => { throw Error('offline'); };
@@ -1159,6 +1165,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   ctx.chat.push(user()); run(); answer('聊天记录里有这一段。');
   check(latest().result.classification === 'render_loss' && ctx.chat.at(-1).mes === '聊天记录里有这一段。', '显示层空白时只报疑似隐藏，不改原始楼层');
   win.document.querySelector = originalQuery;
+  await testArchiveRecovery({ se, ctx, oai, check, reset, fire, timers, win, storage, extPrompts, advance });
   await testLongMemory({ api, ctx, se, oai, check, reset, src, def, run, prepare, fire, answer, history,
     latest, text, sig, state, user, ai, extPrompts, packet, card });
   const { testRetrievalGuard } = await import('./retrieval-guard.mjs');

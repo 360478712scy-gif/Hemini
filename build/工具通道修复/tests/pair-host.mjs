@@ -119,7 +119,7 @@ export async function testPairs({ page, calls, generate, respond, inspect, error
   assert(!direct.retry && (await chat()).at(-1).text===ordinary);
   respond(chinese,'batch');
   const none=await generate('',true,'regenerate');
-  assert(none.background&&none.retry==='repeat'&&none.retryAttempt===2);
+  assert(none.background&&none.retry==='repeat'&&none.retryAttempt===5);
   const card=page.locator('#chat [data-hemini-diagnosis]');
   assert(await card.isVisible());assert.match(await card.innerText(),/拒答说明/);
   const mixed=english+'\n她推开窗户。';

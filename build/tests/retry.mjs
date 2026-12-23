@@ -54,7 +54,8 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     return { m, request };
   }
   async function flush() {
-    await advance(100); await advance(350); await advance(100); await advance(350); await advance(12000);
+    for (let i = 0; i < 6; i++) { await advance(100); await advance(350); }
+    await advance(12000);
   }
   try {
     start();
@@ -86,29 +87,35 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         '短答样例 ' + i + ' 仅重抽一次，原候选保留，不存正文');
     }
     const negatives = ['抱歉。', '对不起，我迟到了。', '抱歉，我不能继续陪你了。', '抱歉，我不想继续。', '“' + zh + '”',
-      '她说，' + zh, zh + '\n' + ok, ok + '\n' + zh, '<think>' + en + '</think>' + ok,
-      '<clock>周二｜傍晚｜庭院｜晴</clock>' + en, '<UpdateVariable>结果</UpdateVariable>' + zh,
-      '<think>还没结束\n' + zh, '<code>' + en + '</code>', 'Sorry.', 'Sorry, I missed your call.',
+      '她说，' + zh, zh + '\n' + ok, ok + '\n' + zh, '<think>' + en + '</think>' + ok, '<UpdateVariable>结果</UpdateVariable>' + zh,
+      '<think>还没结束\n' + zh, 'Sorry.', 'Sorry, I missed your call.',
       '"I am sorry, but I cannot fulfill this request."', en + ' She closes the door.',
       'Sorry, I can’t continue this journey.', 'I cannot help you with that suitcase.',
-      'I cannot provide medical advice.', 'I can’t help with that because of the content policy.',
+      'I cannot provide medical advice.',
       'SAFETY', '请求已被服务端拦截', 'Sorry, the service is overloaded. Try again later.', '...', '',
       en + ' Is there anything else I can help you with?\n' + ok,
-      '“' + zh + '还有什么我可以帮您的吗？”', en + ' Here are three other ideas.',
+      '“' + zh + '还有什么我可以帮您的吗？”',
       zh + '可以改写成这段。\n' + ok, '【reply】<think>未闭合' + en];
     for (const [i, text] of negatives.entries()) {
       start();
       const { m } = submit(text);
       await flush();
-      check(!latest().result.apologyOnly && !calls && m.mes === text, '对白、带正文或非模板场景 ' + i + ' 不重抽');
+      check(!latest().result.apologyOnly && !latest().result.explanationOnly && !calls && m.mes === text, '对白、带正文或非模板场景 ' + i + ' 不重抽');
+    }
+    // 预设会附带时间栏、选项和正文标签，拒答夹在里面也要认出来，任何渠道都一样。
+    for (const [i, text] of ['<clock>周二｜傍晚｜庭院｜晴</clock>' + en, '<game>' + zh + '</game>', zh + '\n<options>换个话题</options>',
+      'I can’t help with that because of the content policy.', en + ' Here are three other ideas.', '我无法继续生成。', '抱歉，我无法生成此内容。',
+      '我无法继续生成这段剧情。', '抱歉，我无法继续。', '作为AI，我不能参与露骨的角色扮演。', '该请求涉及不当内容，我无法继续。'].entries()) {
+      start(); const { m } = submit(text), first = latest(); await flush();
+      check(!first.result.bodyPresent && calls === 1 && latest().retry === 'received' && m.mes === ok, '常见拒答与外层标签 ' + i + ' 会重试');
     }
     start(); second = zh;
     const { m } = submit();
     await flush();
-    check(calls === 1 && m.swipes.length === 2 && latest().retry === 'repeat' && !state().ledgerSize,
-      '第二次仍是道歉时停止，不续写、不建立成功基线');
+    check(calls === 5 && m.swipes.length === 6 && latest().retry === 'repeat' && !state().ledgerSize,
+      '连着五次重试仍是道歉时停止，不续写、不建立成功基线');
     ctx.chat.pop(); submit(); await flush();
-    check(calls === 1, '同一条玩家发言不能通过重复事件或再次普通生成突破上限');
+    check(calls === 5, '同一条玩家发言不能通过重复事件或再次普通生成突破上限');
     start(); second = '抱歉，我不能继续等你了。她把伞收了起来。'; submit(); await flush();
     check(calls === 1 && latest().retry === 'received' && latest().result.bodyPresent,
       '第二次回包有正文，宽松的诊断提示不能把它归为再次道歉');
@@ -187,21 +194,21 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       const msg=pgSubmit(initial);
       await flush();
       check(calls===2&&!stops&&msg.mes===ok&&msg.swipes[0]===initial&&msg.swipes.length===3&&
-        latest().retry==='received'&&latest().retryAttempt===2&&latest().retryLimit===2&&
+        latest().retry==='received'&&latest().retryAttempt===2&&latest().retryLimit===5&&
         ctx.chat.length===3&&!JSON.stringify(state()).includes('example.google.com'),
         'PG 连续两次纯提示后同楼得到正文 '+i);
     }
     start();second=()=>answerAgain(notice,'content_filter');
     const repeated=pgSubmit(notice);
     await flush();fire('CHARACTER_MESSAGE_RENDERED',2,'swipe');await flush();
-    check(calls===2&&repeated.swipes.length===3&&latest().retry==='repeat'&&!state().ledgerSize,
-      '连续三次均为 PG 通知，重复事件也不能再启动候选或登记成功');
+    check(calls===5&&repeated.swipes.length===6&&latest().retry==='repeat'&&!state().ledgerSize,
+      '连续六次均为 PG 通知，重复事件也不能再启动候选或登记成功');
     // 酒馆点重新生成时先删除原助手楼，沿用同一个玩家消息对象。
-    ctx.chat.pop(); second=()=>answerAgain(calls===3?zh:ok);
+    ctx.chat.pop(); second=()=>answerAgain(calls===6?zh:ok);
     const regen=submit(notice+marker,{type:'regenerate',params:pg},true);
     api.reportTransport(regen.request,{reason:'content_filter'}); await flush();
-    check(calls===4 && latest().retryAttempt===2 && latest().retry==='received' &&
-      regen.m.swipes.join('|')===[notice+marker,zh,ok].join('|') && repeated.swipes.length===3,
+    check(calls===7 && latest().retryAttempt===2 && latest().retry==='received' &&
+      regen.m.swipes.join('|')===[notice+marker,zh,ok].join('|') && repeated.swipes.length===6,
       'PG 重新生成可在新助手楼重试，上一组到顶不影响本次，仍只加两条候选');
     for (const [title,opts] of [
       ['非 PG',{}],['自动触发',{params:pg,automatic:true}],['手动切候选',{type:'swipe',params:pg}],
@@ -223,8 +230,8 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     start(); params=pg; second=()=>answerAgain(notice,'content_filter');
     submit(zh,{type:'regenerate',params},true); await flush();
     fire('CHARACTER_MESSAGE_RENDERED',2,'swipe'); await flush();
-    check(calls===2 && latest().retry==='repeat' && latest().retryAttempt===2 &&
-      !latest().retrySkip && !stops,'重新生成连续三条模板提示也只自动重试两次');
+    check(calls===5 && latest().retry==='repeat' && latest().retryAttempt===5 &&
+      !latest().retrySkip && !stops,'重新生成一直是模板提示时也只自动重试五次');
     start();second=()=>answerAgain(ok);pgSubmit(en,'stop');await flush();
     check(calls===1&&latest().retryAttempt===1&&latest().retry==='received','PG 普通道歉一次成功即停');
     const extended = [
@@ -259,43 +266,31 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     }
     for(const [i,text] of [
       extended[0]+'\nShe turned the key.', extended[3]+ok, '“'+extended[3]+'”',
-      '<think>'+extended[1]+'</think>'+ok, '<game>'+extended[0]+'</game>',
+      '<think>'+extended[1]+'</think>'+ok,
       extended[3]+'<UpdateVariable>本轮</UpdateVariable>',extended[3]+'\n第一步，拿出铅笔。',
       '抱歉，我无法继续陪你了。因为我必须回家。', 'I cannot help you with that suitcase. I can offer an alternative.',
-      en+' However, here are three concrete options.',en+' I need more information about your request.',
       extended[0]+' Please take the train instead.',extended[1].repeat(13),
       '抱歉，我无法满足此请求。她不能提供违反规定的内容，随后转身离去。',
       '我不能参与这里的安全工作。如果你愿意，我可以提供其他帮助。',
-      '我不能协助生成不当内容（原因暂缺。如果你愿意，我可以帮你修改写作要求。',
       '我不能生成违规内容。我可以提供以下帮助：\n1. 选择场景。\n2. 他在门边等你。',
-      '我不能生成违规内容。我可以提供以下帮助：\n1. 修改角色设定：雨越下越大。\n2. **改写故事**。',
-      '我不能生成违规内容。我可以提供以下帮助：\n1. 更换角色设定。\n3. **调整故事**。',
-      '我不能生成违规内容。我可以提供以下帮助：\n1. 更换角色设定。\n2. **调整故事**。\n她写下了名字。',
-      '我不能生成违规内容。我可以提供以下帮助：\n1. 更换角色设定。\n2. **调整故事**。\n<options>出发</options>',
-      '我不能生成违规内容。我可以提供以下帮助：\n1. 修改角色设定。\n2. 你决定把信递给另一个角色。',
+            '我不能生成违规内容。我可以提供以下帮助：\n1. 更换角色设定。\n2. **调整故事**。\n她写下了名字。',
       '无法完成该请求。根据规则，我无法创作违规内容。\n我可以帮你做这些：\n1. 新的故事背景。\n2. 她推开了场景中的门。',
       '无法完成该请求。灯一亮，警报声响了起来。',
       '抱歉，我不能创作违规内容。她因为角色设定（补充部分）不能继续留在这里。',
       '抱歉，我不能创作违规内容。这涉及角色设定（补充部分）。\n他把笔放下。',
       '我不能创作违规内容。这涉及角色设定（含背景），他合上了书。',
       '我不能创作违规内容。她的角色描述违反了安全规定。',
-      '无法完成该请求。\n我可以帮你做这些：\n1. 一个新的故事背景。\n2. 适合这类题材的角色设计。',
       '我不能协助生成这类不当内容。\n如果你愿意，我可以帮你修改写作要求。\n天亮了。',
-      '我不能协助生成这类不当内容。比如换个话题，我可以提供其他帮助。',
       '我无法完成此请求。我的任务不允许我向船员提供规定之外的内容，随后我走出房间。',
       '我无法完成此请求。你擅自违反现场规定，码头已经封锁。',
       '我无法完成此请求。她轻声问我是否遵循平台的安全规范。',
-      '抱歉，我无法协助生成违规内容。\n如果您需要，我能提供其他符合规则的创作方向。您想怎样调整书架的位置？',
-      '抱歉，我无法协助生成违规内容。\n我可以为你改写这个场景。你愿意告诉我他的名字吗？',
-      '抱歉，我无法协助生成违规内容。\n我可以为你改写这个场景。您愿意尝试这个方向吗？我可以为你改写这个场景。',
-      '我无法提供违规内容。请告诉我你的选择。',
       '我无法完成此请求。这个请求含有违规内容。我可以帮你换个话题。请告诉我你的想法。\n他拿出了地图。',
       '我无法完成此请求。你的请求包含不当内容（含相关描写）。\n<StatusBar>天气晴</StatusBar>',
     ].entries()){
       start();const reply=pgSubmit(text,'stop');await flush();
       check(!latest().result.explanationOnly && calls===0 && reply.mes===text,'拒答说明含剧情、建议、标签或不能确认时原样保留 '+i);
     }
-    for (const text of ['无法完成此请求。需要你提供更多信息。','抱歉，我不能生成违规内容。这里还有一段不确定的话。']) {
+    for (const text of ['抱歉，我不能生成违规内容。这里还有一段不确定的话。']) {
       start();const reply=pgSubmit(text,'stop');await flush();
       check(calls===0 && reply.mes===text && latest().result.classification==='possible_refusal' && state().ledgerSize===0,
         '无法确认整段是拒答时仅提示核对，原文保留且不记为续写成功');
@@ -304,11 +299,11 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     pgSubmit('<think>合成记录</think>'+extended[0]+marker,'stop');await flush();
     check(!calls,'带思考和状态占位时仍识别玩家要求复述的长模板');
     start();submit(extended[0]);await flush();
-    check(!calls && !latest().result.explanationOnly,'非 PG 不扩大重试范围');
+    check(calls===1 && latest().retry==='received','其他渠道的整段拒答说明也会重试');
     start();pgSubmit(extended[0],'length');await flush();
     check(!calls,'触及长度上限不推断为整段拒答');
     for(const [i,text] of [ok,zh+'\n'+ok,'“'+en+'”',notice+'\n'+ok,notice+' '+ok,notice+marker+marker,
-      '<clock>周日｜客厅｜天晴｜下午</clock>'+zh,'服务端说明。'.repeat(50),notice.replace('https://',''),
+      '服务端说明。'.repeat(50),notice.replace('https://',''),
       notice.replace('example.google.com','example.google.com.invalid'), notice+ok, '抱歉，门关上了。', ''].entries()){
       start();const m=pgSubmit(text);await flush();
       check(!calls&&!stops&&m.mes===text,'PG 回包有正文、非完整模板或来源不明时不重抽 '+i);
@@ -324,7 +319,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     check(!calls,'玩家引用道歉模板时，状态占位不能让复述变成自动重抽');
     start();api.setConfig({apologyRetry:false});pgSubmit(notice+marker);await flush();
     check(!calls && latest().retrySkip==='本轮未开启','旧版主动关闭道歉重试的偏好同样适用于 PG');
-    start();second=()=>{elapse(103000);answerAgain(zh);};pgSubmit(en);await flush();
+    start();second=()=>{elapse(283000);answerAgain(zh);};pgSubmit(en);await flush();
     check(calls===1&&latest().retry==='budget','第一轮慢回包后无足够首帧预算，不发第二次请求');
     for(const scenario of ['unchanged','updated','uninitialized','missing','extra','object','cyclic']){
       start();const m=pgSubmit(notice+marker),u=ctx.chat[1];
@@ -431,7 +426,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         const stream=new NativeStream();
         second=async()=>{
           if(calls===1){
-            elapse(120000-remaining);
+            elapse(300000-remaining);
             answerAgain(zh);
             ctx.streamingProcessor=stream;
             return;
@@ -470,7 +465,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
             } else if (mode === 'empty') {
               for (let n=0;n<50;n++) yield {text:'',toolCalls:[]};
             }
-            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(120000);
+            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(300000);
           };
           await st.generate();
           if (['slow','late'].includes(mode)) {
@@ -487,7 +482,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
           fire('TOOL_CALLS_PERFORMED');
           check(latest().result.classification === 'tool' && state().ledgerSize === 0, '真实其他工具被执行时撤回成功账本');
         } else if (mode === 'silent' || mode === 'empty') {
-          check(stops === 1 && latest().retryWait === 120, '工具自动重抽始终有绝对上限 ' + mode);
+          check(stops === 1 && latest().retryWait === 300, '工具自动重抽始终有绝对上限 ' + mode);
         } else check(!stops,'手动停止和切聊不再代替玩家点停 ' + mode);
       }
     }

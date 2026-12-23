@@ -79,6 +79,36 @@ const HeminiToolBody = (() => {
   function reader() {
     let pos = 0, depth = 0, mode = 'start', quote = '', key = '', body = '', raw;
     let ended = false, bad = false, from = -1, to = -1, repaired = false;
+    // 引号可能是正文对白。只在确实看见根对象结束或下一字段时才停读。
+    // 逗号后的引号可能是下一句对白，等到键名后的冒号再判断。探针跨帧续读。
+    let probe = 0, looking = '';
+    function boundary(args) {
+      if (!looking) { looking = 'end'; probe = pos + 1; }
+      while (probe < args.length) {
+        const c = args[probe++];
+        // 漏逗号时也可能紧跟一个字段。只认完整的 "字段名":，相邻的两句对白继续读。
+        if (looking === 'possibleKey') {
+          if (c === '"') looking = 'possibleColon';
+          else if (!/[\p{L}\p{N}_.-]/u.test(c)) { looking = ''; return false; }
+          continue;
+        }
+        if (looking === 'escape') { looking = 'key'; continue; }
+        if (looking === 'key') {
+          if (c === '\\') looking = 'escape';
+          else if (c === '"') looking = 'colon';
+          continue;
+        }
+        if (/\s/.test(c)) continue;
+        if (looking === 'possibleColon') { looking = ''; return c === ':'; }
+        if (looking === 'end' && c === '"') { looking = 'possibleKey'; continue; }
+        if (looking === 'end' && c === ',') { looking = 'comma'; continue; }
+        if (looking === 'comma' && c === '"') { looking = 'key'; continue; }
+        const close = c === '}' || (looking === 'colon' && c === ':');
+        looking = '';
+        return close;
+      }
+      return null;
+    }
     function scan(args) {
       if (args == null || bad) return;
       raw = args;
@@ -95,8 +125,14 @@ const HeminiToolBody = (() => {
         const c = args[pos];
         if (quote) {
           if (c === '"') {
+            if (quote === 'body') {
+              const close = boundary(args);
+              if (close === null) break;
+              if (close) { to = pos; ended = true; break; }
+              body += c; pos++; repaired = true;
+              continue;
+            }
             pos++;
-            if (quote === 'body') { to = pos - 1; ended = true; break; }
             if (quote === 'key') mode = 'colon';
             else if (depth === 1) mode = 'next';
             quote = '';
@@ -105,10 +141,15 @@ const HeminiToolBody = (() => {
           let value = c;
           if (c === '\\') {
             const end = pos + (args[pos + 1] === 'u' ? 6 : 2);
-            if (end > args.length) break;
-            try { value = JSON.parse('"' + args.slice(pos, end) + '"'); }
-            catch { bad = true; break; }
-            pos = end;
+            if (end > args.length && (pos + 1 === args.length || /^[0-9a-f]*$/i.test(args.slice(pos+2)))) break;
+            try {
+              value = JSON.parse('"' + args.slice(pos, end) + '"');
+              pos = end;
+            } catch {
+              // 非法转义原样保留反斜杠，下一字符照常处理，尤其不能跳过后面的结束引号。
+              if (quote !== 'body') { bad = true; break; }
+              repaired = true; pos++;
+            }
           } else {
             if (c.charCodeAt(0) < 32) {
               if (quote !== 'body' || !/[\r\n\t]/.test(c)) { bad = true; break; }
@@ -155,9 +196,9 @@ const HeminiToolBody = (() => {
     function complete() {
       if (bad || !ended || !body.trim() || pending()) return false;
       try {
-        // 仅修复已识别的正文字段，不碰字符串外的空白、其他参数或无效转义。
+        // 只重编码已识别的正文字段，其余参数和外层结构仍须完整通过 JSON 解析。
         const normalized = repaired && typeof raw === 'string' && from >= 0 && to >= from
-          ? raw.slice(0, from) + raw.slice(from, to).replace(/[\r\n\t]/g, c => JSON.stringify(c).slice(1, -1)) + raw.slice(to) : raw;
+          ? raw.slice(0, from-1) + JSON.stringify(body) + raw.slice(to+1) : raw;
         const obj = typeof normalized === 'string' ? JSON.parse(normalized) : normalized;
         return Object.hasOwn(obj, 'game_content') && obj.game_content === body;
       } catch { return false; }
@@ -185,11 +226,16 @@ const HeminiToolBody = (() => {
           ends.delete(toolCalls);
           const choices = parsed?.choices;
           const c = Array.isArray(choices) && choices.length === 1 ? choices[0] : null;
-          const reason = c?.finish_reason;
           const single = c && (c.index === 0 || c.index == null);
           const frame = {};
-          if (single && typeof reason === 'string' && reason.length <= 48) frame.reason = reason;
           if (single || choices == null || (Array.isArray(choices) && !choices.length)) {
+            const candidates = parsed?.candidates;
+            const candidate = Array.isArray(candidates) && candidates.length === 1 ? candidates[0] : null;
+            const native = candidate && (candidate.index === 0 || candidate.index == null) ? candidate.finishReason : null;
+            // 有的渠道每一帧都带原生的 STOP。只有截断、过滤和错误码才算数，否则会和末帧的 tool_calls 冲突。
+            const own = c?.native_finish_reason || native, failed = HeminiResponse.finishReason('stop', own) !== 'stop';
+            const reason = failed ? HeminiResponse.finishReason(c?.finish_reason, own) : c?.finish_reason;
+            if (typeof reason === 'string' && reason.length <= 48) frame.reason = reason;
             // 用量可单独出现在最后一帧。与原生解析器返回的同一工具数组配对后再交给本轮。
             ends.set(toolCalls, frame);
             frame.usage = parsed?.usage || parsed?.usageMetadata;
@@ -233,7 +279,7 @@ const HeminiToolBody = (() => {
         status.frames++;
         try {
           const parsed = end?.take(frame.toolCalls);
-          const reason = frame.finish_reason ?? frame.finishReason ?? parsed?.reason;
+          const reason = HeminiResponse.finishReason(frame.finish_reason ?? frame.finishReason, parsed?.reason);
           if (parsed?.usage && !signal.aborted && !turn.result.stopped) {
             try { protocolEngine.reportUsage(data, parsed.usage); } catch { /* 不影响结束原因和正文。 */ }
           }
@@ -284,7 +330,7 @@ const HeminiToolBody = (() => {
       if (unexpected) turn.report.notes.push('返回了额外工具，未代为执行。');
       if (decoder.repaired()) {
         status.repaired = true;
-        turn.report.notes.push('正文含未转义的换行或制表符，已按原字符读取。');
+        turn.report.notes.push('正文中的引号、换行或转义格式有误，已按原字符读取。');
       }
       if ((slot >= 0 && !decoder.complete()) || (slot < 0 && !external && !plain.trim())) {
         status.incomplete = true;
@@ -538,6 +584,6 @@ const HeminiToolBody = (() => {
     } else turn.report.notes.push('本轮启用工具正文，' + order + '。估算不含工具定义。');
     if (packed?.follow) HeminiFormHistory.describeFollow(turn.report, snap, packed.follow);
   }
-  return { configure, clear: () => releaseParser?.(), legacyActive, retireLegacy,
+  return { configure, reader, clear: () => releaseParser?.(), legacyActive, retireLegacy,
     compactMerged: (...args) => HeminiFormHistory.compactMerged(...args) };
 })();

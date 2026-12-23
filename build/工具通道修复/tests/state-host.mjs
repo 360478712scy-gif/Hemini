@@ -1,6 +1,15 @@
 // 在独立酒馆的内存世界书中测试真正的关键词扫描，所有模型回包均由本地夹具提供。
 import assert from 'node:assert/strict';
+// 选中角色会触发旧世界书的提示词预览。等它完成扫描后再装入测试书，
+// 避免酒馆把预览时的深度注入与首轮新书混用。未触发预览时无需等待。
+async function waitForInitialPreview(page) {
+  await page.waitForFunction(() => {
+    const events = window.__testEvents;
+    return events.lastIndexOf('GENERATION_STARTED=true') <= events.lastIndexOf('CHAT_COMPLETION_PROMPT_READY=true');
+  }, null, { timeout: 12000 });
+}
 export async function testState({page,calls,generate,inspect,respond,errors}) {
+  await waitForInitialPreview(page);
   const setup=await page.evaluate(async()=>{
     const wi=await import('/scripts/world-info.js'),c=SillyTavern.getContext();
     const p=window.__heminiPanelRuntime.getProtocol(),name='QuietHarbor',book={entries:{}};
@@ -99,6 +108,7 @@ export async function testState({page,calls,generate,inspect,respond,errors}) {
 
 // 自动重试必须在收件之前完成。用隔离酒馆里的真实世界书事件和合成回包核对。
 export async function testCross({page,calls,inspect,generate,respond,useHelper,errors}) {
+  await waitForInitialPreview(page);
   await page.evaluate(async()=>{
     const wi=await import('/scripts/world-info.js'),c=SillyTavern.getContext();
     Object.assign(c.chatCompletionSettings,{chat_completion_source:'custom',custom_model:'pg-gemini-4-neon',

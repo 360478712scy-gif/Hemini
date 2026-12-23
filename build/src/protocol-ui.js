@@ -1,7 +1,7 @@
 // 潮痕 · 请求回执。沿用设置页票根、文字、纸纹与滑块，最长相同前缀用一把刻尺表示。
 function createProtocolUI(semantic) {
   const id = 'hemini-protocol-host';
-  const tabs = { health: '本轮诊断', packet: '消息预览', routing: '资料去向' };
+  const tabs = { health: '本轮诊断', logs: '报错日志', packet: '消息预览', routing: '资料去向' };
   const modes = { full: '满血', lite: '兼容', off: '原生' };
   const levels = { off: '关闭', light: '轻度', standard: '标准', deep: '深度' };
   const reasons = { unknown: '未提供', stop: '正常结束', length: '达到上限', blocked: '服务端拦截',
@@ -73,13 +73,13 @@ function createProtocolUI(semantic) {
     if (page === 'engine') {
       const status = oldScriptNotice() || (!connected ? '当前客户端沿用原生发送。' : off ? '原生发送' :
         [channelName(r), label(r), r?.lcp ? '开头相同 ' + r.lcp.percent + '%' : ''].filter(Boolean).join(' · '));
+      const logs = heminiErrorLog.list(), last = logs[0];
       return row('receipt', status, action('open|health', '查看详情')) + title('回复异常时') +
+        row('errorLog', last ? '已记录 ' + logs.length + ' 份，最近一次 ' + heminiErrorLog.when(last.at).slice(5, 16) + '，' + last.title + '。' : hintOf('errorLog'),
+          last ? '<div class="upd-acts">' + action('logSave', '导出最近一份') + action('open|logs', '全部') + '</div>' : action('open|logs', '查看'), !!last) +
         flag('formatRepair', 'formatRepair', !canRepair, canRepair ? hintOf('formatRepair') : '当前酒馆未提供显示接口，已沿用原排版。') +
-        flag('apologyRetry', 'retry', !full, full ?
-          'PG Gemini 只收到模板道歉、拒答说明或特定服务提示时，最多重试两次。其他连接仅新发言遇到模板道歉时重试一次。每次都可能计费。' :
-          '请先在「更多」将消息整理设为「满血」。') +
-        (full && c.apologyRetry ? '<p class="sec-note">重试等首字，普通连接最多等 12 秒。PG 直出无数据时等 20 秒，已有数据时等 40 秒。' +
-          (c.toolBody ? '工具正文两次重试共用 120 秒，收到正文后不再计时。' : '') + '</p>' : '');
+        flag('apologyRetry', 'retry', off, off ? '请先在「更多」将消息整理切换为「兼容」或「满血」。' : hintOf('retry')) +
+        (!off && c.apologyRetry ? '<p class="sec-note">' + esc(hintOf('retryTime')) + '</p>' : '');
     }
     if (page === 'memory') {
       const clean = c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c.clean;
@@ -162,7 +162,9 @@ function createProtocolUI(semantic) {
     // 结束标记说明连接是否传完，不能单凭 stop 判断写出了正文。
     const uncertain = o.classification==='possible_refusal' && !serviceLabel(o);
     const ended = HeminiResponse.completion(o,r.channel)==='stop';
-    const endText = !ended ? reasons[o.upstream] : serviceLabel(o) ? '仅收到服务提示，未收到正文' :
+    const partial = r.channel?.incomplete && !o.stopped && ['unknown','tool','stop'].includes(o.upstream);
+    const endText = partial ? (r.channel.path==='error' ? '流式传输或解析中断' : '工具回包不完整') :
+      !ended ? reasons[o.upstream] : serviceLabel(o) ? '仅收到服务提示，未收到正文' :
       uncertain ? '服务已结束回复，请核对原文' : o.upstream==='tool' ? '工具已回传完整数据' : reasons[o.upstream];
     const retryText = uncertain && r.retry==='received' ? '疑似拒答，已保留原回复' : retryLabels[r.retry];
     const seconds = ms => ms < 100 ? '不足 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
@@ -205,7 +207,7 @@ function createProtocolUI(semantic) {
         field(i?'重试 '+i:'首次',reason==='received' ? (uncertain && i===r.attempts.length-1 ? '疑似拒答，已保留原回复' : '收到回复') : HeminiRetryCopy[reason] || '未确认') +
         (usage ? group(usage.input!=null?'输入 '+usage.input:'',usage.output!=null?'输出 '+usage.output:'',
           usage.cached!=null?'缓存读取 '+usage.cached:'') : '')).join('')) : '') +
-      (o.recoveredChars ? note('中断前有 ' + o.recoveredChars + ' 个字符未写入聊天。已临时显示在本楼，换楼前可选中复制。') : '') +
+      (o.recoveredChars ? note('中断前有 ' + o.recoveredChars + ' 个字符未写入聊天。换楼前可在正文下方复制或放入编辑框。') : '') +
       (o.malformed.length ? note('未闭合或格式异常　' + o.malformed.map(k => part[k] || k).join('、')) : '') +
       meter(r) + head('与上次相比 · 开头相同的部分') + (r.lcp ? scale(r.lcp.percent) +
         group(r.lcp.bytes + ' / ' + r.lcp.previous + ' 字节', r.streak ? '前部稳定 ' + r.streak + ' 轮' : '') +
@@ -266,16 +268,24 @@ function createProtocolUI(semantic) {
         plan.selected.map(x => field(x.name || kinds[x.type], [({ brief: '简档', standard: '常规', full: '完整' })[x.level],
           x.cost + ' Token', x.reasons.join('、')].filter(Boolean).join(' · '))).join('') : note('本轮沿用酒馆原生资料。'));
   }
+  function logs() {
+    const list = heminiErrorLog.list();
+    if (!list.length) return '<div class="p-status"><h3>还没有报错记录</h3></div>' + note(hintOf('errorLog'));
+    return note('只存在这台设备上，不会自动上传。里面有本次对话和角色设定的原文，密钥已去掉，只发给你信任的人。') +
+      list.map(x => line(x.title, [heminiErrorLog.when(x.at).slice(5, 16), x.source, x.recovered ? '自动重试后已恢复' : '', Math.max(1, Math.round(x.size / 1024)) + ' KB'].filter(Boolean).join(' · '),
+        '<div class="upd-acts">' + btn('logSave|' + x.id, '导出') + btn('logCopy|' + x.id, '复制') + '</div>')).join('') +
+      '<div class="upd-acts">' + (list.length > 1 ? btn('logSave|all', '全部导出') : '') + btn('logClear', '清空') + '</div>';
+  }
   function draw(keep) {
     if (!root) return;
     const state = api.snapshot(), r = state.records[index], body = root.querySelector('.detail');
     const scroll = keep ? body.scrollTop : 0;
     const focus = root.activeElement?.dataset?.p;
-    root.querySelector('.hd-meta').textContent = '本地记录 · 最近三次';
+    root.querySelector('.hd-meta').textContent = tab === 'logs' ? '本地记录 · 最近十份' : '本地记录 · 最近三次';
     const unfolded = keep ? [...body.querySelectorAll('details[open]')].map(d => d.querySelector('summary')?.textContent) : [];
     for (const b of root.querySelectorAll('.p-tabs button')) b.setAttribute('aria-pressed', String(b.dataset.p === 'tab|' + tab));
     const warning = tab === 'health' ? oldScriptNotice() : '';
-    body.innerHTML = (warning ? note(warning) : '') + (tab === 'packet' ? packet(r, state) :
+    body.innerHTML = (warning ? note(warning) : '') + (tab === 'logs' ? logs() : tab === 'packet' ? packet(r, state) :
       tab === 'routing' ? routing(r, state) : r ? health(r) :
       '<div class="p-status"><h3>' + (state.config.mode === 'off' ? '原生发送' : '等待发言') + '</h3></div>' +
       note(state.config.mode === 'off' ? '协议已暂停。' : state.connected ?
@@ -283,7 +293,7 @@ function createProtocolUI(semantic) {
     const pre = body.querySelector('pre');
     if (pre && r?.preview) pre.textContent = JSON.stringify(r.preview, null, 2);
     for (const d of body.querySelectorAll('details')) if (unfolded.includes(d.querySelector('summary')?.textContent)) d.open = true;
-    root.querySelector('.p-foot').innerHTML = state.records.length ? '<div class="foot-summary"><div class="seg-switch" role="group" aria-label="发包记录">' +
+    root.querySelector('.p-foot').innerHTML = tab !== 'logs' && state.records.length ? '<div class="foot-summary"><div class="seg-switch" role="group" aria-label="发包记录">' +
       state.records.map((rec, i) => btn('round|' + i, i ? '前 ' + i + ' 次' : '最近', 'seg-chip', 'aria-pressed="' + (index === i) + '"')).join('') +
       '</div></div>' + (state.anchorPending ? '<span class="p-live" role="status">下轮重建基线</span>' : btn('reset', '重建基线')) : '';
     body.scrollTop = scroll;
@@ -332,9 +342,18 @@ function createProtocolUI(semantic) {
         catch { el.textContent = '请手动选择文本'; }
         return;
       }
+      if (cmd === 'logSave' || cmd === 'logCopy') {
+        const done = await (cmd === 'logSave' ? heminiErrorLog.save(arg) : heminiErrorLog.copy(arg));
+        el.textContent = done ? (cmd === 'logSave' ? '已导出' : '已复制') : cmd === 'logSave' ? '导出失败' : '复制失败，请用导出';
+        return;
+      }
+      if (cmd === 'logClear') {
+        if (!el.dataset.sure) { el.dataset.sure = '1'; el.textContent = '再点一次清空'; return; }
+        await heminiErrorLog.clear();
+      }
       if (cmd === 'tab') tab = arg;
       else if (cmd === 'round') index = Number(arg);
-      else api.action(cmd, arg);
+      else if (cmd !== 'logClear') api.action(cmd, arg);
       draw(cmd !== 'tab' && cmd !== 'round');
     });
     draw(false); dlg.showModal(); watchHeminiScroll(dlg);

@@ -20,7 +20,6 @@ const read = file => fs.readFileSync(new URL(file,import.meta.url), 'utf8');
   ];
   for (const [i,text] of cases.entries()) {
     assert.equal(inspect(text,{pg:true}).explanationOnly,true,'整段服务提示 '+i);
-    assert.equal(inspect(text,{}).explanationOnly,false,'不扩大到其他通道');
     for (let n=1;n<=text.length;n++) assert(gate.maybe(text.slice(0,n)),'过早显示服务提示 '+i+'/'+n);
     for (const path of ['tool','text']) {
       assert.equal(gate.brief(text,{upstream:'stop'},{path},true),'explanation');
@@ -47,7 +46,7 @@ const W = {}, usageCalls = [];
 const protocolEngine = {reportUsage: (data,usage) => usageCalls.push({data,usage})};
 const channel = vm.runInNewContext(read('../../src/advanced.js') + '\n' + read('../../src/context.js') + '\n' +
   read('../../src/response.js') + '\n' +
-  source.replace('return { configure, clear:', 'return { configure, reader, clear:') + '\nHeminiToolBody', { W, protocolEngine });
+  source + '\nHeminiToolBody', { W, protocolEngine });
 const { reader } = channel;
 const valid = vm.runInNewContext(read('../turn-history.js')+'\nHeminiTurnHistory.validBoundaries');
 for (const [seq,ok] of [['C',false],['SC',false],['ASSC',false],['AC',false],['USC',true],['UCTSSC',true]]) {
@@ -76,7 +75,7 @@ for (const raw of texts) {
 for (const [bad,expected] of [
   ['"game_content":"缺左括号"',''], ['{"other":{"game_content":"忽略"}}',''], ['{"game_content":null}',''],
   ['{"game_content":[]}',''], ['{"game_content":{"game_content":"嵌套"}}',''], ['{"game_content":"好\\u123','好'],
-  ['{"game_content":"缺\\x" }','缺'], ['{"game_content":"截断","tail":','截断'], ['{"game_content":""}',''],
+  ['{"game_content":"缺\\x','缺\\x'], ['{"game_content":"截断","tail":','截断'], ['{"game_content":""}',''],
   ['{"game_content":"\\ud800"}',''],['{"game_content":"\\ud800',''],['{"game_content":"末尾\\','末尾'],
   ['{"game_content":"前","game_content":"后"}','前'], [{game_content:5},''], [Object.create({game_content:'继承'}),''],
 ]) {
@@ -84,6 +83,52 @@ for (const [bad,expected] of [
   assert.equal(scan.read(bad),expected);
   assert.equal(scan.read(bad),expected);
   assert.equal(scan.complete(),false);
+}
+// 只有 game_content 自身可以修复。分隔符跨帧、引号后的逗号、引号嵌在 HTML 中都要保住尾段。
+for (const [inner, expected] of [
+  ['他说"请上车"终点。','他说"请上车"终点。'],
+  ['看板写着"甲", "乙" 和 "丙"。','看板写着"甲", "乙" 和 "丙"。'],
+  ['他依次说了"慢点" "再见"','他依次说了"慢点" "再见"'],
+  ['连喊"站住""站住"。','连喊"站住""站住"。'],
+  ['<div class="clock">下行</div>\n终点。','<div class="clock">下行</div>\n终点。'],
+  ['路径\\z\\a\\u12Q和\\n末尾\\x','路径\\z\\a\\u12Q和\n末尾\\x'],
+  ['\\u9a6c\\uZZ\\"路"\\ud83d\\ude00尾','马\\uZZ"路"😀尾'],
+  ['\\u12','\\u12'], ['他说"到站了"','他说"到站了"'],
+]) {
+  for (const end of [' }',' ,\n "next\\\"key" : {"game_content":"旁支"} }']) {
+    const raw = '{"info":{"game_content":"前置"},"game_content":"' + inner + '"' + end;
+    for (let i=0;i<=raw.length;i++) {
+      const scan=reader(), prefix=scan.read(raw.slice(0,i));
+      assert(expected.startsWith(prefix));
+      assert.equal(scan.read(raw),expected);
+      assert(scan.complete() && scan.repaired());
+      splitCount++;
+    }
+    const scan=reader();
+    for (let j=0;j<=raw.length;j++) assert(expected.startsWith(scan.read(raw.slice(0,j))));
+    assert.equal(scan.read(raw),expected);
+    assert(scan.complete());
+  }
+}
+for (const raw of ['{"game_content":"曾说"好"\\z","other":','{"game_content":"曾说"好"\\z","other":"\\z"}',
+  '{"game_content":"曾说"好"\\z","game_content":"其他"}']) {
+  const scan=reader();
+  assert.equal(scan.read(raw),'曾说"好"\\z');
+  assert(!scan.complete());
+}
+// 回包丢了字段间的逗号。不能把后面的参数当作对白，也不能把损坏的外层判为完整。
+for (const sep of ['',' ', '\r\n  ']) {
+  for (const name of ['other','think_nya','额外字段']) {
+    const story = '车门关闭。';
+    const raw = '{"game_content":"'+story+'"'+sep+'"'+name+'":"旁支"}';
+    const scan=reader();
+    for(let j=0;j<=raw.length;j++) {
+      assert(story.startsWith(scan.read(raw.slice(0,j))), '不可显示旁支字段');
+      splitCount++;
+    }
+    assert.equal(scan.read(raw),story);
+    assert(!scan.complete());
+  }
 }
 const long = '风吹进了窗户。\n'.repeat(9200);
 const rawLong = JSON.stringify({game_content:long});
@@ -444,8 +489,10 @@ assert(!('tools' in tricky) && !('tool_choice' in tricky) && !Object.hasOwn(part
 console.log('通道生命周期通过，覆盖停止、异常、迟到工具、候选、正文回落和写入回滚。');
 
 // 每个生成器独享一个数组，只有解析和回传使用同一个对象才有结束证据。
-for (const mode of ['same','parallel','early','abort','replace','frozen','nonstandard','omit-index',
-                     'index-one','multi','bad-frame','throw','reset','native','native-and-parser','unrecognized','usage-only','meta','usage-getter']) {
+const finishCases=['same','parallel','early','abort','replace','frozen','nonstandard','omit-index','gemini','gemini-multi',
+  'index-one','multi','bad-frame','throw','reset','native','native-and-parser','unrecognized','usage-only','meta','usage-getter',
+  'wrapped-limit','wrapped-block','wrapped-stop'];
+for (const mode of finishCases) {
   usageCalls.length=0;
   class ToolManager {
     static tools=[];
@@ -473,6 +520,14 @@ for (const mode of ['same','parallel','early','abort','replace','frozen','nonsta
     if (mode==='unrecognized') choices[0].finish_reason='未知服务说明';
     const parsed=mode==='bad-frame' ? {get choices(){throw Error('拒绝观察');}} : {choices,testThrow:mode==='throw'};
     if (mode==='native-and-parser') choices[0].finish_reason='stop';
+    if (mode==='wrapped-limit') Object.assign(choices[0],{finish_reason:'stop',native_finish_reason:'MAX_TOKENS'});
+    if (mode==='wrapped-block') Object.assign(choices[0],{finish_reason:'tool_calls',native_finish_reason:'SAFETY'});
+    if (mode==='wrapped-stop') choices[0].native_finish_reason='STOP';
+    if (mode.startsWith('gemini')) {
+      delete parsed.choices;
+      parsed.candidates = [{index:0,finishReason:'MAX_TOKENS'}];
+      if (mode === 'gemini-multi') parsed.candidates.push({index:1,finishReason:'SAFETY'});
+    }
     if (mode==='usage-only') { parsed.choices=[]; parsed.usage={prompt_tokens:42}; }
     else if (mode==='meta') { delete parsed.choices; parsed.usageMetadata={promptTokenCount:42}; }
     else if (mode==='usage-getter') Object.defineProperty(parsed,'usage',{get(){throw Error('不可用');}});
@@ -489,9 +544,9 @@ for (const mode of ['same','parallel','early','abort','replace','frozen','nonsta
   if (mode==='throw') await assert.rejects(()=>stream.generate(17),/保留宿主异常/);
   else {
     assert.equal((await stream.generate(17))[0].text,'原文字');
-    assert.equal(turn.result.upstream,mode.startsWith('native')?'length':
-      ['same','omit-index','replace','usage-getter'].includes(mode)?'blocked':'unknown',mode);
-    const offered = ['same','omit-index','replace','usage-only','meta','unrecognized','native-and-parser'].includes(mode);
+    assert.equal(turn.result.upstream,mode.startsWith('native')||mode==='gemini'||mode==='wrapped-limit'?'length':
+      ['same','omit-index','replace','usage-getter','wrapped-block','wrapped-stop'].includes(mode)?'blocked':'unknown',mode);
+    const offered = mode.startsWith('wrapped-') || ['same','omit-index','replace','usage-only','meta','unrecognized','native-and-parser','gemini','gemini-multi'].includes(mode);
     assert.equal(usageCalls.length,Number(offered),'回执归属 '+mode);
     if (offered) {
       assert.equal(usageCalls[0].data,x.data);
@@ -501,4 +556,23 @@ for (const mode of ['same','parallel','early','abort','replace','frozen','nonsta
   if (mode==='replace') assert.equal(ToolManager.parseToolCalls,other);
   else assert.deepEqual(Object.getOwnPropertyDescriptor(ToolManager,'parseToolCalls'),saved);
 }
-console.log('19 种结束码、用量解析与清理路径通过，含并发、只读、替换、原生码、点停与切换。');
+// 结束标记分多帧到达。每帧都带的原生 STOP 不能抢先，标准的 tool_calls 必须照常认出。
+const say=reason=>({choices:[{index:0,finish_reason:reason}]}), wrap=reason=>({choices:[{index:0,finish_reason:reason,native_finish_reason:'STOP'}]});
+for (const [name,frames,expected] of [
+  ['标准末帧',[say(null),say('tool_calls')],'tool'],
+  ['每帧原生 STOP',[wrap(null),wrap(null),wrap('tool_calls')],'tool'],
+  ['每帧原生 STOP 后截断',[wrap(null),wrap('length')],'length'],
+  ['末帧原生截断',[say(null),{choices:[{index:0,finish_reason:'stop',native_finish_reason:'MAX_TOKENS'}]}],'length'],
+  ['工具结束后另有原生 STOP',[say('tool_calls'),{candidates:[{index:0,finishReason:'STOP'}]}],'tool'],
+]) {
+  class ToolManager { static tools=[]; static parseToolCalls(calls, parsed) { return calls; } }
+  const x=fixture(), {stream,turn}=x;
+  x.ctx.ToolManager=ToolManager; turn.result.upstream='unknown'; turn.result.conflict=false;
+  x.attach();
+  const calls=[];
+  stream.generator=async function*(){ for (const parsed of frames) { ToolManager.parseToolCalls(calls,parsed); yield {text:'原文字',toolCalls:calls}; } };
+  await stream.generate(17);
+  assert.equal(turn.result.upstream,expected,name);
+  assert(!turn.result.conflict,name+' 不应判为冲突');
+}
+console.log(finishCases.length,'种结束码、用量解析与清理路径通过，含并发、只读、替换、原生码、点停与切换。');

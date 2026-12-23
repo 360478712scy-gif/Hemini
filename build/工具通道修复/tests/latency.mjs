@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 const src=fs.readFileSync(new URL('../channel.js',import.meta.url),'utf8');
-const reader=vm.runInNewContext(src.replace('return { configure, clear:', 'return { configure, reader, clear:')+'\nHeminiToolBody.reader');
+const reader=vm.runInNewContext(src+'\nHeminiToolBody.reader');
 assert.equal(typeof reader,'function','工具正文解码器接入点已变');
 const paragraph='她撑起旧雨伞，转过脸，指了指书架最上面那只木盒。\n“那封信还在，你要看看吗？”\n纸条上有一行小字 "for tomorrow"。雨从檐角滴下来。\n\n';
 const body=paragraph.repeat(150).slice(0,7263);

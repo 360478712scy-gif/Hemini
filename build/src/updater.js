@@ -492,6 +492,7 @@ const updaterEngine = (() => {
   function isBusyForSilentUpdate() {
     if (runtimeDisposed || busy) return true;
     if (activeTeardown) return true; // 设置面板正在打开
+    if (summaryEngine.isBusy()) return true; // 正在总结，换脚本会丢掉已付费的结果
     try {
       if (D.getElementById(SUMMARY_HOST_ID)) return true; // 总结档案打开中
       if (typeof GUIDE_HOST_ID === 'string' && D.getElementById(GUIDE_HOST_ID)) return true; // 引导中
@@ -587,6 +588,17 @@ const updaterEngine = (() => {
 
       // 下载时玩家可能已切换预设。过期回执不能写进新选中的预设。
       if (changed()) return cancel();
+      // 下载要几秒到十几秒。这期间开始聊天或总结，就等空闲再装，换脚本会丢掉正在接收的正文。
+      if (silent) {
+        busy = false;
+        if (isBusyForSilentUpdate()) {
+          phase = 'available';
+          notifyPanelRefresh();
+          scheduleSilentRetry();
+          return { ok: true, hasUpdate: true, deferred: true, manifest };
+        }
+        busy = true;
+      }
       // 同 ID 的旧面板可能不含工具模块，避免自动更新时移除这项功能。
       if (silent && HeminiToolBody) {
         const next = parsed.extensions.tavern_helper.scripts.find(s => s?.id === PANEL_SCRIPT_ID);

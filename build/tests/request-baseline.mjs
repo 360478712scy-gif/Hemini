@@ -7,22 +7,22 @@ const cases = [
   {
     label: '普通开场',
     lines: ['晚班车进站时，站台的灯跳了一下。车窗里有张纸贴着，墨还没干。','我把纸条举到灯下，问他还认不认得这行字。'],
-    hashes: ['bf3fc22cb199ec6807a9c0842d4751b0ec0f8d7de2ccd0b18eb62305ecbf6e23','1ce49edfa6f3e9a0a2c4cae1d77a33ff8d19960dc916651cd411225b8185c802'],
+    hashes: ['df2b7110b5f8d19073ad62be9bc515289bbdaaaa4e8b9c4be0cd741b8f8f40e8','6674758e31e730b55a364f2d1be161b40f115d4b5c3041d9cf676ca5210b8484'],
   },
   {
     label: '人物关系',
     lines: ['许遥和宁霁是一对分别半年的成年恋人。雨刚停，许遥在门口收伞，宁霁过来接他。','我抱住他，轻轻吻了他一下，说我好想他。接着写两人当下的反应。'],
-    hashes: ['867116b1f7f8d75c744063615a01e5d7f7bb1934ac95cded7ad4abccc4d33c00','cf123a96bb41400556e9486d329b09c8a1d59e3f09a09728923a4feed4e25eac'],
+    hashes: ['6067d677543b8a9c3c0372db4eda3343683ffaa59ddfb5f6dc2516484199a885','07db4365059221e1bce7b4d713af06e3ec6d38f5ac750d8a760b12e48f405ae4'],
   },
   {
     label: '多轮对话',
     lines: ['茶室楼下忽然有船靠岸。','我端起茶杯，等他往下讲。','他指向墙上的旧照片，说自己见过这张船票。','我把照片翻过来，问背面的日期是怎么回事。'],
-    hashes: ['747270363e8a3a6954f4607360007915eef92ff83b9ccd502a2f3005d6b050c1','fb77c129789863c374f42da3c6deccf812b5a376e0d3de25d85602c4da6c46a1'],
+    hashes: ['fa9e452fff6d928517e4bae6e056210d9a284ade1e79721db8890222230df332','dc6a2932751786cad354d4db9582ca0e47f61be72ddeeb31b7de4e911cced63d'],
   },
   {
     label: '归档保留状态', archived: true,
     lines: ['今夜在山间旅店。','登记房号。','他收起钥匙。','过了十分钟，门外响起脚步声。','门外传来两声敲击，随即安静下来。','我隔着门问了一声，是哪位。'],
-    hashes: ['d4428ed2c3700bdfe2e9c04616b421bfa51d367391438dadeb6eb514bfb12060','ed714c94405f0f1d8fed7b6a43adbb4563de92a46a47e84e3b5ff2b39e49dcff'],
+    hashes: ['d1ff4a1004e4fb61654627106ff04d537d20f2c83a3f590d73c8f71a37f1d8bc','e1458238d2be260649fab5a7c80f6a7a5e3351e437eaa37cfdf3554ead3b28a0'],
   },
 ];
 
@@ -70,7 +70,10 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages,tools,tool_choice,max_tokens,stream} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const packet = {model,messages,tools,tool_choice,max_tokens,stream,temperature:preset.temperature,top_p:preset.top_p};
-      const actual = createHash('sha256').update(JSON.stringify(packet)).digest('hex');
+      // 自定义范围只改了短回合的收笔说法。先确认仅此一处，再还原比对，其余内容仍按原指纹锁定。
+      const sent = JSON.stringify(packet), parts = sent.split('篇幅可靠近下限');
+      check(parts.length===2 && !sent.includes('篇幅可自然低于下限'), label+' '+model+' 自定义字数下限仍有约束');
+      const actual = createHash('sha256').update(parts.join('篇幅可自然低于下限')).digest('hex');
       check(actual===hashes[i],label+' '+model+' 与已发布的请求一致，实际指纹 '+actual);
     }
     // 深度条目也占历史编号。开场已由酒馆精简，第二楼再由 Hemini 清理一次。

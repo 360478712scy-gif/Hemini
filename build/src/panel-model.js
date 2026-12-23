@@ -144,6 +144,6 @@ const finderGroups = {
   album: 'people mainRule',
   wake: 'wand bar float top',
   reader: 'theme tavernLook native rx014 clock options mind slateShow rx016 rx003 rx018 rx013 rx005 rx019 rx015 rx017 rx009 rx010 rx011',
-  engine: 'receipt formatRepair retry slate slateOnly effort limit temp topP startCue',
+  engine: 'receipt errorLog formatRepair retry slate slateOnly effort limit temp topP startCue',
   tools: 'protocol toolBody toolForms toolContext forwardEffort toolHistory toolSession isolate context retrieval prefix world worldDelta stableCache pluginSplit deepWorld keepState depth hooks structured reconnect protocolReset mvu rx004 guide restore updates',
 };

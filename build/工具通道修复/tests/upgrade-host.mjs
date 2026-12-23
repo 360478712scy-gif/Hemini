@@ -16,8 +16,10 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   const initial = read(file);
   const from = process.env.HEMINI_UPGRADE_FROM;
   assert.deepEqual(await state(), [from,false,false,false]);
+  assert.deepEqual(seen, [], '升级前不应提前查询清单或下载预设');
   const updated = await page.evaluate(async () => {
     const updater = window.__heminiPanelRuntime.getUpdater();
+    localStorage.removeItem('hemini-update-meta-v1');
     updater.setAutoUpdate(true);
     const result = await updater.checkSilent();
     return { ok:result.ok, version:result.version };

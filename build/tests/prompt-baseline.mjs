@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 
 // 同时校验文字、条目属性、开关和两组编排。仅允许本次人工确认的文字修订与默认关闭的双视角条目。
 const fingerprint = p => createHash('sha256').update(JSON.stringify([p.prompts, p.prompt_order])).digest('hex');
-const approved = '161cf9495a2bfa10effb22b6a021b5ced6403896e4c454d711557c46694ab2ae';
+const approved = '4ac213be1ec4ecf54736ffb61411645e9abf56067e8e34547eeaf74ef303943d';
 const previous = '5490dc3fb7dbdf8ecd2edd3571bcc089b7fca74e937788e9c3e9becb97e67669';
 const revisions = [
   'main',

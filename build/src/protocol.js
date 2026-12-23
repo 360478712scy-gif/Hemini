@@ -13,7 +13,7 @@ const protocolEngine = (() => {
   const ui = createProtocolUI(semantic);
   const modelUI = createModelUI(semantic, refresh);
   let stoppedTicket = -1;
-  const stream = createStreamRecovery();
+  const stream = createStreamRecovery(ctxNow, t => t === active() && t.ticket === lastMainTicket && config.mode === 'full');
   let moduleST, scope, stage, current, previous, summaryRevision;
   let canRepair = false;
   let enabled = true, started = false, capture = false, serial = 0, cycle = 0, streak = 0, tick = 0;
@@ -34,9 +34,22 @@ const protocolEngine = (() => {
     if (Number.isFinite(input.budget)) cfg.budget = clampNum(input.budget, 0, 8192, 1, 0);
     return cfg;
   }
+  // 1.1.5 起道歉自动重试换了做法。以前关掉的也打开一次，之后玩家自己再关就一直保留。
+  const RETRY_KEY = 'hemini-apology-retry-v2';
   function readConfig() {
-    try { return normalize(JSON.parse(W.localStorage.getItem(KEY) || '{}') || {}); }
+    let saved, cfg;
+    try { saved = JSON.parse(W.localStorage.getItem(KEY) || '{}') || {}; cfg = normalize(saved); }
     catch { return { ...DEFAULT }; }
+    try {
+      if (!W.localStorage.getItem(RETRY_KEY)) {
+        W.localStorage.setItem(RETRY_KEY, '1');
+        if (!cfg.apologyRetry) {
+          cfg.apologyRetry = true;
+          W.localStorage.setItem(KEY, JSON.stringify({ ...saved, apologyRetry: true }));
+        }
+      }
+    } catch { /* 浏览器不让保存时，沿用读到的设置。 */ }
+    return cfg;
   }
   function setConfig(patch) {
     if (!enabled) return;
@@ -718,6 +731,8 @@ const protocolEngine = (() => {
     if (report.mergedForm != null) report.channel[floor === 1 ? 'form' : 'formHistory'] = true;
     try { plan.layers?.finish(snap); }
     catch { delete snap.layers; report.notes.push('本轮未记录资料变化和前缀。'); }
+    current.guarded = heminiGuard.expect(current, { refresh, usage: value => diag.usage(value),
+      enabled: () => enabled && !runtimeDisposed && config.mode !== 'off' && config.apologyRetry });
     retry.bound(current, ctx);
     stream.bind(current, ctx, data);
     report.ms = Date.now() - time;
@@ -742,10 +757,12 @@ const protocolEngine = (() => {
   function review(t) {
     if (current !== t) return;
     response.finish(t.result, t.report.channel);
-    if (t.result.failed && t.ticket === tick) stream.show(t, ctxNow());
+    if (t.ticket === tick && (t.result.failed || ['length','disconnect','error'].includes(t.result.upstream)))
+      stream.show(t, ctxNow());
     if (ledger.get(t.floor)?.id === t.report.id) ledger.delete(t.floor);
     recordAccepted(t);
     retry.review(t);
+    try { heminiErrorLog.turn(t); } catch { }
     refresh();
     if (!config.reconnect || !t.authorized || t.retried || t.ticket !== tick || config.mode !== 'full') return;
     clearTimeout(continueTimer);
@@ -960,6 +977,7 @@ const protocolEngine = (() => {
       for (const r of records) clearPreview(r);
       refresh();
     } else if (name === 'flag' && Object.hasOwn(config, arg) && typeof config[arg] === 'boolean') setConfig({ [arg]: !config[arg] });
+    else if (name === 'logSave') heminiErrorLog.save().then(done => { if (!runtimeDisposed) notifyPanelToast(done ? '已导出最近一份报错日志。' : '还没有可导出的报错日志。', !done); });
     else if (name === 'summary') summaryEngine.openModal();
     else if (name === 'open') ui.open(arg);
   }
