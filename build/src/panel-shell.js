@@ -120,7 +120,7 @@ const past = [];
 let opened = null, sample = null, disposed = false, toastTimer = null, confirmAction = null, noteTimer = null, untilt = null;
 let writing = null, writeTimer = 0, trouble = '', touched = false, stopFade = null, sizeWatch = null, peekTimer = 0;
 const guiding = () => ui.step >= 0;
-const calmNow = () => !!W.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const calmNow = () => !!W.matchMedia?.('(prefers-reduced-motion: reduce)').matches || !!D.body?.classList.contains('reduced-motion');      // 酒馆自己的「减少动态效果」也算
 let holo = null, lower = null;
 
 function setSafeTimeout(fn, ms) { return typeof setTimeoutSafe === 'function' ? setTimeoutSafe(fn, ms) : setTimeout(fn, ms); }

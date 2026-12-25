@@ -126,7 +126,7 @@ function createSample(mount, port) {
     for (const k of [...before.keys()]) if (!mount.querySelector('[data-key="' + k + '"]')) before.delete(k);
     if (quiet || !fresh.length) return;
     if (scroller) scroller.scrollTop = top;
-    const calm = W.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const calm = W.matchMedia?.('(prefers-reduced-motion: reduce)').matches || D.body?.classList.contains('reduced-motion');
     const moved = place();
     if (!calm) for (const el of pieces()) {
       const was = first.get(el.dataset.key), is = moved.get(el.dataset.key), dy = was - is;

@@ -74,7 +74,7 @@ const quickBar = (() => {
     } catch { }
   }
 
-  const calm = () => W.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const calm = () => W.matchMedia?.('(prefers-reduced-motion: reduce)').matches || D.body?.classList.contains('reduced-motion');
   // 点下去的效果画在单独一层里，和底栏本身的重画互不相干，不会被冲掉。from 是原来那一档，power 越大越热闹，back 是反着收掉
   function spark(el, { from = null, power = 0, back = false, rose = false, pad = 0 } = {}) {
     if (!qbHost?.isConnected || !el || calm()) return; const fx = qbRoot.getElementById('qb-fx'), o = qbHost.getBoundingClientRect(), r = el.getBoundingClientRect(), k = o.width / (qbHost.offsetWidth || 1) || 1, tone = rose ? ' rose' : '', cx = (r.left + r.width / 2 - o.left) / k, cy = (r.top + r.height / 2 - o.top) / k, w = Math.max(30, r.width / k + pad), h = 30, EASE = 'cubic-bezier(.22,1,.36,1)';

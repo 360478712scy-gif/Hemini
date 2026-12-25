@@ -3,7 +3,7 @@
 :host(.light-ink){/*@LANG day*/--paper:rgba(248,251,253,.94);--halo:rgba(255,255,255,.95);color-scheme:light}
 :host(#hemini-entry-top){display:block;position:relative;flex:0 0 auto;width:100%;box-sizing:border-box;margin:0;isolation:isolate}
 /* 能拖到任何地方，所以要在酒馆的顶栏和两侧面板（3005）、浮城的顶栏图标（3010）上面，不然拖过去就压在底下拿不回来了 */
-:host(#hemini-entry-float){--size:58px;display:block;position:fixed;z-index:3012;left:max(env(safe-area-inset-left,0px),min(var(--hm-left,100vw),100vw - var(--size) - env(safe-area-inset-right,0px)));top:max(env(safe-area-inset-top,0px),min(var(--hm-top,60vh),100vh - 52px - env(safe-area-inset-bottom,0px)));width:var(--size);height:52px;user-select:none;-webkit-user-select:none}
+:host(#hemini-entry-float){--size:58px;display:block;position:fixed;z-index:3015;left:max(env(safe-area-inset-left,0px),min(var(--hm-left,100vw),100vw - var(--size) - env(safe-area-inset-right,0px)));top:max(env(safe-area-inset-top,0px),min(var(--hm-top,60vh),100vh - 52px - env(safe-area-inset-bottom,0px)));width:var(--size);height:52px;user-select:none;-webkit-user-select:none}
 button{position:relative;border:0;background:transparent;font:500 14px/1 "Hemini Num","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;cursor:pointer;box-sizing:border-box;padding:0;color:var(--ink);-webkit-tap-highlight-color:transparent}
 button:focus-visible{outline:2px solid var(--brass);outline-offset:-2px}
 svg{width:18px;height:18px;flex-shrink:0;color:var(--brass);transition:color .12s}

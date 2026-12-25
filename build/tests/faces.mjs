@@ -1,7 +1,7 @@
 // 人物头像、思维链进度、角色卡自带美化的检查：先 node build.mjs，再 node tests/faces.mjs
 import fs from 'node:fs'; import vm from 'node:vm';
 import { render, runDisplayRegex, runPromptRegex } from './pipeline.mjs';
-const preset = JSON.parse(fs.readFileSync(new URL('../dist/Hemini-1.2.0.json', import.meta.url), 'utf8')), rx = preset.extensions.regex_scripts, src = f => fs.readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
+const preset = JSON.parse(fs.readFileSync(new URL('../dist/' + JSON.parse(fs.readFileSync(new URL('../dist/manifest.json', import.meta.url), 'utf8')).file, import.meta.url), 'utf8')), rx = preset.extensions.regex_scripts, src = f => fs.readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
 let good = 0; const bad = [], ok = (v, m, more = '') => { if (v) good++; else bad.push(m + (more ? '　' + String(more).slice(0, 160) : '')); };
 const show = (t, list = rx) => runDisplayRegex(list, t).replace(/<div hidden><style>[\s\S]*?<\/style><\/div>\n?/g, ''), face = t => [...show(t).matchAll(/<span class="hm-face" data-who="([^"]*)" data-sex="([^"]*)"><\/span><b class="hm-name">([^<]*)<\/b>([^\n]*)/g)].map(m => [m[1], m[2], m[4]]);
 

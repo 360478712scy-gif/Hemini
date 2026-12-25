@@ -19,9 +19,11 @@ function heminiStageCore(post, next) {
 
   // ── 碎片 ── 几拨可以同时在画，画完就把画布缩成一个点，不占显存
   function Shards(c) {
-    let g = null, list = [], raf = 0, width = 0, height = 0, k = 1;
-    const loop = () => { raf = 0; g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, width, height); const now = clock(); list = list.filter(f => f(now)); if (list.length) raf = next(loop); else { c.width = c.height = 1; post({ t: 'shards-end' }); } };
-    function add(m, draw) { g ??= c.getContext('2d'); if (!list.length || width !== m.w || height !== m.h) { width = m.w; height = m.h; k = m.k; c.width = Math.round(width * k); c.height = Math.round(height * k); } list.push(draw); if (!raf) loop(); post({ t: 'lit', n: m.n }); }
+    let g = null, list = [], raf = 0, width = 0, height = 0, k = 1, last = 0, turn = 0, late = 0;
+    // 有些软件里的浏览器内核，后台线程画着画着就不再给下一帧了，碎片会停在半空。等不到就自己接着走；连着三次等不到，告诉前台换个地方画
+    const step = () => { const me = ++turn, go = by => { if (me !== turn) return; if (by) { if (++late === 3) post({ t: 'stuck' }); } else late = 0; loop(); }; next(() => go(false)); setTimeout(() => go(true), 240); return 1; };
+    const loop = () => { raf = 0; g.setTransform(k, 0, 0, k, 0, 0); g.clearRect(0, 0, width, height); const now = clock(); list = list.filter(f => f(now)); if (list.length) raf = step(); else { turn++; c.width = c.height = 1; post({ t: 'shards-end', n: last }); } };
+    function add(m, draw) { last = m.n; g ??= c.getContext('2d'); if (!list.length || width !== m.w || height !== m.h) { width = m.w; height = m.h; k = m.k; c.width = Math.round(width * k); c.height = Math.round(height * k); } list.push(draw); if (!raf) loop(); post({ t: 'lit', n: m.n }); }
     // 碎裂：把窗口的位置切成一片片三角，从关闭按钮那一角裂开，散成光
     function shatter(m) {
       const { rects, from, hoop, light } = m;
@@ -320,9 +322,11 @@ void main(){ vec2 p = gl_FragCoord.xy/k; p.y = size.y-p.y; float a = 0.; vec2 e 
 const heminiLayer = () => { let e = D.getElementById('hemini-layer'); if (!e) { e = D.createElement('div'); e.id = 'hemini-layer'; e.style.display = 'contents'; D.body.append(e); } return e; };
 const heminiStage = (() => {
   let send = null, worker = null, page = false, dead = false, age = 0, seq = 0, mark = null; const ears = new Set(), waits = new Map();
-  const hear = m => { if (m.t === 'pong') { clearTimeout(mark); mark = null; } else if (m.t === 'lit') { waits.get(m.n)?.(); waits.delete(m.n); } else if (m.t === 'oops') console.warn('Hemini 画面', m.msg); for (const f of [...ears]) f(m); };
+  const hear = m => { if (m.t === 'pong') { clearTimeout(mark); mark = null; } else if (m.t === 'lit') { waits.get(m.n)?.(); waits.delete(m.n); } else if (m.t === 'oops') console.warn('Hemini 画面', m.msg); else if (m.t === 'stuck') return stall('后台线程不出画面'); for (const f of [...ears]) f(m); };
   // 后台线程用不了：换成在页面里画，画布都重新给一遍
   function fall(why) { if (dead) return; dead = true; console.warn('Hemini 画面改在页面里画', why || ''); clearTimeout(mark); mark = null; try { worker?.terminate(); } catch { } worker = send = null; age++; for (const f of [...ears]) f({ t: 'again' }); }
+  // 画到一半没了动静：页面还开着的话，以后就不指望后台线程了
+  function stall(why) { if (!page && worker && !D.hidden) fall(why); }
   function port() {
     if (send) return send;
     if (!dead && typeof W.Worker === 'function' && typeof W.OffscreenCanvas === 'function' && W.HTMLCanvasElement.prototype.transferControlToOffscreen) try {
@@ -335,8 +339,9 @@ const heminiStage = (() => {
   function give(m, c) { const p = port(); if (page) return p({ ...m, canvas: c }); const o = c.transferControlToOffscreen(); p({ ...m, canvas: o }, [o]); }
   // 铺满整屏、盖在最上层、不挡操作的画布
   function sheet(t) { const c = D.createElement('canvas'); c.width = c.height = 1; c.setAttribute('aria-hidden', 'true'); c.setAttribute('popover', 'manual'); c.style.cssText = 'position:fixed;inset:0;z-index:2147483646;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;overflow:hidden;pointer-events:none'; heminiLayer().append(c); give({ t }, c); return { c, age }; }
-  const show = c => { try { if (c.matches(':popover-open')) c.hidePopover(); c.showPopover(); } catch { } }, hide = c => { try { if (c.matches(':popover-open')) c.hidePopover(); } catch { } };
-  return { give, sheet, show, hide, tell: (m, x) => port()(m, x), listen(f) { ears.add(f); return () => ears.delete(f); }, id: () => ++seq, get age() { return age; }, get inPage() { return page; },
+  // 老内核没有弹层，藏不住画布，所以连 display 一起关
+  const show = c => { c.style.display = ''; try { if (c.matches(':popover-open')) c.hidePopover(); c.showPopover(); } catch { } }, hide = c => { try { if (c.matches(':popover-open')) c.hidePopover(); } catch { } c.style.display = 'none'; };
+  return { give, sheet, show, hide, stall, tell: (m, x) => port()(m, x), listen(f) { ears.add(f); return () => ears.delete(f); }, id: () => ++seq, get age() { return age; }, get inPage() { return page; },
     // 等第一笔画上去；画面线程偶尔慢了也不干等
     lit: n => new Promise(r => { waits.set(n, r); setTimeout(() => { waits.delete(n); r(); }, 60); }),
     end() { clearTimeout(mark); mark = null; try { worker?.terminate(); } catch { } worker = send = null; age++; waits.clear(); } };

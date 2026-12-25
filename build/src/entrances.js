@@ -7,7 +7,7 @@ const heminiEntrances = (() => {
   const initial = { nav: true, wand: true, bar: true, float: false, top: false, x: 1, y: .62 };
   const state = { ...initial };
   const clamp = n => Math.min(1, Math.max(0, n));
-  let floatHost, topHost, drag, frame, watch, disposed = false, slash = false, ignoreClick = 0;
+  let floatHost, topHost, drag, letGo, frame, watch, disposed = false, slash = false, ignoreClick = 0;
   try {
     const saved = JSON.parse(W.localStorage.getItem(key) || 'null');
     for (const id of ids) if (typeof saved?.[id] === 'boolean') state[id] = saved[id];
@@ -89,33 +89,36 @@ const heminiEntrances = (() => {
     node.addEventListener('focusin', () => { if (btn.matches(':focus-visible')) hover(true); });
     node.addEventListener('focusout', () => hover(false));
     btn.addEventListener('click', e => { if (e.detail && W.performance.now() < ignoreClick) return; node.removeAttribute('data-open'); GO.panel.run(); });
+    // 拖的时候在整个窗口上跟着，不靠钮自己抓住指针：别的扩展截走一次信号，就会松手、丢掉位置。怎么结束都停在当前的地方，不退回去
+    btn.addEventListener('dragstart', e => e.preventDefault());
     btn.addEventListener('pointerdown', e => {
-      if (e.button !== 0 || e.isPrimary === false || drag) return;
+      if (e.button !== 0 || e.isPrimary === false) return;
+      if (drag) finish();
       ignoreClick = 0;
       const r = node.getBoundingClientRect();
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, old: [state.x, state.y], room: bounds(), moved: false };
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, room: bounds(), moved: false };
       try { btn.setPointerCapture(e.pointerId); } catch { }
+      W.addEventListener('pointermove', follow, true); for (const n of ENDS) W.addEventListener(n, end, true);
     });
-    btn.addEventListener('pointermove', e => {
+    const ENDS = ['pointerup', 'pointercancel'];
+    const follow = e => {
       if (!drag || drag.id !== e.pointerId) return;
+      if (e.pointerType === 'mouse' && !(e.buttons & 1)) return finish();      // 松手那一下没收到，下一次移动就知道了
       if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 7) return;
       drag.moved = true; node.removeAttribute('data-open');
       const { left, top, w, h } = drag.room;
       state.x = clamp((e.clientX - drag.dx - left) / w);
       state.y = clamp((e.clientY - drag.dy - top) / h);
       place(drag.room);
-    });
-    const end = e => {
-      if (!drag || drag.id !== e.pointerId) return;
-      if (drag.moved) {
-        ignoreClick = W.performance.now() + 550;
-        if (e.type !== 'pointerup') [state.x, state.y] = drag.old;
-        else save();
-      }
-      drag = null;
+    };
+    const finish = () => {
+      W.removeEventListener('pointermove', follow, true); for (const n of ENDS) W.removeEventListener(n, end, true);
+      const was = drag; drag = null; if (!was) return;
+      if (was.moved) { ignoreClick = W.performance.now() + 550; save(); }
       place();
     };
-    for (const name of ['pointercancel', 'pointerup', 'lostpointercapture']) btn.addEventListener(name, end);
+    const end = e => { if (drag && drag.id === e.pointerId) finish(); };
+    letGo = finish;
     btn.addEventListener('keydown', e => {
       const go = { ArrowLeft: [-.06, 0], ArrowRight: [.06, 0], ArrowUp: [0, -.06], ArrowDown: [0, .06] }[e.key];
       if (!go) return;
@@ -171,7 +174,7 @@ const heminiEntrances = (() => {
       if (!floatHost.isConnected) D.body.appendChild(floatHost);
       applyTheme(floatHost); place();
     } else if (floatHost) {
-      drag = null;
+      letGo?.();
       floatHost.remove(); floatHost = null;
     }
     const form = D.getElementById('send_form');
@@ -217,7 +220,7 @@ const heminiEntrances = (() => {
     // 魔法棒菜单是酒馆晚一点才造出来的
     let tries = 0; const late = W.setInterval(() => { if (disposed || ++tries > 40 || D.getElementById(SHOP_ITEM)) return W.clearInterval(late); dressWand(); }, 500);
     cleanupFns.push(() => {
-      disposed = true; W.clearInterval(late); navWatch?.disconnect();
+      disposed = true; letGo?.(); W.clearInterval(late); navWatch?.disconnect();
       for (const view of windows) view.removeEventListener('resize', resize);
       if (frame) W.cancelAnimationFrame(frame);
       watch?.observer.disconnect();

@@ -11,7 +11,7 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 const { cats: CATS, kinds: KINDS } = {"cats":["全部","文风","写作增强","故事玩法","阅读美化","功能扩展","整套方案"],"kinds":{"text":"提示词","regex":"正则","world":"世界书","css":"界面样式","script":"脚本","kit":"预设方案","pack":"组合包"}};
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const SHELF = 'hemini-workshop.json', FORMAT = 'hemini-workshop-shelf-1', CONFIG = path.join(os.homedir(), '.hemini-workshop.json');
 const CAT_ALIAS = { style: 1, craft: 2, play: 3, look: 4, tool: 5, kit: 6 }, LIMIT = { name: 30, author: 12, summary: 58, about: 400, content: 600000, sample: 1200, before: 800, changes: 80 }, TAGS = 8, TAG = 8, PARTS = 6, PART = 16, COVER = 4 * 1048576;
 const SITE = process.env.HEMINI_WORKSHOP || 'https://workshop.hemini.workers.dev', TERMS = 1, STATE = { live: '已上架', hold: '未通过检查', wait: '检查中', pulled: '已撤下' };

@@ -2,13 +2,13 @@
 
 任意尺度 · Gemini 全系列通用 SillyTavern OpenAI 预设（Pro / Flash / Thinking 均可，其他模型自行尝试）。
 
-- **当前版本** `v1.2.0`（设置面板 `v2.0`）
+- **当前版本** `v1.2.1`（设置面板 `v2.0`）
 - **前置依赖**：[酒馆助手（Tavern Helper / JS-Slash-Runner）](https://github.com/N0VI028/JS-Slash-Runner)
 
 ## 安装
 
-1. 下载预设文件 [`Hemini-1.2.0.json`](./Hemini-1.2.0.json)（点进文件后点右上角 **Download raw file**）。
-2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.0.json` 并启用。
+1. 下载预设文件 [`Hemini-1.2.1.json`](./Hemini-1.2.1.json)（点进文件后点右上角 **Download raw file**）。
+2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.1.json` 并启用。
 3. 按酒馆提示启用预设脚本和正则。第一次打开可以直接选主题和入口。魔法棒、底栏齿轮、悬浮按钮和输入框上方横条可以多选。也可以在输入框发送 `/hemini` 打开面板。
 
 ### 从旧版升级
@@ -75,6 +75,12 @@ node 工具通道修复/tests/check.mjs
 完整的隔离酒馆测试可运行 `HEMINI_TEST_TIMEOUT=1 node 工具通道修复/tests/check.mjs --all`。需要安装 Git、rsync、Chrome、Playwright、酒馆助手和 SPreset。升级测试会从本地完整 Git 历史读取旧版原件。若临时测试目录无法解析 Playwright 包，可通过 `PLAYWRIGHT_PATH` 指定其绝对路径。测试使用临时配置和模拟回复。
 
 ## 更新日志
+### v1.2.1（2026-12-25）
+- 修复开关窗口时玻璃碎片可能停留在屏幕上的问题。
+- 修复悬浮按钮在拖动中或松手后回到原位的问题。
+- 设置面板的碎片动画现在遵循酒馆的「减少动态效果」设置。
+- 配套的酒馆拓展包同步更新至 4.2.1：修复浅色界面下拉菜单选项无法看清的问题，并修正手机上的显示细节。
+
 ### v1.2.0（2026-12-25）
 - 重新设计设置面板，新增全息角色卡和实时预览，调整浅色主题配色。
 - 精简并重写默认写作规则，新增「现代白话」：现代与日常题材使用自然白话，外语角色卡减少翻译腔；「明快爽文」改为默认关闭。
