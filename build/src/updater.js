@@ -370,7 +370,7 @@ const updaterEngine = (() => {
     const wordId='hemini_word_count_2000';
     const localWord=localPrompts.find(p=>p?.identifier===wordId);
     const remoteWord=remotePrompts.find(p=>p?.identifier===wordId);
-    if (remoteWord && typeof localWord?.content==='string' && !HeminiAdvanced.factoryText(localWord))
+    if (remoteWord && typeof localWord?.content==='string' && !HeminiAdvanced.factoryText(localWord) && !HeminiWords.outdated(localWord.content))
       remoteWord.content=localWord.content;
     const customPrompts = [];
     for (const lp of localPrompts) {
@@ -906,7 +906,7 @@ const updaterEngine = (() => {
 
   function start() {
     watchImports();
-    Promise.resolve(consumeJustUpdatedToast()).catch(() => { }).then(() => dropGone()).then(() => settleName());      // 越早越好：改名会让酒馆助手把脚本重新加载一次，趁加载画面还盖着、或者刚更新完那一下，就看不出来
+    Promise.resolve(consumeJustUpdatedToast()).catch(() => { }).then(() => dropGone()).then(() => HeminiWords.heal(adapter.getST())).catch(err => console.warn('Hemini 更新篇幅条目', err)).then(() => settleName());      // 越早越好：改名会让酒馆助手把脚本重新加载一次，趁加载画面还盖着、或者刚更新完那一下，就看不出来
     bootTimer = setTimeout(() => {
       bootTimer = null;
       if (runtimeDisposed) return;

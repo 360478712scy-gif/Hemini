@@ -127,6 +127,8 @@ function mutate(d, cmd, arg, arg2) {
     case 'wordSize': {
       const size = WORD_SIZES.find(x => x[0] === arg);
       if (size) d.words = { min: String(size[2]), max: String(size[3]), gap: null };
+      else if (d.own) d.words = HeminiWords.read(d.own.content) || d.words;
+      d.own = null;
       return;
     }
     case 'wordLink': {
@@ -211,7 +213,7 @@ function handleAction(act, el) {
     },
   });
   if (!DRAFT_ACTS.has(cmd)) return;
-  if (cmd === 'wordSize' && arg === 'own') { ui.folds.add('words'); render(); detailEl.querySelector('[data-word=min]')?.focus(); return; }
+  if (cmd === 'wordSize' && arg === 'own') { if (draft.own) { remember(); mutate(draft, cmd, arg); changed(); } ui.folds.add('words'); render(); detailEl.querySelector('[data-word=min]')?.focus(); return; }
   if (cmd === 'wordSize') ui.folds.delete('words');
   if (cmd === 'cotonly' && draft.params.reasoning_effort !== 'min') ui.lastEffort = draft.params.reasoning_effort;
   if (cmd === 're') ui.lastEffort = arg;
@@ -315,7 +317,7 @@ function hint(el) {
   peekTimer = setTimeout(hidePeek, 4200);
 }
 function hidePeek() { clearTimeout(peekTimer); peekEl.hidden = true; }
-const narrowNow = () => !!W.matchMedia?.('(max-width: 760px) and (min-height: 481px)').matches;      // 横着的手机一屏放得下说明，不用从底下升
+const narrowNow = () => !!W.matchMedia?.('(max-width: 560px), (max-width: 760px) and (min-height: 481px)').matches;      // 横着的手机一屏放得下说明，不用从底下升
 
 function jump(page, key) {
   page = roomOf(page); if (!TABS.some(t => t.key === page)) return; ui.find = false; ui.side = false; ui.tab = page;
@@ -386,7 +388,7 @@ dlg.addEventListener('input', e => {
   const el = e.target, field = el?.dataset?.word;
   if (field && canEdit()) {
     remember('word');
-    HeminiWords.edit(draft.words, field, el.value, wordCap());
+    HeminiWords.edit(draft.words, field, el.value, wordCap()); draft.own = null;
     trouble = ''; touched = true;
     ui.folds.add('words');
     render();

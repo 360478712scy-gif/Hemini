@@ -151,7 +151,7 @@ dialog.hm-archive { width: min(760px, 94vw); height: min(86dvh, 700px); }
   .p-foot .seg-chip { padding-inline: 6px; }
   .p-foot .quiet { font-size: var(--fs-1); }
 }
-@media (max-height:480px) {
+@media (min-width: 561px) and (max-height:480px) {
   dialog.hm-sheet { --hh: 52px; max-height: calc(100dvh - 16px); }
   .hm-sheet .dialogue > header { height: var(--hh); }
   .hm-sheet .modal-foot { padding-block: 5px; }
@@ -185,7 +185,7 @@ dialog.hub .detail[data-more], dialog.hm-sheet .detail[data-more] {
 @media (max-width:720px) {
   dialog.hm-sheet:not(.hm-archive) { height: 92dvh; min-height: min(92dvh, 560px); }
 }
-@media (max-height:480px) {
+@media (min-width: 561px) and (max-height:480px) {
   dialog.hm-sheet:not(.hm-archive) { height: calc(100dvh - 16px); min-height: 0; }
 }
 

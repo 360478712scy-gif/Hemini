@@ -202,12 +202,14 @@ function closeConfirm() {
 }
 
 // ── 自动保存 ── 选完就算数，不用再点保存。连着改会并成一次写入，同一时刻只写一次。
-const copyState = s => ({ prompts: { ...s.prompts }, params: { ...s.params }, regexes: { ...s.regexes }, bdsmPref: s.bdsmPref, words: { ...s.words } });
+const copyState = s => ({ prompts: { ...s.prompts }, params: { ...s.params }, regexes: { ...s.regexes }, bdsmPref: s.bdsmPref, words: { ...s.words }, own: s.own ?? null });
+// 手改过的篇幅要交给面板时，等填的数字有效了再换，免得原来的内容先没了
+const ownMoves = s => !same(saved.own, s.own) && !(s.own === null && wordStatus(s).error);
 const canEdit = () => !!env?.isHemini && !!env.canWritePrompts;
 function pending() {
   if (!env || !saved || !draft || !canEdit()) return false;
   const diff = computeDiff(saved, draft, env);
-  return diff.count - (diff.wordsChanged && wordStatus().error ? 1 : 0) > 0;
+  return ownMoves(draft) || diff.count - (diff.wordsChanged && wordStatus().error ? 1 : 0) > 0;
 }
 function flush(quiet = false) {
   if (writeTimer) { clearTimeout(writeTimer); writeTimer = 0; }
@@ -223,6 +225,7 @@ function flush(quiet = false) {
         const res = inPreset ? await adapter.save(env, diff.prompts, diff.params, diff.regexes) : null;
         if (Object.keys(diff.regexes).length) nativeReasoningView.sync();
         heminiCompat.touched(diff.prompts, diff.regexes); heminiChatCss.sync(); heminiCast.sync();
+        if (ownMoves(next)) await HeminiWords.store(adapter.getST(), next.own); else next.own = saved.own;
         if (diff.wordsChanged) {
           const patch = HeminiWords.inspect(next.words, wordCap()).patch;
           if (patch) next.words = HeminiWords.fields(externalProtocol.setConfig(patch));
@@ -268,7 +271,7 @@ function remember(slot = '') { holo?.pop(.8);
   touched = true;
 }
 function restore(s) {
-  if (canEdit()) draft = copyState(s.draft);
+  if (canEdit()) draft = copyState('own' in s.draft ? s.draft : { ...s.draft, own: draft.own });
   if (s.protocol && !same(s.protocol, externalProtocol.getConfig())) {
     externalProtocol.setConfig(s.protocol);
     if (!HeminiWords.changed(saved.words, s.draft.words)) saved.words = { ...s.draft.words };
@@ -351,15 +354,22 @@ try {
   const shown = () => new Promise(r => { const go = () => { clearTimeout(t); setTimeout(r, 0); }, t = setTimeout(r, 160); W.requestAnimationFrame(go); });
   await shown(); if (aloft) { await Promise.race([aloft, new Promise(r => setTimeout(r, 400))]); await shown(); }      // 最后这一帧，是等画布重新升到窗的上面
   if (disposed) return;
+  await HeminiWords.heal(adapter.getST()).catch(err => console.warn('Hemini 更新篇幅条目', err));
+  if (disposed) return;
   env = await adapter.load();
   if (disposed) return;
-  const start = { prompts: env.prompts, params: env.params, regexes: env.regexes, bdsmPref: readBdsmPref(), words: HeminiWords.fields(externalProtocol?.getConfig()) };
+  const start = { prompts: env.prompts, params: env.params, regexes: env.regexes, bdsmPref: readBdsmPref(), words: HeminiWords.fields(externalProtocol?.getConfig()), own: env.kind === 'st' ? HeminiWords.own(adapter.getST()?.chatCompletionSettings) : null };
   saved = copyState(start);
   draft = copyState(start);
   opened = snapshot();
   sample = createSample(sideBody.appendChild(D.createElement('div')), { badge: () => summaryEngine.getBadge(), scroller: () => sideBody });
   if (W.ResizeObserver) {
-    sizeWatch = new W.ResizeObserver(() => { if (!disposed) settle(); });
+    // 手机弹出键盘，窗口一下子矮了：正在填的那一格滚到看得见的地方
+    let tall = W.innerHeight;
+    sizeWatch = new W.ResizeObserver(() => {
+      if (disposed) return; settle(); const shorter = W.innerHeight < tall; tall = W.innerHeight;
+      if (shorter && root.activeElement?.matches?.('input:not([type=range]), textarea')) W.requestAnimationFrame(() => root.activeElement?.scrollIntoView?.({ block: 'nearest' }));
+    });
     sizeWatch.observe(dlg);
     sizeWatch.observe(detailEl);
   }

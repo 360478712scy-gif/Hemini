@@ -1,5 +1,5 @@
 /* ── 手机横着 ── 高度只有三四百：左边一列圆钮、顶上一行搜索，其余全给作品 */
-@media (max-height: 480px) {
+@media (min-width: 561px) and (max-height: 480px) {
   dialog.mall { --cols: 4.6; --bw: 116px; --rail: calc(env(safe-area-inset-left) + 78px); --gut: max(16px, env(safe-area-inset-right)); --tag: 84px; --deep: 58px; } dialog.mall .in { padding: 62px var(--gut) 24px var(--rail); }
   dialog.mall .top { left: calc(env(safe-area-inset-left) + 70px); height: 52px; padding: 0 max(10px, env(safe-area-inset-right)) 0 8px; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; } dialog.mall .top .brand, dialog.mall .seek kbd { display: none; } dialog.mall .seek label { height: 38px; } dialog.mall .seek .glyph { top: 11px; } dialog.mall .seek input { font-size: 16px; } dialog.mall .tools { padding-right: 46px; } dialog.mall .x { right: max(10px, env(safe-area-inset-right)); top: 7px; width: 38px; min-height: 38px; }
   dialog.mall .rail { left: 0; right: auto; top: 0; bottom: 0; width: calc(env(safe-area-inset-left) + 70px); padding: 4px 0 4px env(safe-area-inset-left); box-sizing: border-box; transform: none; display: grid; align-content: center; justify-items: center; gap: 4px; background: linear-gradient(90deg, rgba(var(--fog), .92), rgba(var(--fog), .5) 74%, transparent); border: 0; } dialog.mall .orb { width: 66px; gap: 2px; } dialog.mall .orb-i { width: 38px; height: 38px; } dialog.mall .orb-i .glyph { width: 18px; height: 18px; } dialog.mall .orb-t { font-size: 12px; line-height: 1.25; letter-spacing: .02em; white-space: nowrap; } dialog.mall .orb:not(:last-child)::after { display: none; }
@@ -11,5 +11,5 @@
   dialog.mall .write { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; } dialog.mall .wr-c { display: none; } dialog.mall .wr-a, dialog.mall .wr-b { padding: 16px; }
   dialog.mall .hm-toast { bottom: 16px; }
 }
-@media (max-height: 345px) { dialog.mall .rail { gap: 2px; } dialog.mall .orb-i { width: 31px; height: 31px; } dialog.mall .orb-i .glyph { width: 15px; height: 15px; } dialog.mall .orb-t { font-size: 11px; line-height: 1.15; } dialog.mall .hero { --bw: min(112px, 34dvh); } dialog.mall .h-say h2 { font-size: 25px; } dialog.mall .h-a button { min-height: 38px; } }
-@media (max-height: 280px) { dialog.mall .orb-t { display: none; } }
+@media (min-width: 561px) and (max-height: 345px) { dialog.mall .rail { gap: 2px; } dialog.mall .orb-i { width: 31px; height: 31px; } dialog.mall .orb-i .glyph { width: 15px; height: 15px; } dialog.mall .orb-t { font-size: 11px; line-height: 1.15; } dialog.mall .hero { --bw: min(112px, 34dvh); } dialog.mall .h-say h2 { font-size: 25px; } dialog.mall .h-a button { min-height: 38px; } }
+@media (min-width: 561px) and (max-height: 280px) { dialog.mall .orb-t { display: none; } }

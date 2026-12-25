@@ -70,6 +70,32 @@ const HeminiWords = (() => {
 - 仅计正式小说正文（不含思维链、时间栏、选项与卡片变量/状态块），目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，临近 ${fmt(max)} 字在自然交互节点收尾。
 - 宁短勿水、不凑字数：遇到简短输入、轻量交互或慢节奏场面，写清本轮新变化即可利落收尾，${own ? '篇幅可靠近下限' : '篇幅可自然低于下限'}。`;
   }
+  // 出厂原文有过好几版。旧版原文不是玩家改的，换成现在这一版；真改过的留着，由玩家决定要不要交给面板
+  const stock = () => '<length_target>\n' + render() + '\n</length_target>';
+  const PAST = new Set(['425.1669652446.63108662','395.2640084443.2940390317','327.3904418837.828366883']);      // 1.0.1～1.1.2、1.1.3～1.1.4、1.1.5
+  const tidy = s => String(s ?? '').replace(/\r\n?/g,'\n').trim();
+  const outdated = s => PAST.has(heminiStamp(tidy(s))), entry = x => x?.prompts?.find?.(p => p?.identifier === id);
+  function own(settings) {
+    const p = entry(settings);
+    if (typeof p?.content !== 'string' || p.injection_position !== 1 && (tidy(p.content) === stock() || outdated(p.content))) return null;
+    return {content:p.content,injection_position:p.injection_position ?? 0};
+  }
+  // 手改的内容里若还写着范围，照着读出来，换成面板控制时数字不丢
+  function read(text) {
+    const m = /(\d[\d,]*)\s*[～~\-—–到至]+\s*(\d[\d,]*)\s*字/.exec(String(text ?? '').normalize('NFKC')), min = digits(m?.[1]), max = digits(m?.[2]);
+    return valid(min) && valid(max) && max >= min && max <= ceiling() ? {min:String(min),max:String(max),gap:null} : null;
+  }
+  // 只动这一条：酒馆正在用的一份，和存着的那份预设
+  async function write(ctx,change) {
+    const oai = ctx?.chatCompletionSettings, pm = ctx?.getPresetManager?.('openai'), name = pm?.getSelectedPresetName?.(), kept = name && pm.getCompletionPresetByName?.(name);
+    const put = x => { const p = entry(x), to = p && change(p); if (!to || p.content === to.content && (p.injection_position ?? 0) === to.injection_position) return false; Object.assign(p,to); return true; };
+    const live = put(oai), stored = put(kept);
+    if (stored) await pm.savePreset(name,kept,{skipUpdate:true});
+    if (live) ctx.saveSettingsDebounced?.();
+    return live || stored;
+  }
+  const store = (ctx,mine) => write(ctx,() => mine || {content:stock(),injection_position:0});
+  const heal = ctx => write(ctx,p => p.injection_position !== 1 && typeof p.content === 'string' && outdated(p.content) ? {content:stock(),injection_position:p.injection_position ?? 0} : null);
   // 普通正文仍可带可选工具。强制工具或结构化任务保留各自的输出协议。
   function acceptsText(data) {
     return data.json_schema == null && data.responseSchema == null &&
@@ -127,5 +153,5 @@ const HeminiWords = (() => {
     if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
       ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
   }
-  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, acceptsText, captureMerged, identifyMerged, apply };
+  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, stock, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
 })();

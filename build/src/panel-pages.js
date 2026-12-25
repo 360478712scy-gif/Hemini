@@ -42,10 +42,11 @@ function wordRangeUnavailable() {
   const cfg = externalProtocol?.getConfig();
   const settings = adapter.getST()?.chatCompletionSettings;
   const rule = settings?.prompts?.find?.(p => p?.identifier === id);
-  const original = typeof rule?.content === 'string' && rule.injection_position !== 1 &&
-    HeminiAdvanced.catalog(settings, { [id]:true }, '', new Set()).get(rule.content.trim()) === rule;
+  // 内容是出厂的、却认不出来：多半是有一条一模一样的，发送时分不清该改哪条
+  const twin = typeof rule?.content === 'string' && !HeminiWords.own(settings) && settings.prompts.filter(p => p?.content?.trim?.() === rule.content.trim()).length > 1;
   return !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ? '当前环境使用预设默认篇幅，约 2,000 字。' :
-    !original ? '篇幅条目已手动修改，此处不再调整。' :
+    !rule ? '当前预设中没有篇幅条目，由模型决定长度。' :
+    twin ? '存在内容相同的另一条提示词，删除重复的一条后可在此调整。' :
     cfg?.mode === 'off' ? '「消息整理」为「原生」时使用预设默认篇幅，约 2,000 字。' : '';
 }
 function wordRow(lock) {
@@ -53,15 +54,16 @@ function wordRow(lock) {
   const flip = toggleSwitch('prompt|' + id, on, titleOf('words'), lock);
   if (!on || blocked) return row('words', flip, { desc: on ? blocked : '当前不限制长度，由模型决定。' });
   const info = wordStatus(), cap = wordCap(), lo = Number(draft.words.min), hi = Number(draft.words.max);
-  const size = WORD_SIZES.find(([, , a, b]) => a === lo && b === hi)?.[0] || 'own';
-  const own = size === 'own' || ui.folds.has('words'), linked = draft.words.gap != null;
+  // 在提示词管理里手改过的：照样给出几档，选了就改由面板控制
+  const mine = draft.own, size = mine ? '' : WORD_SIZES.find(([, , a, b]) => a === lo && b === hi)?.[0] || 'own';
+  const own = !mine && (size === 'own' || ui.folds.has('words')), linked = draft.words.gap != null;
   const chips = WORD_SIZES.map(([key, name, a, b]) => '<button type="button" class="seg-chip" role="radio" aria-checked="' + (!own && size === key) + '" data-act="wordSize|' + key + '"' +
-    (lock || b > cap ? ' disabled' : '') + (size === key ? '' : ' tabindex="-1"') + ' data-name="' + name + '"><b>' + (Math.round((a + b) / 200) * 100).toLocaleString('zh-CN') + '</b><span>' + name + '</span></button>').join('') +
+    (lock || b > cap ? ' disabled' : '') + (size === key || mine && key === 'short' ? '' : ' tabindex="-1"') + ' data-name="' + name + '"><b>' + (Math.round((a + b) / 200) * 100).toLocaleString('zh-CN') + '</b><span>' + name + '</span></button>').join('') +
     '<button type="button" class="seg-chip" role="radio" aria-checked="' + own + '" data-act="wordSize|own"' + (lock ? ' disabled' : '') + (own ? '' : ' tabindex="-1"') + ' data-name="自定义"><b' + (size === 'own' && !info.error ? ' class="long">' + lo + '～' + hi : '>···') + '</b><span>自定义</span></button>';
   const field = (key, label) => '<label><span>' + label + '</span><input type="text" inputmode="numeric" autocomplete="off" data-word="' + key + '" aria-label="正文' + label +
     '" aria-describedby="word-hint" value="' + esc(draft.words[key]) + '" aria-invalid="' + (!!info.error && info.field === key) + '"' + (lock ? ' disabled' : '') + '><span>字</span></label>';
   return '<div class="set-row stack flip" data-setting="words">' + copyOf('words') + '<span class="corner">' + flip + '</span><div class="pick"><div class="sizes" role="radiogroup" aria-label="' + esc(titleOf('words')) + '">' + chips + '</div>' +
-    (own ? '<div class="word-range"><div class="word-fields">' + field('min', '下限') + '<i aria-hidden="true">到</i>' + field('max', '上限') + '</div>' +
+    (mine ? '<p class="picked">当前使用在提示词管理中修改过的内容。选择任意一档后改由面板控制，可点击「撤销」还原。</p>' : own ? '<div class="word-range"><div class="word-fields">' + field('min', '下限') + '<i aria-hidden="true">到</i>' + field('max', '上限') + '</div>' +
       '<p id="word-hint" role="status" class="picked' + (info.error ? ' bad' : '') + '">' + esc(info.error || '目标约 ' + Math.round((lo + hi) / 2 / 10) * 10 + ' 字。当前最大输出长度下，最多可填 ' + cap.toLocaleString('zh-CN') + '。') + '</p>' +
       '<div class="row-acts"><button type="button" class="tick" role="checkbox" data-act="wordLink" aria-checked="' + linked + '"' + (lock || (!linked && info.error) ? ' disabled' : '') + '>上下限联动</button></div></div>' : '<p class="picked">每条回复 ' + lo.toLocaleString('zh-CN') + ' 到 ' + hi.toLocaleString('zh-CN') + ' 字，手机阅读约 ' + Math.max(1, Math.round((lo + hi) / 800)) + ' 屏。</p>') +
     '</div></div>';
@@ -230,7 +232,7 @@ function sampleState(d = draft) {
   return {
     name: personaName(), style: getStyle(p), agency, pace, agencyName: AGENCY_ITEMS.find(x => x.id === agency)?.label, paceName: PACE_ITEMS.find(x => x.id === pace)?.label,
     lang: getLang(p), draftShow: getDraftShow(d.regexes), pov: getPovMode(p), echo: !!p.hemini_echo_player, dual: !!p.hemini_pov_dual, dialogue: !!p.hemini_high_dialogue, natural: !!p.craft_anti_cliche_kinematics, diction: !!p.hemini_modern_diction, persona: !!p.craft_character_stance_speech,
-    words: !p[HeminiWords.id] ? null : wordRangeUnavailable() || !info.patch ? [1700, 2400] : [info.patch.wordMin, info.patch.wordMax],
+    words: !p[HeminiWords.id] ? null : d.own ? (w => w ? [+w.min, +w.max] : [1700, 2400])(HeminiWords.read(d.own.content)) : wordRangeUnavailable() || !info.patch ? [1700, 2400] : [info.patch.wordMin, info.patch.wordMax],
     clock: !!p.addon_scene_clock, slate: !!p.hemini_slate_cot, slateShow: getCotDisplay(d.regexes) === 'hide' ? 'hide' : 'fold', mind: getMindMode(p) === 'multi' ? 'end' : getMindMode(p), options: !!p.addon_guided_options,
     level, bdsm: level === 3 ? !!p.hemini_r18_bdsm : !!d.bdsmPref,
     rx: { styles: on('013'), clock: on('016'), slate: on('006'), columns: on('015'), options: on('003'), prose: on('014'), faces: !!p.addon_speaker_mark && on('025'), end: on('009'), inline: on('010'), veil: on('011') },
