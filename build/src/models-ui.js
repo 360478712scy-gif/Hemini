@@ -1,38 +1,20 @@
-// 只有用户主动点击时打开外部页面。说明和助理提示词无需读取编辑器、地址或任何聊天内容。
-function modelResources(compact = false) {
-  const tourCopy = GUIDE_TEXT;
-  const link = (label, url) => '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="' +
-    url + '">' + esc(label) + ' <span aria-hidden="true">↗</span></a>';
-  const steps = (key,title,items) => '<details class="agent-preview model-manual" data-manual="'+key+'"><summary>' +
-    esc(title) + '</summary><ol>' + items.map(x=>'<li>'+esc(x)+'</li>').join('') + '</ol></details>';
-  const instructions = compact ? '' :
-    steps('local',tourCopy.localManual,[tourCopy.localOne,tourCopy.localTwo,tourCopy.localThree]) +
-    steps('cloud',tourCopy.cloudManual,[tourCopy.cloudOne,tourCopy.cloudTwo,tourCopy.cloudThree]);
-  return '<div class="model-help">' + instructions + '<div class="model-sources">' +
-    '<div><b>' + esc(tourCopy.download) + '</b>' + link(tourCopy.linkEmb,'https://huggingface.co/BAAI/bge-m3') +
-    link(tourCopy.linkRank,'https://huggingface.co/BAAI/bge-reranker-v2-m3') + '</div>' +
-    '<div><b>' + esc(tourCopy.cloud) + '</b>' + link(tourCopy.platform,'https://www.siliconflow.cn/models/BAAI%2Fbge-m3') +
-    link(tourCopy.getKey,'https://cloud.siliconflow.cn/account/ak') + '</div></div>' +
-    '<p class="p-note">' + esc(tourCopy.manual) + '</p>' +
-    '<div class="agent-tools"><button type="button" class="quiet" data-agent="copy">' + esc(tourCopy.agent) +
-    '</button><span data-agent-msg role="status"></span></div><details class="agent-preview"><summary>' + esc(tourCopy.viewAgent) +
-    '</summary><textarea readonly spellcheck="false" rows="6" aria-label="' + esc(tourCopy.agent) + '">' +
-    esc(tourCopy.agentPrompt) + '</textarea></details></div>';
-}
+// 只有玩家主动点击时才打开外部页面。复制提示词不读取编辑器、地址或任何聊天内容。
+const LOCAL_SEARCH = 'http://127.0.0.1:17331', SILICON = 'https://api.siliconflow.cn';
 async function copyModelPrompt(b) {
-  const area = b.closest('.model-help'), label = area.querySelector('[data-agent-msg]');
+  const area = b.closest('.detail'), label = area.querySelector('[data-agent-msg]');
   try {
     await W.navigator.clipboard.writeText(GUIDE_TEXT.agentPrompt);
-    label.textContent = GUIDE_TEXT.copied;
+    label.textContent = GUIDE_TEXT.mwCopied;
   } catch {
     if (!area.isConnected) return;
-    const text = area.querySelector('textarea');
+    const text = area.querySelector('.agent-preview textarea');
     text.closest('details').open = true;
-    text.focus(); text.select(); text.setSelectionRange(0,text.value.length);
+    text.focus(); text.select(); text.setSelectionRange(0, text.value.length);
     label.textContent = GUIDE_TEXT.select;
   }
 }
-// 检索连接单独建草稿。只在点保存时替换运行中的连接，密钥不进入 HTML 或诊断快照。
+// 按意思找旧事：挑一种接法，跟着两步做完。测通了就自动接上，有旧卷就顺手编好目录。
+// 检索连接单独建草稿，只在接上或保存时替换运行中的连接，密钥不进入 HTML 或诊断快照。
 function createModelUI(model, refresh) {
   let host, root, release, restore, indexing = false;
   function close() {
@@ -40,7 +22,7 @@ function createModelUI(model, refresh) {
     if (indexing) model.cancel('build');
     model.cancel('test');
     const d = root.querySelector('dialog');
-    if (d?.open) d.close();
+    if (d?.open) { heminiForm.unsheet(d); d.close(); }
     host.remove(); release?.(); restore?.();
     host = root = release = restore = null;
     indexing = false;
@@ -50,92 +32,91 @@ function createModelUI(model, refresh) {
     restore = sheetReturnFocus();
     host = D.createElement('div'); host.id = 'hemini-models-host';
     release = sheetTheme(host);
-    root = host.attachShadow({mode:'open'});
+    root = host.attachShadow({ mode: 'open' });
     const style = D.createElement('style');
     style.textContent = WINDOW_CSS;
-    const dialog = D.createElement('dialog');
+    const dialog = D.createElement('dialog'), T = GUIDE_TEXT, start = model.editor();
     dialog.className = 'hm-sheet lab-models';
-    dialog.setAttribute('aria-labelledby','models-title');
-    const start = model.editor();
-    const tourCopy = GUIDE_TEXT;
-    const preset = (id,label) => '<button type="button" class="quiet" data-model="' + id +
-      '" aria-pressed="false">' + esc(label) + '</button>';
-    const checkbox = (key, checked, text) => '<button type="button" class="sw-btn' + (checked ? ' active' : '') +
-      '" role="switch" aria-label="' + esc(text) + '" data-model-toggle="' + key + '" aria-checked="' + checked +
-      '"><span class="sw-knob" aria-hidden="true"></span></button>';
-    const card = (kind, api, route) => {
-      const current = start[kind];
-      const field = (key, title, value, hint, type = 'text') =>
-        '<label class="lab-input"><span>' + title + '</span><input type="' + type + '" autocomplete="off" spellcheck="false" autocapitalize="none" data-connection="' +
-          kind + '-' + key + '" value="' + esc(value) + '" placeholder="' + esc(hint) + '"></label>';
-      return '<section class="lab-connection"><div class="set-row"><div class="set-copy"><span class="set-title"><b>' +
-        esc(titleOf(kind)) + '</b></span><small>' + esc(hintOf(kind)) + '</small></div>' +
-        checkbox(kind, current.on, titleOf(kind)) + '</div>' +
-        '<div class="lab-inputs">' + field('url', api + ' 兼容地址', current.url, 'https://…' + route, 'url') +
-        field('model', '模型名', current.model, '填写服务提供的名称') +
-        field('key', '密钥', '', current.key ? '已填写 · 仅本页' : '本地服务可留空', 'password') + '</div>' +
-        '<div class="lab-connection-tail"><span role="status" data-response="' + kind + '"></span>' +
-          '<button type="button" class="quiet" data-test="' + kind + '">测试连接</button></div></section>';
-    };
-    dialog.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2 tabindex="-1" id="models-title">检索模型</h2></div>' +
-      '<button type="button" class="close-btn" data-model="close" aria-label="关闭">×</button></header><main class="detail">' +
-      '<p class="p-note">' + esc(tourCopy.explain) + '</p>' +
-      '<div class="model-choices" role="group" aria-label="' + esc(tourCopy.way) + '">' + preset('bge',tourCopy.local) +
-      preset('cloud',tourCopy.cloud) + preset('local',tourCopy.light) + '</div><p class="p-note" data-model-tip>' + esc(hintOf('directOnly')) + '</p>' +
-      '<p class="lab-notice">' + esc(hintOf('privacy')) + '</p>' + modelResources() +
-      '<p class="p-note">' + esc(tourCopy.secretTip) + '</p>' +
-      card('embed','OpenAI','/v1/embeddings') + card('rank','Cohere','/v2/rerank') +
-      '<p class="p-note" data-rank-help hidden>' + esc(tourCopy.helpStep) + '</p>' +
-      '<div class="set-row"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf('publicCards')) +
-        '</b></span><small>' + esc(hintOf('publicCards')) + '</small></div>' +
-        checkbox('cards',start.cards,titleOf('publicCards')) + '</div>' +
-      '<div class="set-row stack-sm"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf('index')) +
-      '</b></span><small>' + esc(hintOf('index')) + '</small>' +
-      '<small id="mem-count"></small></div><button class="plain" data-model="index" type="button">建立索引</button></div>' +
-      '<p class="p-note">' + esc(hintOf('enabledHere')) + '</p></main>' +
-      '<footer class="modal-foot"><span id="models-msg" role="status"></span><div class="foot-acts">' +
-        '<button class="quiet" type="button" data-model="clear">断开并清空</button>' +
-        '<button class="primary" data-model="save" type="button">保存连接</button></div></footer></div>';
-    root.append(style, dialog); D.body.appendChild(host);
-    const find = selector => dialog.querySelector(selector);
-    const field = (kind, key) => find('[data-connection="' + kind + '-' + key + '"]');
+    dialog.setAttribute('aria-labelledby', 'models-title');
+    const checkbox = (key, on, text) => '<button type="button" class="sw-btn' + (on ? ' active' : '') + '" role="switch" aria-label="' + esc(text) + '" data-model-toggle="' + key + '" aria-checked="' + on + '"><span class="sw-knob" aria-hidden="true"></span></button>';
+    const link = (label, url) => '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="' + url + '">' + esc(label) + ' <span aria-hidden="true">↗</span></a>';
+    const field = (kind, key, title, value, hint, type = 'text') => '<label class="lab-input"><span>' + title + '</span><input type="' + type + '" autocomplete="off" spellcheck="false" autocapitalize="none" data-connection="' + kind + '-' + key + '" value="' + esc(value) + '" placeholder="' + esc(hint) + '"></label>';
+    const way = (id, name, hint) => '<button type="button" class="mw-way" role="radio" data-model="' + id + '" aria-checked="false"><i class="o" aria-hidden="true"></i><b>' + esc(name) + '</b><small>' + esc(hint) + '</small></button>';
+    const list = items => '<ol>' + items.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol>', keyHint = kind => start[kind].key ? '已填写 · 仅本页' : T.mwKeyHint;
+    const setRow = (key, control) => '<div class="set-row"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) + '</b></span><small>' + esc(hintOf(key)) + '</small></div>' + control + '</div>';
+    dialog.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2 tabindex="-1" id="models-title">' + esc(titleOf('semantic')) + '</h2></div><button type="button" class="close-btn" data-model="close" aria-label="关闭">×</button></header><main class="detail mw">' +
+      '<p class="mw-lead">' + esc(T.mwLead) + '</p>' +
+      '<div class="mw-ways" role="radiogroup" aria-label="' + esc(T.way) + '">' + way('bge', T.mwWayLocalName, T.mwWayLocalHint) + way('cloud', T.mwWayCloudName, T.mwWayCloudHint) + way('own', T.mwWayOwnName, T.mwWayOwnHint) + '</div>' +
+      '<div class="mw-steps" hidden>' +
+        '<section class="mw-step"><i>1</i><div>' +
+          '<div data-for="bge"><h3>' + esc(T.mwLocalOneTitle) + '</h3><p>' + esc(T.mwLocalOneText) + '</p><div class="agent-tools"><button type="button" class="primary" data-agent="copy">' + esc(T.mwCopyPrompt) + '</button><span data-agent-msg role="status"></span></div>' +
+            '<details class="agent-preview"><summary>' + esc(T.mwViewPrompt) + '</summary><textarea readonly spellcheck="false" rows="6" aria-label="' + esc(T.mwCopyPrompt) + '">' + esc(T.agentPrompt) + '</textarea></details>' +
+            '<details class="model-manual" data-manual="local"><summary>' + esc(T.mwManualFold) + '</summary>' + list([T.localOne, T.localTwo, T.localThree]) + '<p class="mw-links">' + link(T.linkEmb, 'https://huggingface.co/BAAI/bge-m3') + link(T.linkRank, 'https://huggingface.co/BAAI/bge-reranker-v2-m3') + '</p></details></div>' +
+          '<div data-for="cloud"><h3>' + esc(T.mwCloudOneTitle) + '</h3><p>' + esc(T.mwCloudOneText) + '</p><p class="mw-links">' + link(T.platform, 'https://www.siliconflow.cn/models/BAAI%2Fbge-m3') + link(T.getKey, 'https://cloud.siliconflow.cn/account/ak') + '</p></div>' +
+          '<div data-for="own"><h3>' + esc(T.mwWayOwnName) + '</h3><div class="lab-inputs">' + field('embed', 'url', 'OpenAI 兼容地址', start.embed.url, 'https://…/v1/embeddings', 'url') + field('embed', 'model', '模型名', start.embed.model, '填写服务提供的名称') + '</div><div data-key-own></div></div>' +
+        '</div></section>' +
+        '<section class="mw-step"><i>2</i><div>' +
+          '<div data-for="bge"><h3>' + esc(T.mwLocalTwoTitle) + '</h3><p>' + esc(T.mwLocalTwoText) + '</p></div>' +
+          '<div data-for="cloud"><h3>' + esc(T.mwCloudTwoTitle) + '</h3><p>' + esc(T.mwCloudTwoText) + '</p><div data-key-cloud></div></div>' +
+          '<div data-for="own"><h3>' + esc(T.mwOwnTwoTitle) + '</h3></div>' +
+          '<p class="lab-notice"></p><div class="mw-join"><button type="button" class="primary" data-test="embed" data-join>' + esc(T.mwTestJoin) + '</button><span role="status" data-response="embed"></span></div>' +
+        '</div></section>' +
+      '</div>' +
+      '<section class="mw-done" hidden><i aria-hidden="true"></i><div><h3>' + esc(T.mwDoneTitle) + '</h3><p data-done-text></p><p id="mem-count"></p></div></section>' +
+      '<details class="fold mw-more"><summary><span>' + esc(T.mwMoreFold) + '</span></summary><div class="fold-body">' +
+        '<p class="p-note">' + esc(T.mwRankNote) + '</p>' + setRow('rank', checkbox('rank', start.rank.on, titleOf('rank'))) +
+        '<div class="lab-inputs">' + field('rank', 'url', 'Cohere 兼容地址', start.rank.url, 'https://…/v2/rerank', 'url') + field('rank', 'model', '模型名', start.rank.model, '填写服务提供的名称') + field('rank', 'key', '密钥', '', keyHint('rank'), 'password') + '</div>' +
+        '<div class="lab-connection-tail"><span role="status" data-response="rank"></span><button type="button" class="quiet" data-test="rank">测试连接</button></div><p class="p-note" data-rank-help hidden>' + esc(T.helpStep) + '</p>' +
+        setRow('embed', checkbox('embed', start.embed.on, titleOf('embed'))) + setRow('publicCards', checkbox('cards', start.cards, titleOf('publicCards'))) +
+        setRow('index', '<button class="plain" data-model="index" type="button">建立索引</button>') +
+        '<div class="set-row"><div class="set-copy"><small>' + esc(T.lightNote) + '</small></div><button type="button" class="quiet" data-model="local">' + esc(T.light) + '</button></div>' +
+      '</div></details>' +
+      '</main><footer class="modal-foot"><span id="models-msg" role="status"></span><div class="foot-acts"><button class="quiet" type="button" data-model="clear">断开并清空</button><button class="plain" data-model="save" type="button">保存连接</button><button class="primary" data-model="done" type="button" hidden>' + esc(T.mwFinish) + '</button></div></footer></div>';
+    root.append(style, dialog); heminiLayer().appendChild(host);
+    const find = selector => dialog.querySelector(selector), all = selector => [...dialog.querySelectorAll(selector)];
+    // 密钥只有一个输入框，跟着接法走
+    const keyBox = D.createElement('div'); keyBox.innerHTML = field('embed', 'key', '密钥', '', keyHint('embed'), 'password');
+    const input = (kind, key) => kind === 'embed' && key === 'key' ? keyBox.querySelector('input') : find('[data-connection="' + kind + '-' + key + '"]');
     const checked = key => find('[data-model-toggle="' + key + '"]').getAttribute('aria-checked') === 'true';
-    const index = find('[data-model="index"]'), msg = find('#models-msg'), count = find('#mem-count');
+    const flip = (key, on) => { const b = find('[data-model-toggle="' + key + '"]'); b.setAttribute('aria-checked', String(on)); b.classList.toggle('active', on); };
+    const index = find('[data-model="index"]'), msg = find('#models-msg'), count = find('#mem-count'), steps = find('.mw-steps'), done = find('.mw-done');
     // 窗口打开后换聊天时由协议层关闭，不能把下一张卡的档案送进上次任务。
     const pool = () => summaryEngine.getMemoryPlan(adapter.getST())?.pool || [];
-    const silicon = 'https://api.siliconflow.cn';
-    function service(url) {
-      try { return new URL(url).origin; } catch { return ''; }
+    const service = url => { try { return new URL(url).origin; } catch { return ''; } };
+    let dirty = false, kind_ = '';
+    function show(name) {
+      kind_ = name; steps.hidden = !name; dialog.dataset.way = name;
+      for (const b of all('.mw-way')) b.setAttribute('aria-checked', String(b.dataset.model === name));
+      find(name === 'own' ? '[data-key-own]' : '[data-key-cloud]').append(keyBox);
+      for (const x of all('[data-for]')) x.hidden = x.dataset.for !== name; find('[data-response="embed"]').textContent = ''; foot();
+    }
+    // 测通就自动接上，单独的「保存连接」只留给自己填和加排序的时候
+    const foot = () => { find('[data-model="save"]').hidden = !done.hidden || !(kind_ === 'own' || find('.mw-more').open); };
+    function joined(on) {
+      done.hidden = !on; steps.hidden = on || !kind_; find('.mw-ways').hidden = find('.mw-lead').hidden = on;
+      find('[data-model="done"]').hidden = !on; foot(); find('[data-model="clear"]').hidden = !on && !model.editor().embed.url;
+      if (on) find('[data-done-text]').textContent = service(input('embed', 'url').value) === SILICON ? T.mwDoneTextCloud : T.mwDoneText;
     }
     function missingSecret(data, kind) {
-      if (data.key.trim() || service(data.url) !== silicon) return false;
-      const key = field(kind,'key');
-      msg.textContent = tourCopy.wrongKey;
-      find('[data-response="' + kind + '"]').textContent = tourCopy.wrongKey;
-      key.focus();
+      if (data.key.trim() || service(data.url) !== SILICON) return false;
+      const say = T.wrongKey; msg.textContent = say; find('[data-response="' + kind + '"]').textContent = say;
+      input(kind, 'key').focus();
       return true;
     }
-    let dirty = false;
     function status() {
       const n = pool().length, state = model.state();
-      const enabled = ['embed','rank'].filter(checked);
-      const origins = enabled.map(kind => service(field(kind,'url').value));
-      const local = origins.length && origins.every(x => x === 'http://127.0.0.1:17331');
-      const cloud = origins.length && origins.every(x => x === silicon);
-      find('.lab-notice').textContent = cloud ? tourCopy.cloudNote : hintOf(local ? 'localPrivate' : 'privacy');
-      find('[data-rank-help]').hidden = !local || enabled.length !== 2;
+      const origins = ['embed', 'rank'].filter(checked).map(kind => service(input(kind, 'url').value));
+      const local = origins.length && origins.every(x => x === LOCAL_SEARCH), cloud = origins.length && origins.every(x => x === SILICON);
+      find('.lab-notice').textContent = cloud ? T.cloudNote : hintOf(local ? 'localPrivate' : 'privacy');
+      find('[data-rank-help]').hidden = !local || origins.length !== 2;
       index.disabled = !indexing && (!state.embed || !n || dirty);
       index.textContent = indexing ? '停止' : '建立索引';
-      count.textContent = indexing ? '正在建立索引…' : dirty ? '保存连接后可建立索引。' :
-        !state.embed ? '启用向量召回并保存连接后可用。' : !n ? '暂无需要检索的旧卷。' :
-          '可检索 ' + n + ' 卷，已缓存 ' + state.size + ' 条向量。';
+      count.textContent = indexing ? '正在建立索引…' : dirty ? '保存连接后可建立索引。' : !state.embed ? '启用向量召回并保存连接后可用。' : !n ? '暂无需要检索的旧卷。' : '可检索 ' + n + ' 卷，已缓存 ' + state.size + ' 条向量。';
     }
     function values() {
       const entry = kind => {
-        const current = model.editor()[kind], url = field(kind,'url').value.trim();
-        const secret = field(kind,'key').value;
-        return { on: checked(kind), url, model: field(kind,'model').value.trim(),
-          key: secret || (url === current.url && !field(kind,'key').dataset.reset ? current.key : '') };
+        const current = model.editor()[kind], url = input(kind, 'url').value.trim(), secret = input(kind, 'key').value;
+        return { on: checked(kind), url, model: input(kind, 'model').value.trim(), key: secret || (url === current.url && !input(kind, 'key').dataset.reset ? current.key : '') };
       };
       return { embed: entry('embed'), rank: entry('rank'), cards: checked('cards') };
     }
@@ -144,98 +125,73 @@ function createModelUI(model, refresh) {
       const key = e?.target?.dataset?.connection;
       if (key) find('[data-response="' + key.split('-')[0] + '"]').textContent = '';
       if (key?.endsWith('-key')) e.target.dataset.reset = '1';
-      if (key?.endsWith('-url')) {
-        const input = field(key.split('-')[0], 'key');
-        input.value = ''; input.placeholder = '本地服务可留空'; input.dataset.reset = '1';
-      }
-      if (key && !key.endsWith('-key')) {
-        for (const option of dialog.querySelectorAll('.model-choices button')) option.setAttribute('aria-pressed','false');
-        find('[data-model-tip]').textContent = hintOf('directOnly');
-      }
+      if (key?.endsWith('-url')) { const box = input(key.split('-')[0], 'key'); box.value = ''; box.placeholder = '本地服务可留空'; box.dataset.reset = '1'; }
       msg.textContent = '有修改待保存'; status();
     }
+    function pick(action) {
+      model.cancel('test');
+      const legacy = action === 'local', cloud = action === 'cloud', endpoint = cloud ? SILICON : LOCAL_SEARCH;
+      for (const [kind, name] of [['embed', legacy ? 'bge-base-zh-v1.5' : 'BAAI/bge-m3'], ['rank', legacy ? 'mmarco-mMiniLMv2' : 'BAAI/bge-reranker-v2-m3']]) {
+        const url = input(kind, 'url'); url.value = endpoint + (legacy ? '' : kind === 'embed' ? '/v1/embeddings' : '/v1/rerank'); edited({ target: url });
+        input(kind, 'model').value = name; if (cloud) input(kind, 'key').placeholder = T.mwKeyHint;
+        flip(kind, legacy || kind === 'embed'); find('[data-response="' + kind + '"]').textContent = '';
+      }
+      show(legacy ? 'own' : action); msg.textContent = ''; status();
+    }
+    function save() {
+      try {
+        const data = values();
+        for (const kind of ['embed', 'rank']) if (!data[kind].on) data[kind].key = ''; else if (missingSecret(data[kind], kind)) return false;
+        const stored = model.configure(data);
+        for (const kind of ['embed', 'rank']) {
+          const endpoint = model.editor()[kind], secret = input(kind, 'key'); input(kind, 'url').value = endpoint.url;
+          secret.value = ''; delete secret.dataset.reset; secret.placeholder = endpoint.key ? '已填写 · 仅本页' : service(endpoint.url) === SILICON ? T.mwKeyHint : '本地服务可留空';
+        }
+        msg.textContent = stored ? '已保存' : '本页已生效'; dirty = false; status(); refresh(); return true;
+      } catch { msg.textContent = '请核对 HTTPS 地址和模型名。本机可用 HTTP。'; return false; }
+    }
+    async function runIndex() {
+      if (indexing) { model.cancel('build'); return; }
+      indexing = true; status();
+      try {
+        const size = await model.build(pool(), (n, total) => { count.textContent = '已整理 ' + n + ' / ' + total; });
+        msg.textContent = size == null ? '已停止' : '索引已更新';
+      } catch (error) { msg.textContent = error.message === 'cancel' ? '已停止' : '已保留完成的部分，请检查连接。'; }
+      finally { if (host?.shadowRoot === dialog.getRootNode()) { indexing = false; status(); refresh(); } }
+    }
+    async function tryIt(b, kind) {
+      const reply = find('[data-response="' + kind + '"]'), join = b.hasAttribute('data-join'), attempt = values();
+      if (join) flip('embed', true);
+      if (missingSecret(attempt[kind], kind)) return;
+      const same = () => host?.shadowRoot === dialog.getRootNode() && ['url', 'model', 'key'].every(k => attempt[kind][k] === values()[kind][k]);
+      b.disabled = true; reply.textContent = T.mwTesting; reply.removeAttribute('data-bad');
+      try {
+        const n = await model.test(attempt, kind);
+        if (!same()) return;
+        reply.textContent = kind === 'embed' ? '已连接 · ' + n + ' 维' : '已连接 · 返回 ' + n + ' 条';
+        if (join && save()) { joined(true); find('[data-model="done"]').focus({ preventScroll: true }); if (pool().length) runIndex(); }
+      } catch { if (same()) { reply.dataset.bad = ''; reply.textContent = kind === 'rank' ? hintOf('vectorError') : kind_ === 'bge' ? T.mwFailLocal : kind_ === 'cloud' ? T.mwFailCloud : T.mwFailOwn; } }
+      finally { b.disabled = false; }
+    }
+    find('.mw-more').addEventListener('toggle', foot);
     dialog.addEventListener('input', edited);
     dialog.addEventListener('cancel', e => { e.preventDefault(); close(); });
-    dialog.addEventListener('click', async e => {
+    dialog.addEventListener('click', e => {
       if (e.target === dialog) return close();
       const b = e.target.closest('button'); if (!b || b.disabled) return;
       if (b.dataset.agent === 'copy') return copyModelPrompt(b);
-      const k = b.dataset.modelToggle, action = b.dataset.model, test = b.dataset.test;
-      if (k) {
-        const on = !checked(k); b.setAttribute('aria-checked', String(on)); b.classList.toggle('active',on);
-        edited(); return;
-      }
-      if (test) {
-        const reply = find('[data-response="' + test + '"]');
-        const attempt = values();
-        if (missingSecret(attempt[test],test)) return;
-        const same = () => ['url','model','key'].every(k => attempt[test][k] === values()[test][k]);
-        b.disabled = true; reply.textContent = '测试中…';
-        try {
-          const n = await model.test(attempt, test);
-          if (same()) reply.textContent = test === 'embed' ? '已连接 · ' + n + ' 维' : '已连接 · 返回 ' + n + ' 条';
-        } catch { if (same()) reply.textContent = hintOf('vectorError'); }
-        finally { b.disabled = false; }
-        return;
-      }
-      if (action === 'close') return close();
-      if (['local','bge','cloud'].includes(action)) {
-        model.cancel('test');
-        const legacy = action === 'local', cloud = action === 'cloud';
-        const endpoint = cloud ? silicon : 'http://127.0.0.1:17331';
-        for (const [kind,name] of [['embed',legacy?'bge-base-zh-v1.5':'BAAI/bge-m3'],
-          ['rank',legacy?'mmarco-mMiniLMv2':'BAAI/bge-reranker-v2-m3']]) {
-          const url = field(kind,'url');
-          url.value = endpoint + (legacy ? '' : kind === 'embed' ? '/v1/embeddings' : '/v1/rerank');
-          edited({target:url});
-          field(kind,'model').value = name;
-          if (cloud) field(kind,'key').placeholder = 'API Key';
-          const toggle = find('[data-model-toggle="' + kind + '"]');
-          const enabled = legacy || kind === 'embed';
-          toggle.setAttribute('aria-checked',String(enabled));
-          toggle.classList.toggle('active',enabled);
-          find('[data-response="' + kind + '"]').textContent = '';
-        }
-        b.setAttribute('aria-pressed','true');
-        find('[data-model-tip]').textContent = cloud ? hintOf('directOnly') : legacy ? tourCopy.lightNote : tourCopy.localNote;
-        msg.textContent = cloud ? tourCopy.cloudReady : tourCopy.localReady;
-        status();
-        return;
-      }
-      if (action === 'clear') {
-        model.configure({}); model.clear();
-        refresh(); close(); return;
-      }
-      if (action === 'save') {
-        try {
-          const data = values();
-          for (const kind of ['embed','rank']) {
-            if (!data[kind].on) data[kind].key = '';
-            else if (missingSecret(data[kind],kind)) return;
-          }
-          const stored = model.configure(data);
-          for (const kind of ['embed','rank']) {
-            const endpoint = model.editor()[kind], secret = field(kind,'key');
-            field(kind,'url').value = endpoint.url;
-            secret.value = ''; delete secret.dataset.reset;
-            secret.placeholder = endpoint.key ? '已填写 · 仅本页' : service(endpoint.url) === silicon ? 'API Key' : '本地服务可留空';
-          }
-          msg.textContent = stored ? '已保存' : '本页已生效'; dirty = false;
-          status(); refresh();
-        } catch { msg.textContent = '请核对 HTTPS 地址和模型名。本机可用 HTTP。'; }
-        return;
-      }
-      if (action === 'index') {
-        if (indexing) { model.cancel('build'); return; }
-        indexing = true; status();
-        try {
-          const size = await model.build(pool(), (n, total) => { count.textContent = '已整理 ' + n + ' / ' + total; });
-          msg.textContent = size == null ? '已停止' : '索引已更新';
-        } catch (error) { msg.textContent = error.message === 'cancel' ? '已停止' : '已保留完成的部分，请检查连接。'; }
-        finally { if (host?.shadowRoot === dialog.getRootNode()) { indexing = false; status(); refresh(); } }
-      }
+      const k = b.dataset.modelToggle, action = b.dataset.model;
+      if (k) { flip(k, !checked(k)); edited(); return; }
+      if (b.dataset.test) return tryIt(b, b.dataset.test);
+      if (action === 'close' || action === 'done') return close();
+      if (['local', 'bge', 'cloud'].includes(action)) return pick(action);
+      if (action === 'own') { show('own'); flip('embed', true); input('embed', 'url').focus(); status(); return; }
+      if (action === 'clear') { model.configure({}); model.clear(); refresh(); close(); return; }
+      if (action === 'save') return void save();
+      if (action === 'index') return void runIndex();
     });
-    status(); dialog.showModal(); watchHeminiScroll(dialog); find('h2').focus({preventScroll:true});
+    const from = service(start.embed.url); show(!start.embed.url ? '' : from === LOCAL_SEARCH ? 'bge' : from === SILICON ? 'cloud' : 'own');
+    status(); joined(start.embed.on); heminiForm.sheet(dialog); watchHeminiScroll(dialog); find('h2').focus({ preventScroll: true });
   }
   return { open, close };
 }

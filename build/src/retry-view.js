@@ -5,7 +5,7 @@ const HeminiRetryCopy = Object.freeze({
     notice:'仅收到一条服务提示', empty:'未返回任何正文内容', connection:'连接或内容接收未完成',
     timeout:'等待自动重试已超时', budget:'剩余时间不足以再次重试',
     mixed:'起初{first}，最终{last}', attempts:'已为你自动重试{n}次', next:'你可以稍后重新生成本轮回复',
-    details:'查看诊断详情', log:'导出报错日志', original:'查看原回复',
+    details:'查看诊断详情', log:'导出错误日志', original:'查看原回复',
 });
 function createRetryView(ctxNow) {
   const copy=HeminiRetryCopy;

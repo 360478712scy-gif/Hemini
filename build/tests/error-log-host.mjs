@@ -68,10 +68,10 @@ export async function testErrorLog({ page, errors, shots }) {
   const notice = page.locator('#chat .last_mes [data-hemini-diagnosis]');
   assert.match(await notice.innerText(), /已为你自动重试5次/);
   if (shots) await page.screenshot({ path: path.join(shots, '日志-重试到顶.png') });
-  const [file] = await Promise.all([page.waitForEvent('download'), notice.getByRole('button', { name: '导出报错日志' }).click()]);
-  assert.match(file.suggestedFilename(), /^Hemini报错日志_\d{4}-\d{4}_模型道歉或拒答\.txt$/);
+  const [file] = await Promise.all([page.waitForEvent('download'), notice.getByRole('button', { name: '导出错误日志' }).click()]);
+  assert.match(file.suggestedFilename(), /^Hemini错误日志_\d{4}-\d{4}_模型道歉或拒答\.txt$/);
   const text = fs.readFileSync(await file.path(), 'utf8');
-  for (const part of ['问题：模型道歉或拒答', 'Hemini：1.1', '酒馆：SillyTavern', '酒馆助手：', '【第 6 次请求，共 6 次】', no, '── 原始返回 ──', '── 发送的内容 ──', '继续往下写。', '写进聊天的内容']) assert(text.includes(part), '导出文件缺少 ' + part);
+  for (const part of ['问题：模型道歉或拒答', 'Hemini：' + JSON.parse(fs.readFileSync(new URL('../version.json', import.meta.url), 'utf8')).version, '酒馆：SillyTavern', '酒馆助手：', '【第 6 次请求，共 6 次】', no, '── 原始返回 ──', '── 发送的内容 ──', '继续往下写。', '写进聊天的内容']) assert(text.includes(part), '导出文件缺少 ' + part);
   assert(!/ey[A-Z]|sk-[a-z0-9]{12}/.test(text));
   if (shots) fs.writeFileSync(path.join(shots, '日志样例.txt'), text);
   console.log('重试到顶后只提示一次，一键导出的文件含结论、环境、六次请求和完整输入输出，' + Math.round(text.length / 1024) + ' KB。');

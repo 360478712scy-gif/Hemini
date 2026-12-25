@@ -1,29 +1,40 @@
-:host{all:initial;--paper:#141b1d;--ink:#ece7da;--brass:#dba85c;--rule:#b9c6bb44;color-scheme:dark}
-:host(.light-ink){--paper:#f6f1e6;--ink:#27231c;--brass:#7d5010;--rule:#6657304f;color-scheme:light}
+/* 悬浮钮和输入框上面那条线。颜色来自 language.json */
+:host{all:initial;/*@LANG night*/--paper:rgba(17,20,24,.88);--halo:rgba(3,10,13,.9);--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.3,1.5,.5,1);color-scheme:dark}
+:host(.light-ink){/*@LANG day*/--paper:rgba(248,251,253,.94);--halo:rgba(255,255,255,.95);color-scheme:light}
 :host(#hemini-entry-top){display:block;position:relative;flex:0 0 auto;width:100%;box-sizing:border-box;margin:0;isolation:isolate}
-:host(#hemini-entry-float){display:block;position:fixed;z-index:2900;top:var(--hm-top,60vh);width:46px;height:52px;user-select:none;-webkit-user-select:none}
-:host([data-side=left]){left:env(safe-area-inset-left,0px)}
-:host([data-side=right]){right:env(safe-area-inset-right,0px)}
-button{border:0;background:transparent;font:500 15px/1 system-ui,sans-serif;display:flex;align-items:center;justify-content:center;cursor:pointer;box-sizing:border-box;padding:0;color:var(--ink);width:100%;-webkit-tap-highlight-color:transparent}
+/* 能拖到任何地方，所以要在酒馆的顶栏和两侧面板（3005）、浮城的顶栏图标（3010）上面，不然拖过去就压在底下拿不回来了 */
+:host(#hemini-entry-float){--size:58px;display:block;position:fixed;z-index:3012;left:max(env(safe-area-inset-left,0px),min(var(--hm-left,100vw),100vw - var(--size) - env(safe-area-inset-right,0px)));top:max(env(safe-area-inset-top,0px),min(var(--hm-top,60vh),100vh - 52px - env(safe-area-inset-bottom,0px)));width:var(--size);height:52px;user-select:none;-webkit-user-select:none}
+button{position:relative;border:0;background:transparent;font:500 14px/1 "Hemini Num","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;cursor:pointer;box-sizing:border-box;padding:0;color:var(--ink);-webkit-tap-highlight-color:transparent}
 button:focus-visible{outline:2px solid var(--brass);outline-offset:-2px}
-button span{display:inline-flex;align-items:center;justify-content:center;gap:7px;box-sizing:border-box;color:var(--ink);background:var(--paper);border:1px solid var(--rule)}
-svg{width:19px;height:19px;color:var(--brass);flex-shrink:0}
-.top{height:33px;gap:8px}
-.top span{height:100%;padding-inline:17px;letter-spacing:.14em;border-block-color:transparent}
-.top b{font:500 16px Georgia,"Songti SC",serif}
-.top::before,.top::after{content:"";height:5px;flex:1;border-bottom:1px solid var(--rule);background:repeating-linear-gradient(90deg,var(--rule) 0 1px,transparent 1px 11px);mask-image:linear-gradient(90deg,transparent,black)}
+svg{width:18px;height:18px;flex-shrink:0;color:var(--brass);transition:color .12s}
+/* 一根细线贯通左右，正中两扇小门 */
+.top{display:flex;align-items:center;gap:10px;height:34px}
+.top::before,.top::after{content:"";height:1px;flex:1;background:linear-gradient(90deg,transparent,var(--edge))}
 .top::after{transform:scaleX(-1)}
-.float{height:100%;touch-action:none;cursor:grab}
-.float span{width:100%;height:100%;box-shadow:0 5px 14px #0002}
-.float svg{width:26px;height:26px}
+.top button{height:100%;display:flex;align-items:center}
+.top span{display:inline-flex;align-items:center;gap:8px;height:28px;padding-inline:14px;box-sizing:border-box;background:linear-gradient(var(--fill),var(--fill)) 0 0/0% 100% no-repeat,var(--paper);box-shadow:inset 0 0 0 1px var(--edge);transition:background-size .3s var(--ease),color .12s}
+.top b{font:560 13.5px/1 "Hemini Num","PingFang SC",system-ui,sans-serif;letter-spacing:.06em}
+/* 悬浮的那颗：外面套一圈会转的刻度，和投影盘是同一种东西 */
+.float{display:flex;align-items:center;justify-content:center;width:100%;height:100%;touch-action:none;cursor:grab;z-index:1}
+.float span{position:relative;display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:var(--paper);box-shadow:inset 0 0 0 1.5px var(--edge),0 8px 20px -6px rgba(0,0,0,.5);transition:background-color .18s,box-shadow .2s,transform .4s var(--spring)}
+.float span::before{content:"";position:absolute;inset:4px;border-radius:50%;background:repeating-conic-gradient(rgb(var(--hoop)) 0 2.4deg,transparent 2.4deg 10deg);-webkit-mask:radial-gradient(closest-side,transparent calc(100% - 3.4px),#000 calc(100% - 2.8px));mask:radial-gradient(closest-side,transparent calc(100% - 3.4px),#000 calc(100% - 2.8px));opacity:.5;transition:opacity .2s;animation:turn 36s linear infinite}
+@keyframes turn{to{transform:rotate(1turn)}}
+.float svg{width:21px;height:21px}
 .float:active{cursor:grabbing}
-:host([data-side=left]) span{border-left:3px solid var(--brass)}
-:host([data-side=right]) span{border-right:3px solid var(--brass)}
-@media(hover:hover){button:hover span{border-color:var(--brass);color:var(--brass)}}
-@media(max-width:720px),(pointer:coarse){
-  .top{height:44px}.top span{height:31px}
-  :host(#hemini-entry-float){width:44px}
-  :host([data-side=left]) .float{justify-content:flex-start}
-  :host([data-side=right]) .float{justify-content:flex-end}
-  .float span{width:25px}.float svg{width:17px;height:17px}
+/* 垂下来的一串：从那颗钮往屏幕里侧长，靠下的时候往上长 */
+.chain{position:absolute;top:58px;left:50%;width:58px;margin-left:-29px;pointer-events:none;visibility:hidden;transition:visibility 0s .22s} :host([data-low]) .chain{top:auto;bottom:58px;display:flex;flex-direction:column-reverse}
+.chain>i{position:absolute;left:50%;top:-8px;bottom:23px;width:1px;background:linear-gradient(rgb(var(--hoop)),rgba(var(--hoop),.25));transform:scaleY(0);transform-origin:50% 0;transition:transform .24s var(--ease)} :host([data-low]) .chain>i{top:23px;bottom:-8px;transform-origin:50% 100%;background:linear-gradient(rgba(var(--hoop),.25),rgb(var(--hoop)))}
+.chain button{display:grid;place-items:center;width:58px;height:54px;opacity:0;transform:translateY(-16px) scale(.6);transition:opacity .14s,transform .2s} :host([data-low]) .chain button{transform:translateY(16px) scale(.6)}
+.chain button>span{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;background:var(--paper);box-shadow:inset 0 0 0 1.5px var(--edge),0 8px 18px -8px rgba(0,0,0,.6);transition:background-color .16s,box-shadow .2s}
+.float b,.chain b{position:absolute;top:50%;padding:6px 12px 7px;font:540 13.5px/1.2 "Hemini Num","PingFang SC",system-ui,sans-serif;letter-spacing:.05em;white-space:nowrap;color:var(--ink);background:var(--pop);box-shadow:inset 0 0 0 1px var(--edge),0 10px 24px -8px rgba(0,0,0,.5);transform:translateY(-50%)} :host([data-side=right]) :is(.float,.chain) b{right:60px} :host([data-side=left]) :is(.float,.chain) b{left:60px} .float b{opacity:0;pointer-events:none;transition:opacity .16s} :host([data-open]) .float b{opacity:1}
+:host([data-open]) .chain{pointer-events:auto;visibility:visible;transition:none} :host([data-open]) .chain>i{transform:none} :host([data-open]) .chain button{opacity:1;transform:none;transition:opacity .16s calc(var(--n)*45ms),transform .42s var(--spring) calc(var(--n)*45ms)} :host([data-open]) .float span{box-shadow:inset 0 0 0 1.5px var(--fill),0 0 0 5px rgba(var(--hoop),.18)}
+@media(hover:hover){
+  .top button:hover span{color:var(--on-fill);background-size:100% 100%,auto}.top button:hover svg{color:var(--on-fill)}
+  .float:hover span,.chain button:hover>span{background:var(--fill);box-shadow:0 0 0 5px rgba(var(--hoop),.24)}.float:hover svg,.chain button:hover svg{color:var(--on-fill)}.float:hover span::before{opacity:0}.float:hover b,.chain button:hover b{color:var(--brass)}
 }
+@media(max-width:720px),(pointer:coarse){
+  .top{height:44px}.top span{height:34px}
+  :host(#hemini-entry-float){--size:50px}
+  .float span{width:38px;height:38px}.float svg{width:18px;height:18px}
+}
+@media(prefers-reduced-motion:reduce){.float span::before{animation:none}.chain button,.chain>i,.top span{transition:none!important}}

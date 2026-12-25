@@ -1,8 +1,9 @@
 // 行动选项只在最后一条角色消息上增强。酒馆已经渲染出的只读文字是降级路径。
 // 面板模板在构建时固定，绝不把聊天正文拼到 HTML、脚本、属性或选择器里。
+const OPTIONS_HTML = /* @options-view */"";
 function mountHeminiOptions(source, raw, live) {
   const key = 'hemini-option-mode';
-  const stamps = { send: '已发送', replace: '已填入', append: '已追加' };
+  const stamps = { send: '已发送', fill: '已填入' };
   const kinds = ['稳妥', '博弈', '大胆'];
   const clean = value => value.replace(/\x60{3}(?:html)?|~{3}/gi, '')
     .replace(/<br\s*\/?>/gi, ' ').replace(/<[^<>]*>/g, '').replace(/\s+/g, ' ').trim();
@@ -13,16 +14,17 @@ function mountHeminiOptions(source, raw, live) {
   if (!items.length || items.length > 24 || items.some(s => s.length > 1024)) return;
 
   const host = D.createElement('div'), root = host.attachShadow({ mode: 'open' });
-  host.setAttribute('data-hemini-deck', '');
+  host.setAttribute('data-hemini-deck', ''); host.classList.toggle('light-ink', heminiTone.light);
+  const untone = heminiTone.watch(light => host.classList.toggle('light-ink', light));
   const template = D.createElement('template');
-  template.innerHTML = /* @options-view */"";
+  template.innerHTML = OPTIONS_HTML;
   root.appendChild(template.content.cloneNode(true));
   const deck = root.querySelector('.deck'), list = root.querySelector('.list'), note = root.querySelector('.note');
   const modes = [...root.querySelectorAll('.mode')];
   let mode = 'send', sent = false, resize, frame;
   try {
     const stored = W.localStorage.getItem(key);
-    if (Object.hasOwn(stamps, stored)) mode = stored;
+    if (/^(fill|replace|append)$/.test(stored)) mode = 'fill';      // 以前分“填入”和“追加”，现在合成一种
   } catch { }
   function sync() {
     for (const button of modes) {
@@ -53,11 +55,12 @@ function mountHeminiOptions(source, raw, live) {
     if (!ta || ta.disabled || ta.readOnly) return say('输入框暂不可用，可以手动复制这条选项。', true);
     const cur = ta.value;
     if (mode === 'send') {
-      if (cur.trim()) return say('已保留输入框里的草稿。可以选择「追加」或「填入」。');
+      if (cur.trim()) return say('输入框中有未发送的内容。可选择「填入」，插入到光标处。');
       if (!send || send.disabled || D.getElementById('mes_stop')?.offsetParent) return say('请等本轮结束后再发送。');
       if (/^\s*\/|[{]{2}|<%/.test(text)) return say('选项里有命令或模板，请先填入并检查。', true);
     }
-    const next = mode === 'append' ? cur + (cur && !cur.endsWith('\n') ? '\n' : '') + text : text;
+    // 填入：插在光标那里，选中了一段就换掉那一段
+    const from = mode === 'send' ? 0 : ta.selectionStart ?? cur.length, to = mode === 'send' ? cur.length : ta.selectionEnd ?? from, next = cur.slice(0, from) + text + cur.slice(to);
     ta.value = next;
     for (const name of ['input', 'change']) ta.dispatchEvent(new W.Event(name, { bubbles: true }));
     if (ta.value !== next || !live()) return;
@@ -67,8 +70,8 @@ function mountHeminiOptions(source, raw, live) {
     }
     fitText();
     if (mode !== 'send') {
-      ta.focus();
-      say(mode === 'append' ? '已接在输入框末尾。' : '已填入，可以改完再发。');
+      ta.focus(); ta.setSelectionRange(from + text.length, from + text.length);
+      say('已填入，可以修改后再发送。');
       return;
     }
     sent = true;
@@ -115,7 +118,7 @@ function mountHeminiOptions(source, raw, live) {
   });
   source.after(host);
   const restore = () => {
-    resize?.disconnect();
+    untone(); resize?.disconnect();
     if (frame) W.cancelAnimationFrame(frame);
     host.remove();
     source.hidden = false;
@@ -132,13 +135,19 @@ function mountHeminiOptions(source, raw, live) {
       });
       resize.observe(deck);
     }
-    return { host, restore };
+    return { host, restore, items };
   } catch { restore(); }
 }
 
 (() => {
   let mounted, pending, observer;
-  const release = () => { mounted?.restore(); mounted = null; };
+  // 发出下一条以后，这一层就成了旧楼层。酒馆不会重画它，这里照旧楼层的样子把选项收成一行；删掉后面的消息、又回到最后时再展开
+  function foldPast({ source, items }) {
+    const chat = adapter.getST()?.chat, id = Number(source.closest('.mes')?.getAttribute('mesid')); if (!source.isConnected || !(id < chat?.length - 1) || source.nextElementSibling?.hasAttribute('data-hm-fold')) return;
+    const box = D.createElement('details'), sum = D.createElement('summary'), list = D.createElement('div'); box.className = 'custom-hm-past'; box.setAttribute('data-hm-fold', ''); sum.className = 'custom-hm-past-sum'; sum.textContent = '当时的选项'; list.className = 'custom-hm-past-list';
+    for (const t of items) { const o = D.createElement('option'); o.textContent = t; list.append(o); } box.append(sum, list); source.hidden = true; source.after(box);
+  }
+  const release = () => { const old = mounted; mounted = null; if (!old) return; old.restore(); try { foldPast(old); } catch { } };
   const available = ctx => !runtimeDisposed && ctx?.mainApi === 'openai' &&
     CORE_SIGNATURE_IDS.every(id => ctx.chatCompletionSettings?.prompts?.some(p => p?.identifier === id));
   const optionSelector = '.custom-hm-options[data-hemini-options="1"]';
@@ -295,7 +304,7 @@ function mountHeminiOptions(source, raw, live) {
       const source = !mirror ? original : copies.length === 1 && copies[0].textContent === original.textContent ? copies[0] : null;
       if (!source || source.closest('pre,code,details,[data-hemini-deck]')) return release();
       if (mounted?.source === source && mounted.host.isConnected && mounted.live()) return;
-      release();
+      release(); source.parentElement?.querySelector(':scope > [data-hm-fold]')?.remove();
       const live = () => {
         const current = adapter.getST();
         return available(current) && current.chat === chat && chat.length === id + 1 && chat[id] === m &&

@@ -1,3 +1,8 @@
+function heminiPgBaseModel(model) {
+  const found = /^(?:抗截断-|假流式-)?(pg-gemini-[\w.-]+)$/i.exec(String(model || '').trim());
+  return found ? found[1].toLowerCase() : '';
+}
+
 // 所有改变排布、外部格式或产生额外调用的功能均需单独启用。
 const HeminiAdvanced = (() => {
   const originals = /* @own-text */{};
@@ -61,10 +66,12 @@ const HeminiAdvanced = (() => {
 
   // 只允许整组移动经过对照的出厂排列。正文标记留在最后，历史内的深度规则不挪位置。
   // 即使某个自定义条目恰好长得一样，只要归属、字段、顺序或边界不吻合，整轮保留原样。
-  const fixedOrder = ['hemini_word_count_2000', 'hemini_agency_semi', 'hemini_echo_player',
-    'hemini_pace_normal', 'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'style_1_bright_shuangwen',
-    'addon_guided_options', 'addon_scene_clock', 'hemini_slate_cot'];
+  const everyFixed = ['hemini_word_count_2000', 'hemini_agency_semi', 'hemini_echo_player',
+    'hemini_pace_normal', 'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'hemini_modern_diction', 'style_1_bright_shuangwen',
+    'addon_guided_options', 'addon_scene_clock', 'addon_speaker_mark', 'hemini_slate_cot'];
   function prefix(rows, data, report) {
+    // 人物头像可以关掉；明快爽文现在默认关着，从旧版升上来的可能还开着。这一轮没有哪一条，就按没有它的排列对
+    const fixedOrder = everyFixed.filter(id => !['addon_speaker_mark', 'style_1_bright_shuangwen'].includes(id) || rows.some(r => r.owner === id));
     if (data.custom_prompt_post_processing || data.stream !== true ||
         !Number.isFinite(data.max_tokens) || data.max_tokens < 8192 || data.stop?.length ||
         !['normal', 'swipe', 'regenerate'].includes(report.type) || rows.at(-1)?.owner !== 'hemini_dynamic_guard') return rows;

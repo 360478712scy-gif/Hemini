@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { opening, submission, worldText } from './form-history.mjs';
+import { panelSteps } from './panel-steps.mjs';
 export async function testForms({page, calls, inspect, generate, respond, useHelper, compare}) {
   assert(useHelper);
   const state=()=>page.evaluate(()=>{
@@ -13,18 +14,13 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   });
   const open=target=>page.evaluate(t=>window.__heminiPanelRuntime.getProtocol().open(t),target);
   const btn=key=>page.locator('#hemini-protocol-host [data-p="'+key+'"]');
-  const control=key=>page.locator('#hemini-settings-host [data-act="'+key+'"]');
-  const tools=async()=>{
-    await page.evaluate(()=>window.__heminiPanelRuntime.open());
-    await control('tab|tools').click();
-  };
-  const form=control('protocol|flag|toolForms');
+  const panel=panelSteps(page), tools=()=>panel.open('engine'), form=panel.inList('protocol|flag|toolForms');
   const init=await setupForm(page);
   await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().setConfig({toolSession:false}));
   await tools();assert(await form.isEnabled());
   assert.equal(init.toolForms,true,'新安装默认识别符合条件的开场表单');
   assert((await inspect()).config.toolForms);
-  await control('close').click();
+  await panel.close();
   const verify=(packet,r)=>{
     const items=packet.messages, index=items.findIndex(m=>m.tool_calls?.[0]?.function?.name==='soliumbra_reply');
     assert(index>0,JSON.stringify([r?.channel,items.map(m=>[m.role,m.content?.length])]));
@@ -143,7 +139,7 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   await page.evaluate(async()=>{await SillyTavern.getContext().reloadCurrentChat()});
   const reloaded=await state();assert.equal(reloaded.first,opening);assert.equal(reloaded.player,submission);
   assert.equal(reloaded.last,'她递来一份菜单。');assert.equal(reloaded.len,5);
-  await tools();await form.click();assert(!(await inspect()).config.toolForms);await control('close').click();
+  await tools();await form.click();assert(!(await inspect()).config.toolForms);await panel.close();
   const resetOpening=()=>page.evaluate(async()=>{
     const c=SillyTavern.getContext();c.chat.splice(1);await c.saveChat();await c.reloadCurrentChat();
   });
@@ -151,7 +147,7 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   respond('普通发送。');const off=await generate(submission,true);
   assert(!off.channel.form);assert(calls.at(-1).messages.some(m=>m.content===submission&&m.role==='user'));
   assert.equal((await state()).last,'普通发送。');
-  await tools();await form.click();await control('close').click();
+  await tools();await form.click();await panel.close();
   await resetOpening();respond('普通聊天。');
   const plain=await generate('只打个招呼。',true);
   assert(!plain.channel.form);assert(calls.at(-1).messages.some(m=>m.role==='user'&&m.content==='只打个招呼。'));
@@ -392,19 +388,18 @@ export async function testSession({page,calls,inspect,generate,respond,useHelper
   assert(useHelper);
   const init=await setupForm(page);
   assert(init.toolSession && !init.toolHistory);
-  const action=k=>page.locator('#hemini-settings-host [data-act="'+k+'"]').click({timeout:5000});
+  const panel=panelSteps(page);
   await page.setViewportSize({width:390,height:844});
-  await page.evaluate(()=>window.__heminiPanelRuntime.open());
-  await action('tab|tools'); await action('protocol|flag|toolSession');
+  await panel.open('engine'); await panel.flip('protocol|flag|toolSession');
   assert(!(await inspect()).config.toolSession);
-  await action('protocol|flag|toolSession');
+  await panel.flip('protocol|flag|toolSession');
   assert((await inspect()).config.toolSession);
-  const row=page.locator('#hm-detail [data-setting="toolSession"]');
+  const row=panel.row('toolSession');
   await row.evaluate(e=>e.scrollIntoView({block:'center'}));
   await page.waitForTimeout(380);
   assert(await row.evaluate(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth));
   if (process.env.HEMINI_SHOTS) await page.screenshot({path:path.join(process.env.HEMINI_SHOTS,'30-分层对话.png')});
-  await action('close');
+  await panel.close();
   const set=async(on,model)=>page.evaluate(({on,model})=>{
     const c=SillyTavern.getContext();
     c.chatCompletionSettings.custom_model=model;

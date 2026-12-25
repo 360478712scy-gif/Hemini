@@ -5,7 +5,7 @@ const HeminiDiagnostics = (() => {
   const roleOf = m => ['user', 'system', 'assistant', 'tool'].includes(m.role) ? m.role : 'other';
   const isHistory = r => /^chatHistory(?:-\d+)?$/.test(r.id);
   const source = r => r.owner || r.layer || (isHistory(r) ? '历史对话' : native.has(r.id) ? r.id :
-    /^worldInfo(Before|After)\/active$/.test(r.id) ? '触发世界书' : r.id === '@card' ? '分级资料' :
+    /^worldInfo(Before|After)\/active$/.test(r.id) ? '触发世界书' : r.id === '@card' ? '分级资料' : r.id === '@astra_wb' ? '世界书补漏召回' :
       r.id === '@recall' ? '旧卷召回' : '其他来源');
   const tagOf = r => AstraContext.sourceTag(r.id, r.msg.content);
   const encoder = typeof TextEncoder === 'undefined' ? null : new TextEncoder();
@@ -28,7 +28,7 @@ const HeminiDiagnostics = (() => {
   const category = (r, lastInput) => r.owner ? 'preset' : r.category ? r.category :
     r.world ? 'lore' :
     r.id === '@recall' || r.id === SUMMARY_EXT_KEY ? 'memory' :
-    r.id === '@card' || /^worldInfo/.test(r.id) ? 'lore' :
+    r.id === '@card' || r.id === '@astra_wb' || /^worldInfo/.test(r.id) ? 'lore' :
     isHistory(r) ? r === lastInput ? 'turn' : 'history' :
     native.has(r.id) ? 'card' : 'other';
   const safeText = s => s
@@ -103,7 +103,7 @@ const HeminiDiagnostics = (() => {
     if (limit > 0 && limit < 512) report.notes.push('输出上限较低，本轮可能写不完。');
     else if (limit >= 512 && limit <= 4096 && rows.some(r => r.owner === 'hemini_word_count_2000'))
       report.notes.push(report.words ?
-        '本轮正文目标为 ' + report.words.min + '～' + report.words.max + ' 字。若经常截断，可在「生成」调高输出上限。' :
+        '本轮正文目标为 ' + report.words.min + '～' + report.words.max + ' 字。如经常截断，请在「模型」中提高「最大输出长度」。' :
         '当前输出上限可能容不下约 2000 字正文和附加内容。若经常截断，可在酒馆把回复上限调到 8192 或更高。');
     if (data.stop?.length) report.notes.push('当前渠道设置了停止词。');
     if (markers.has('重复规则')) report.notes.push('检查到重复的 Hemini 条目，建议核对预设。');

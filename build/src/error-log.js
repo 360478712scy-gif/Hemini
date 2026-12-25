@@ -83,12 +83,13 @@ const heminiErrorLog = (() => {
       const use = j.usage || j.usageMetadata || j.message?.usage;
       if (use) o.usage = { ...o.usage, ...use };
       const c = Array.isArray(j.choices) ? j.choices[0] : null;
-      if (c) {
+      if (c && !(c.index>0)) {
         const part = c.delta || c.message || {};
         o.text += words(part.content) || (typeof c.text === 'string' ? c.text : '');
         o.thought += words(part.reasoning_content ?? part.reasoning);
-        for (const call of part.tool_calls || []) {
-          const n = call.index ?? 0, old = tools.get(n) || { name:'', args:'' };
+        for (const [index,call] of (part.tool_calls || []).entries()) {
+          if (!call) continue;
+          const n = call.index ?? index, old = tools.get(n) || { name:'', args:'' };
           old.name ||= call.function?.name || '';
           old.args += typeof call.function?.arguments === 'string' ? call.function.arguments : call.function?.arguments ? JSON.stringify(call.function.arguments) : '';
           tools.set(n, old);
@@ -124,10 +125,12 @@ const heminiErrorLog = (() => {
       try { take(JSON.parse(s)); o.done = true; } catch { o.broken++; }
     }
     o.tool = [...tools.values()].map(t => (t.name ? '工具 ' + t.name + '\n' : '') + t.args).join('\n');
-    // 工具正文按能读到的字段取出，读不出就只保留参数原文。
-    for (const t of tools.values()) {
-      try { const a = JSON.parse(t.args); if (typeof a.game_content === 'string') { o.body = a.game_content; o.toolDone = true; } }
-      catch { try { const got = HeminiToolBody?.reader().read(t.args); if (got) o.body = got; } catch { } }
+    const replies=[...tools].filter(([,t])=>t.name==='soliumbra_reply' || !t.name)
+      .sort(([a],[b])=>a-b).map(([,t])=>t.args);
+    if (replies.length) {
+      const result=HeminiToolBody.decodeReplies(replies);
+      if (result.body) o.body=result.body;
+      o.toolDone=result.complete && replies.length===tools.size;
     }
     o.story = o.body ?? o.text;
     return o;
@@ -321,7 +324,7 @@ const heminiErrorLog = (() => {
     for (const e of pageEvents) if (e.at >= c.at) { if (e.text === '页面切到后台') left = e.at; else if (left && e.text === '页面回到前台') { away += e.at - left; left = 0; } }
     const lines = [], section = name => lines.push('', '════════ ' + name + ' ════════');
     const max = key?.data.max_tokens ?? key?.data.max_completion_tokens;
-    lines.push('Hemini 报错日志', '内含本次对话和角色设定的原文，密钥已去掉。只发给你信任的人。');
+    lines.push('Hemini 错误日志', '内容包含本次对话和角色设定原文，密钥已移除。请仅发送给可信任的人。');
     section('一、结论');
     lines.push('问题：' + c.title, '结果：' + (c.recovered ? '自动重试后已恢复，玩家看到的是正常回复' : c.source === '正文' ? '玩家没有得到完整的正常回复' : '后台任务失败，不影响已有正文'),
       '时间：' + day(c.at) + '（时区 UTC' + (n => (n >= 0 ? '+' : '') + n)(-new Date(c.at).getTimezoneOffset() / 60) + '）',
@@ -419,7 +422,7 @@ const heminiErrorLog = (() => {
     const body = parts.filter(Boolean).join('\n\n' + '█'.repeat(40) + '\n\n');
     if (!body) return false;
     const name = list.length > 1 ? stampName(Date.now()) + '_共' + list.length + '份' : stampName(list[0].at) + '_' + list[0].title.replace(/[^\p{L}\p{N}]+/gu, '');
-    download('Hemini报错日志_' + name + '.txt', body);
+    download('Hemini错误日志_' + name + '.txt', body);
     return true;
   }
   async function copy(id) {

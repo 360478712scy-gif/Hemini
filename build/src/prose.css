@@ -1,18 +1,17 @@
-/* Hemini · 正文美化
+/* Hemini · 正文排版
  *
- * 只管 AI 楼层里“直接挂在正文下面”的段落、对白、分隔线和引用块：
- * 选择器统一写成 X:is([is_user=false] [class~=mes_text] > X)，
- * 酒馆加上 .mes_text 前缀后仍然只命中 AI 楼层的顶层段落，不会改到角色卡自己塞进正文的面板。
- *
- * 层次靠明暗和字重，不靠颜色：叙述用常规字重、退半步（86%），对白加一级字重、带一点黄铜的暖意，
- * 星号动作改成正体淡墨（汉字不做假斜体），分隔线是一枚黄铜小点加两段渐隐细线。
+ * 易读、安静是第一位：不铺底色、不画框。层次靠明暗和字重，点缀只用细线和一枚小菱形。
+ * 只管 AI 楼层里“直接挂在正文下面”的普通文字：带 class 或 style 的都是角色卡自己做的样式，一律不碰。
+ * 选择器统一写成 X:is([is_system=false] [class~=mes_text] > X:not([class]):not([style]))。
  */
 
-p:is([is_user=false] [class~=mes_text] > p) {
-  margin: 0 0 .9em;
+p:is([is_system=false] [class~=mes_text] > p:not([class]):not([style])) {
+  margin-top: 0;
+  margin-bottom: .85em;
+  font-family: var(--hemini-body-font, inherit);
   font-weight: 400;
-  line-height: 1.9;
-  letter-spacing: .02em;
+  line-height: var(--hemini-body-line, 1.85);
+  letter-spacing: .015em;
   text-align: justify;
   text-justify: inter-character;
   text-spacing-trim: trim-start;
@@ -21,50 +20,119 @@ p:is([is_user=false] [class~=mes_text] > p) {
   color: color-mix(in srgb, var(--SmartThemeBodyColor) 86%, transparent);
 }
 
-p:is([is_user=false] [class~=mes_text] > p:last-child) {
+p:is([is_system=false] [class~=mes_text] > p:not([class]):not([style]):last-child) {
   margin-bottom: 0;
 }
 
-q:is([is_user=false] [class~=mes_text] > p q) {
+/* 说出口的话比叙述亮一级、重一级 */
+q:is([is_system=false] [class~=mes_text] > p q) {
   font-weight: 500;
-  color: color-mix(in oklab, var(--SmartThemeBodyColor) 88%, #c4903f);
-}
-
-em:is([is_user=false] [class~=mes_text] > p em) {
-  font-style: normal;
-  color: color-mix(in srgb, var(--SmartThemeBodyColor) 62%, transparent);
-}
-
-strong:is([is_user=false] [class~=mes_text] > p strong) {
-  font-weight: 600;
   color: var(--SmartThemeBodyColor);
 }
 
-hr:is([is_user=false] [class~=mes_text] > hr) {
-  width: 9em;
+/* 动作：汉字不做假斜体，退一步就够 */
+em:is([is_system=false] [class~=mes_text] > p em) {
+  font-style: normal;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 68%, transparent);
+}
+
+/* 重点：底下一道琥珀色细线 */
+strong:is([is_system=false] [class~=mes_text] > p strong) {
+  font-weight: 640;
+  color: var(--SmartThemeBodyColor);
+  text-decoration: underline 1px color-mix(in srgb, var(--fort-fill, #f0b053) 70%, transparent);
+  text-underline-offset: .32em;
+}
+
+/* 换场：一枚小菱形，两段细线 */
+hr:is([is_system=false] [class~=mes_text] > hr:not([class]):not([style])) {
+  width: 11em;
   height: 9px;
-  margin: 1.8em auto;
+  margin: 1.7em auto;
+  overflow: visible;
   border: 0;
   opacity: 1;
-  background:
-    radial-gradient(circle, color-mix(in oklab, #c4903f 64%, var(--SmartThemeBodyColor)) 0 1.7px, transparent 2.3px) 50% 50% / 9px 9px no-repeat,
-    linear-gradient(to right, transparent, color-mix(in srgb, var(--SmartThemeBodyColor) 32%, transparent) 30%, transparent 44%, transparent 56%, color-mix(in srgb, var(--SmartThemeBodyColor) 32%, transparent) 70%, transparent) 50% 50% / 100% 1px no-repeat;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--SmartThemeBodyColor) 34%, transparent) 32%, transparent 43%, transparent 57%, color-mix(in srgb, var(--SmartThemeBodyColor) 34%, transparent) 68%, transparent) 50% 50% / 100% 1px no-repeat;
 }
 
-blockquote:is([is_user=false] [class~=mes_text] > blockquote) {
-  margin: 1.2em 0;
-  padding: .65em 1.05em;
+hr:is([is_system=false] [class~=mes_text] > hr:not([class]):not([style]))::after {
+  content: '';
+  display: block;
+  width: 7px;
+  height: 7px;
+  margin: 1px auto;
+  transform: rotate(45deg);
+  background: var(--fort-fill, #f0b053);
+}
+
+/* 引用：信件、告示、短信 */
+blockquote:is([is_system=false] [class~=mes_text] > blockquote:not([class]):not([style])) {
+  margin: 1.1em 0;
+  padding: .1em 0 .1em 1.15em;
   border: 0;
-  border-left: 2px solid color-mix(in oklab, #c4903f 64%, var(--SmartThemeBodyColor));
+  border-left: 2px solid color-mix(in srgb, var(--SmartThemeBodyColor) 26%, transparent);
   border-radius: 0;
-  background: color-mix(in srgb, var(--SmartThemeBodyColor) 4%, transparent);
-  font-family: 'Kaiti SC', STKaiti, KaiTi, BiauKai, serif;
-  font-size: 1.03em;
-  line-height: 1.85;
-  color: color-mix(in srgb, var(--SmartThemeBodyColor) 84%, transparent);
+  background: none;
+  line-height: 1.8;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 80%, transparent);
 }
 
-blockquote:is([is_user=false] [class~=mes_text] > blockquote) p {
-  margin: 0;
+blockquote:is([is_system=false] [class~=mes_text] > blockquote:not([class]):not([style])) p {
+  margin: 0 0 .5em;
   color: inherit;
+}
+
+blockquote:is([is_system=false] [class~=mes_text] > blockquote:not([class]):not([style])) p:last-child {
+  margin-bottom: 0;
+}
+
+/* 小标题：前面一枚琥珀色短线 */
+:is(h1, h2, h3, h4):is([is_system=false] [class~=mes_text] > :not([class]):not([style])) {
+  display: flex;
+  align-items: center;
+  gap: .7em;
+  margin: 1.4em 0 .7em;
+  font-size: 1.08em;
+  font-weight: 640;
+  line-height: 1.5;
+  letter-spacing: .04em;
+  color: var(--SmartThemeBodyColor);
+}
+
+:is(h1, h2, h3, h4):is([is_system=false] [class~=mes_text] > :not([class]):not([style]))::before {
+  content: '';
+  flex: none;
+  width: .9em;
+  height: 2px;
+  background: var(--fort-fill, #f0b053);
+}
+
+/* 表格：只留横线 */
+table:is([is_system=false] [class~=mes_text] > table:not([class]):not([style])) {
+  width: 100%;
+  margin: 1em 0;
+  border-collapse: collapse;
+  font-size: .94em;
+  line-height: 1.6;
+}
+
+table:is([is_system=false] [class~=mes_text] > table:not([class]):not([style])) :is(th, td) {
+  padding: .5em .8em .5em 0;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBodyColor) 13%, transparent);
+  text-align: left;
+}
+
+table:is([is_system=false] [class~=mes_text] > table:not([class]):not([style])) th {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--SmartThemeBodyColor) 66%, transparent);
+}
+
+/* 游戏里的系统提示：单独成行的【……】，由面板脚本认出来 */
+p:is([is_system=false] [class~=mes_text] > p[data-hm=sys]) {
+  padding: .1em 0 .1em .95em;
+  text-align: left;
+  letter-spacing: .03em;
+  color: var(--SmartThemeBodyColor);
+  box-shadow: inset 2px 0 0 var(--fort-fill, #f0b053);
 }

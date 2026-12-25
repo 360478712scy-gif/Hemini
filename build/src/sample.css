@@ -1,0 +1,81 @@
+/* 样稿：右页上的一条示范回复。时间栏、思维链、心声用聊天里的同一份样式，这里只管摆放、点亮和“刚变过”的那一下。 */
+.sample {
+  /* 样稿跟着面板自己的深浅走，不跟外面酒馆的 */
+  --SmartThemeBodyColor: var(--ink); --fort-ink2: var(--ink2); --fort-ink3: var(--ink3); --fort-edge: var(--edge); --fort-edge2: var(--edge2); --fort-win2: var(--win2); --fort-brass: var(--brass); --fort-fill: var(--fill); --fort-on-fill: var(--on-fill); --fort-head: var(--serif);
+  position: relative;
+  color: var(--ink);
+  font: 400 15px/1.9 var(--sans);
+}
+.s-user {
+  position: relative;
+  margin: 0 0 18px;
+  padding: 0 0 16px;
+  border-bottom: 1px solid var(--edge2);
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--ink2);
+}
+.s-user b { display: block; margin-bottom: 2px; font: 600 15px/1.6 var(--serif); letter-spacing: .06em; color: var(--brass); }
+.hm-name[data-me] { color: var(--brass); }
+.s-user .you { color: inherit; }
+.s-who { display: flex; align-items: center; gap: 11px; margin: 0 0 8px; }
+.s-who i { position: relative; display: grid; place-items: center; width: 38px; height: 38px; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); font: 600 14px/1 var(--serif); color: var(--on-fill); background: var(--fill); }
+.s-who b { font: 640 16px/1.4 var(--serif); letter-spacing: .1em; }
+.s-text p { position: relative; }
+.sample q { quotes: none; }
+.sample q::before, .sample q::after { content: none; }
+.s-text .as-is p { margin: 0 0 10px; line-height: 1.7; }
+.s-text .s-raw { color: var(--ink2); font-size: 14px; }
+.s-part { position: relative; }
+.you { color: inherit; border-bottom: 1px solid transparent; transition: border-color .25s, color .25s; }
+.sample[data-you] .you { color: var(--brass); border-color: rgba(var(--hoop), .6); }
+.sample [data-bare] .hm-clock { all: revert; }
+
+/* 还没打开的东西：淡淡地画在它会出现的地方 */
+.sample [data-ghost] { opacity: .4; }
+.sample [data-ghost]::after { content: "未开启"; position: absolute; top: -9px; right: 0; padding: 0 8px; background: var(--well2); font: 500 12px/1.7 var(--sans); color: var(--ink2); }
+/* 引导第一站：号码写在页边，和左边一一对上 */
+.sample[data-count] { padding-left: 14px; }
+.sample[data-count] .s-part::before { position: absolute; left: -36px; top: 7px; width: 22px; height: 22px; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); font: 700 11px/22px var(--sans); text-align: center; color: var(--on-fill); background: var(--fill); }
+.sample[data-count] .s-part[data-part=clock]::before { content: "1"; }
+.sample[data-count] .s-part[data-part=slate]::before { content: "2"; }
+.sample[data-count] .s-part[data-part=mind]::before { content: "3"; top: 14px; }
+.sample[data-count] .s-part[data-part=options]::before { content: "4"; top: 22px; }
+.sample[data-count] .s-part[data-part=bar]::before { content: "5"; top: 14px; }
+
+/* 点一下样稿里的某一处，就跳到管它的设置 */
+.sample [data-part]:not([data-part=user]) { cursor: pointer; }
+.sample :is(p, .s-part, .s-user) { transition: opacity .28s, background-color .28s; }
+/* 不相干的段落退后：字换成最淡的那一档，读得清但不抢；带图形的部分才降透明度 */
+.sample[data-dim] :is(.s-part, .s-user, .s-who):not([data-lit]) { opacity: .5; } .sample[data-dim] .s-text p:not([data-lit]), .sample[data-dim] .s-text p:not([data-lit]) :is(q, em, strong, b, span, .hm-q) { color: var(--ink3) !important; }
+@media (hover: hover) {
+  .sample:not([data-dim]) .s-text p[data-part]:hover { background: var(--well); box-shadow: 0 0 0 6px var(--well); border-radius: 4px; }
+  .sample:not([data-dim]) .s-part:hover { background: var(--well); box-shadow: 0 0 0 8px var(--well); }
+}
+/* 谁写的：替主角写的话、另一边的视角，在旁边注一句 */
+.s-text p[data-note]::before {
+  content: attr(data-note);
+  display: block;
+  margin: 0 0 1px;
+  font: 500 12px/1.6 var(--sans);
+  letter-spacing: .02em;
+  color: var(--brass);
+}
+.s-text p[data-part=agency], .s-text p[data-part=dual] { padding-left: 15px; }
+.s-text p[data-part=agency]::after, .s-text p[data-part=dual]::after { content: ""; position: absolute; inset: 5px auto 5px 0; width: 2px; border-radius: 2px; background: rgba(var(--hoop), .55); }
+.s-text p[data-part=dual]::after { background: var(--teal); opacity: .6; }
+.s-text p[data-part=dual][data-note]::before { color: var(--teal); }
+
+/* 刚变过的地方：一道金色的潮从左边漫过去，再慢慢退掉 */
+.sample [data-fresh] { background: linear-gradient(90deg, rgba(var(--hoop), .2), rgba(var(--hoop), .07)) 0 0/0% 100% no-repeat; border-radius: 6px; animation: hm-tide 1.6s var(--ease) both; }
+@keyframes hm-tide {
+  0% { background-size: 0% 100%; }
+  38% { background-size: 100% 100%; background-color: transparent; }
+  70% { background-size: 100% 100%; }
+  100% { background-size: 100% 100%; background-image: linear-gradient(90deg, transparent, transparent); }
+}
+
+.s-options { margin: 16px 0 4px; color: var(--ink); --SmartThemeBodyColor: var(--ink); pointer-events: none; }
+.s-bar { pointer-events: none; }
+.s-text .mes_text:has(> p > .custom-hm-face) .s-part[data-part=mind] { margin-left: 46px; }
+.s-text .hm-clock { margin-top: 2px; }

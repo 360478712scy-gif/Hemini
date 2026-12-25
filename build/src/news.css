@@ -1,0 +1,12 @@
+dialog.confirm-dlg.news { width: min(764px, calc(100vw - 32px)); max-height: calc(100dvh - 24px); }
+.news .detail { display: grid; gap: 20px; padding: 24px 36px 6px; max-height: none; }
+.news .confirm-copy { margin-inline: auto; text-align: center; } .news .confirm-copy span { display: block; }
+.nw { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; margin: 0; padding: 1px 0; list-style: none; background: var(--edge2); }
+.nw li { display: grid; grid-template-columns: 30px minmax(0, 1fr); column-gap: 14px; align-items: center; padding: 15px 18px 16px; background: var(--pop); }
+.nw .glyph { grid-row: 1 / 3; width: 26px; height: 26px; color: rgb(var(--hoop)); }
+.nw b { font: 600 15.5px/1.4 var(--serif); letter-spacing: .02em; color: var(--ink); }
+.nw span { font-size: 13.5px; line-height: 1.6; color: var(--ink2); }
+.nw-k, .nw-a { margin: 0; font-size: 13.5px; line-height: 1.75; text-align: center; color: var(--ink2); }
+.news .modal-foot { padding-bottom: 14px; }
+.nw-a { padding: 0 32px 20px; font-size: 13px; }
+@media (max-width: 620px) { .news .detail { padding: 18px 16px 2px; gap: 14px; } .nw { grid-template-columns: 1fr; } .nw li { padding: 11px 14px 12px; } }

@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 
 export async function testUpgrade({page, data, root, seen, calls, generate, ver}) {
   const state = () => page.evaluate(() => {
-    const ctx = SillyTavern.getContext();
+    const ctx = SillyTavern.getContext(), pm = ctx.getPresetManager('openai');
     return [window.__heminiPanelRuntime.getUpdater().getState().version,
       ctx.chatCompletionSettings.function_calling,
-      ctx.getPresetManager('openai').getCompletionPresetByName('Hemini-1.0.1').function_calling,
+      pm.getCompletionPresetByName(pm.getSelectedPresetName()).function_calling,
       document.querySelector('#openai_function_calling').checked];
   });
   const read = p => JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -31,7 +31,16 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
     document.querySelector('#openai_function_calling')?.checked === enabled, [ver,shouldEnable], {timeout:12000});
   const expected=[ver,shouldEnable,shouldEnable,shouldEnable];
   assert.deepEqual(await state(),expected);
-  const saved = read(file), target = read(path.join(root,'dist/Hemini-'+ver+'.json'));
+  // 名字跟着版本走：下拉框、当前设置、磁盘文件三处都换成新名字；正则和酒馆助手记着的“已允许”也跟过去，不弹窗问玩家
+  const NEW = 'Hemini-' + ver, fresh = path.join(data, 'OpenAI Settings', NEW + '.json');
+  await page.waitForFunction(n => SillyTavern.getContext().chatCompletionSettings.preset_settings_openai === n && document.querySelector('#settings_preset_openai')?.selectedOptions[0]?.textContent === n, NEW, {timeout:45000});
+  assert(fs.existsSync(fresh) && fs.existsSync(file), '旧文件要先留着，等新名字确实存住了再删');
+  // 名字一换，酒馆助手会把脚本重新加载一次；等它回来
+  await page.waitForFunction(() => window.__heminiPanelRuntime?.getProtocol?.(), null, {timeout:12000});
+  const held = await page.evaluate(old => { const c = SillyTavern.getContext(), x = c.extensionSettings; return { 正则: x.preset_allowed_regex?.openai ?? null, 脚本: x.tavern_helper?.script?.enabled?.presets ?? null, 旧选项: [...document.querySelectorAll('#settings_preset_openai option')].some(o => o.textContent === old), 弹窗: document.querySelectorAll('dialog[open].popup, .TH-popup').length, 面板: !!document.querySelector('#hemini-quickbar-host, #hemini-nav-panel, #hemini-float-host') || !!window.__heminiPanelRuntime }; }, 'Hemini-1.0.1');
+  console.log(from, '改名后', JSON.stringify(held)); assert(!held.旧选项 && held.弹窗 === 0 && held.面板, '改名后还有旧名字或多出弹窗'); for (const k of ['正则', '脚本']) if (held[k]) assert(!held[k].includes('Hemini-1.0.1'), k + '还记着旧名字');
+  assert.deepEqual(await state(),expected);
+  const saved = read(fresh), target = read(path.join(root,'dist/Hemini-'+ver+'.json'));
   assert.equal(saved.function_calling,shouldEnable);
   const levels = p=>p.prompt_order.map(group=>group.order.filter(q=>q.enabled&&q.identifier.startsWith('hemini_r18_')).map(q=>q.identifier).sort());
   assert.deepEqual(levels(saved),levels(initial));
@@ -42,6 +51,11 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
     assert.equal(po.order.find(i=>i.identifier==='hemini_pov_dual')?.enabled,false);
   assert(saved.prompts.some(p=>p.identifier==='hm_custom_upgrade'));
   assert(saved.extensions.tavern_helper.scripts[0].content===target.extensions.tavern_helper.scripts[0].content);
+  // 撤掉的规则：旧面板会把它当成玩家自建的带过来，新面板要自己清掉，开着的也清
+  const gone = l => !l.some(r => r.id.endsWith('01a5b7d2e004'));
+  assert(!gone(initial.extensions.regex_scripts), '升级前应该有这条规则'); assert(gone(saved.extensions.regex_scripts), '硬盘上的新预设里还有撤掉的规则');
+  assert(gone(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)), '当前设置里还有撤掉的规则');
+  if (from !== '1.0.1') assert.equal(await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().getConfig().apologyRetry), true, '旧版里开着的拒答自动重试，升级后要保持开着');
   const waitSave = async () => {
     await page.evaluate(async () => {
       const ctx = SillyTavern.getContext();
@@ -57,6 +71,10 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
     await page.waitForLoadState('networkidle');
   };
   await reload();
+  // 第二次打开：新名字存住了，旧文件这时才删，下拉框里也没有了
+  for (let i = 0; i < 300 && fs.existsSync(file); i++) await page.waitForTimeout(100);
+  assert(fs.existsSync(fresh) && !fs.existsSync(file), '第二次打开以后，磁盘上应该只剩新名字的那一份');
+  assert(await page.evaluate(() => { const c = SillyTavern.getContext(); return ![...document.querySelectorAll('#settings_preset_openai option')].some(o => o.textContent === 'Hemini-1.0.1') && c.extensionSettings.hemini_renamed === undefined && c.chatCompletionSettings.preset_settings_openai.startsWith('Hemini-1.2'); }), '第二次打开以后还留着旧名字或记录');
   assert.deepEqual(await state(),expected);
   if (!shouldEnable) {
     console.log(from, '升级到',ver,'用户手动关闭的函数调用与个人档位在刷新后保持不变。');

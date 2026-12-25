@@ -1,7 +1,7 @@
 // 三个面板共用。只在下面还有内容时显示边缘提示，滚到底就让出最后一行。
-function watchHeminiScroll(dialog) {
+function watchHeminiScroll(dialog, target = '.detail') {
   if (!W.requestAnimationFrame || !W.ResizeObserver || !W.MutationObserver) return;
-  const body = dialog.querySelector('.detail');
+  const body = dialog.querySelector(target);
   if (!body) return;
   let frame = 0;
   function schedule() {

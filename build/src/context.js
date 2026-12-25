@@ -224,5 +224,138 @@ const AstraContext = (() => {
     if (/<(?:UpdateVariable|StatusPlaceHolderImpl)\b/i.test(content)) return '变量或状态';
     return '';
   }
-  return { plan, candidates, fromCard, thinking, sourceTag, cost, room, outputLimit };
+
+  // 通用世界书补漏召回：仅扫描第三方卡中未靠原生关键词命中的纯文本绿灯条目，
+  // 跳过 EJS/动态宏/变量/脚本，绝不删改或截断酒馆原本已激活的任何条目。
+  const wbStop = new Set('那个 这个 一下 之前 当时 后来 我们 他们 你们 她们 什么 哪里 怎么 今天 现在 时候 还是 记得 了吗 可以 自己 知道 告诉 刚才 继续 然后 一直 为什么 这里 那里 东西 事情 地方 已经 觉得 应该 可能 好像 不过 只是 因为 所以 如果 但是 而且 这样 那样 为了 关系 动不动 城镇 失败 非常 比较 一般 一些 一种 有些 没有 不是'.split(' '));
+  function wbTerms(s) {
+    const keys = new Set();
+    const norm = String(s || '').normalize('NFKC').toLowerCase();
+    for (const seg of norm.split(/[的了着过在是和与把被让给从到对往朝向将并及而却就才也都又再更最很太挺还]+/u)) {
+      for (const [word] of seg.matchAll(/[\p{Script=Han}\u3040-\u30ff]+|[a-z][a-z0-9_-]*|\d+/gu)) {
+        if (/^[a-z\d]/.test(word)) {
+          if (word.length > 1) keys.add(word);
+        } else {
+          for (let j = 1; j < word.length; j++) {
+            const pair = word.slice(j - 1, j + 1);
+            if (!wbStop.has(pair)) keys.add(pair);
+            if (j > 1 && !wbStop.has(pair)) {
+              const tri = word.slice(j - 2, j + 1);
+              if (!wbStop.has(tri)) keys.add(tri);
+            }
+          }
+        }
+      }
+    }
+    return keys;
+  }
+  const wbUnsafe = /<%|<script\b|<iframe\b|<UpdateVariable\b|<StatusPlaceHolderImpl\b|mvu_update|initvar|\{\{\s*(?:get|set|inc|add|sub|roll|random|trim|\/\/)/i;
+  const wbEpistemicNote = '以下为按话题补充召回的背景参考，不代表在场角色一定知晓或近期发生过相关事件；是否提及仍服从物理限知、角色身份与前文真实记录，不因收到参考资料就强行科普或顺从虚构前情。';
+  // 发一条消息就把整本世界书切成词，几百条要卡住半秒、上千条要卡好几秒。所以反过来：只拿本轮说的话切词，到每一条的原文里去找；
+  // 切词的规矩和 wbTerms 完全一样，只有命中够多、真要算分的那几条才整条切一遍。原文收拾过的样子按内容记住，下一轮直接用。
+  let wbKind = null, wbSeen = new Map();
+  // 每个字属于哪一类：1 汉字和假名，2 断开的虚字，3 字母，4 数字，5 字母后面才算的连接号
+  function wbTable() {
+    if (wbKind) return wbKind; const t = new Uint8Array(65536), han = /[\p{Script=Han}\u3040-\u30ff]/u; for (let i = 0; i < 65536; i++) if (i < 0xd800 || i > 0xdfff) if (han.test(String.fromCharCode(i))) t[i] = 1;
+    for (const ch of '的了着过在是和与把被让给从到对往朝向将并及而却就才也都又再更最很太挺还') t[ch.charCodeAt(0)] = 2; for (let i = 97; i < 123; i++) t[i] = 3; for (let i = 48; i < 58; i++) t[i] = 4; t[45] = t[95] = 5; return wbKind = t;
+  }
+  const wbWide = /\p{Script=Han}/u;
+  function wbPlan(terms) {
+    const start = new Uint8Array(65536), pairs = new Map(), tris = new Map(), words = new Map();
+    terms.forEach((t, n) => { if (/^[a-z\d]/.test(t)) return void words.set(t, n); const p = t.charCodeAt(0) * 65536 + t.charCodeAt(1); start[t.charCodeAt(0)] = 1; if (t.length === 2) pairs.set(p, n); else { if (!tris.has(p)) tris.set(p, new Map()); tris.get(p).set(t.charCodeAt(2), n); } });
+    return { start, pairs, tris, words };
+  }
+  // 在一条原文里找出命中了哪几个词，交给 hit
+  function wbScan(s, plan, hit) {
+    const kind = wbTable(), { start, pairs, tris, words } = plan, n = s.length; let i = 0;
+    while (i < n) {
+      const c = s.charCodeAt(i); let k = kind[c];
+      if (k === 1 || c >= 0xd800 && c < 0xdc00 && wbWide.test(String.fromCodePoint(s.codePointAt(i)))) {
+        let e = i; while (e < n) { const x = s.charCodeAt(e); if (kind[x] === 1) e++; else if (x >= 0xd800 && x < 0xdc00 && wbWide.test(String.fromCodePoint(s.codePointAt(e)))) e += 2; else break; }
+        for (let a = i; a + 1 < e; a++) { if (!start[s.charCodeAt(a)]) continue; const p = s.charCodeAt(a) * 65536 + s.charCodeAt(a + 1), q = pairs.get(p); if (q !== undefined) hit(q); if (a + 2 < e) { const r = tris.get(p)?.get(s.charCodeAt(a + 2)); if (r !== undefined) hit(r); } }
+        i = e;
+      } else if (k === 3 || k === 4) { let e = i + 1; while (e < n && (k === 3 ? (kind[s.charCodeAt(e)] >= 3) : kind[s.charCodeAt(e)] === 4)) e++; if (words.size && e - i > 1) { const w = words.get(s.slice(i, e)); if (w !== undefined) hit(w); } i = e; }
+      else i++;
+    }
+  }
+  const wbName = (e, keys) => String(e.comment || e.name || keys[0] || (e.uid ?? e.id ?? '')).trim();
+  // 收拾一遍要花时间的都记在这里：能不能用、换好名字的正文、切词用的底稿
+  function wbReady(text, name, keys, userName, charName) {
+    const sign = name + '\u0000' + keys.join('\u0001') + '\u0000' + userName + '\u0000' + charName, had = wbSeen.get(text); if (had?.sign === sign) return had;
+    const raw = text.trim(), bad = raw.length < 40 || raw.length > 6000 || wbUnsafe.test(raw); let body = '';
+    if (!bad) { body = raw; if (/[{<]/.test(body)) { if (userName) body = body.replace(/\{\{user\}\}|<USER>/gi, () => userName); if (charName) body = body.replace(/\{\{char\}\}|<(?:BOT|CHAR)>/gi, () => charName); body = body.trim(); } }
+    const src = bad ? '' : [name, ...keys, body.slice(0, 2400)].join(' '); return { sign, raw, body, src, bad: bad || /\{\{/.test(body), norm: bad ? '' : src.normalize('NFKC').toLowerCase(), size: 0 };
+  }
+  // 打开聊天、换角色时酒馆会先读一遍世界书：趁页面空闲把每一条收拾好，等玩家真的发送，就不用现做
+  let wbWarm = 0;
+  function warm(lore, userName = '', charName = '') {
+    const me = ++wbWarm, l = lore.filter(e => e && !e.disable && !e.constant && typeof e.content === 'string'); let i = 0; if (typeof W === 'undefined' || !l.length) return;
+    const idle = f => W.requestIdleCallback ? W.requestIdleCallback(f, { timeout: 4000 }) : W.setTimeout(() => f({ timeRemaining: () => 6 }), 60), step = d => { if (me !== wbWarm || runtimeDisposed) return; do { for (let n = 0; n < 8 && i < l.length; n++, i++) { const e = l[i], keys = Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : []); if (keys.length) wbSeen.set(e.content, wbReady(e.content, wbName(e, keys), keys, userName, charName)); } } while (i < l.length && d.timeRemaining() > 3); if (i < l.length) idle(step); }; idle(step);
+  }
+  // 这几种条目酒馆自己也不会在这儿用：写明只给别的角色的、要等若干楼才放的、带触发记号的；还有换不掉的宏，原样塞进去会露出花括号
+  const wbBarred = (e, who) => { const f = e.characterFilter, names = f?.names || []; return names.length > 0 && !!who && names.includes(who) === !!f.isExclude || f?.tags?.length > 0 || e.delay > 0 || e.cooldown > 0 || /^@@/.test(e.content || ''); };
+  function fromWorldBook(lorePool, activeEntries = [], { input = '', recent = '', existing = new Set(), budget = 2048, limit = 3, userName = '', charName = '', who = '' } = {}) {
+    const stats = { pool: 0, skipped: 0, recalled: [], used: 0, budget };
+    if (!Array.isArray(lorePool) || !lorePool.length || budget < 64) return { content: '', items: [], stats };
+    // 每本世界书的编号都从 0 起：不同的书会撞号，所以连书名一起认
+    const idOf = e => { const n = e?.uid ?? e?.id; return n == null ? '' : (e.world || '') + '\u0000' + n; }, activeIds = new Set(), activeTexts = new Set();
+    for (const a of (activeEntries || [])) { const id = idOf(a); if (id) activeIds.add(id); if (typeof a?.content === 'string') activeTexts.add(a.content.trim()); }
+    const qInput = wbTerms(String(input || '').slice(-1024));
+    const qRecent = wbTerms(String(recent || '').slice(-320));
+    if (!qInput.size && !qRecent.size) return { content: '', items: [], stats };
+    const terms = [...qInput, ...[...qRecent].filter(t => !qInput.has(t))], plan = wbPlan(terms), df = new Uint32Array(terms.length), mark = new Int32Array(terms.length).fill(-1), docs = [], keep = new Map();
+    for (const e of lorePool) {
+      if (!e || e.disable || e.enabled === false || e.constant) continue;
+      if (e.vectorized || e.outletName || (e.role > 0) || (e.useProbability && e.probability !== 100)) { stats.skipped++; continue; }
+      const keys = Array.isArray(e.keys) ? e.keys : (Array.isArray(e.key) ? e.key : []);
+      if (!keys.length) continue;
+      const text = typeof e.content === 'string' ? e.content : '', uid = e.uid != null ? String(e.uid) : (e.id != null ? String(e.id) : ''), name = wbName(e, keys), d = wbReady(text, name, keys, userName, charName); keep.set(text, d);
+      if (d.bad || wbBarred(e, who)) { stats.skipped++; continue; }
+      if (activeIds.has(idOf(e)) || activeTexts.has(d.raw) || activeTexts.has(d.body) || existing.has(d.raw) || existing.has(d.body)) continue;
+      const at = docs.length, hits = []; wbScan(d.norm, plan, n => { if (mark[n] === at) return; mark[n] = at; df[n]++; hits.push(n); });
+      docs.push({ uid, name, keys, d, hits });
+    }
+    wbSeen = keep; stats.pool = docs.length;
+    if (!docs.length) return { content: '', items: [], stats };
+
+    const N = docs.length, scored = [];
+    for (const { uid, name, keys, d, hits } of docs) {
+      if (hits.length < 2) continue; hits.sort((a, b) => a - b);
+      let score = 0, directHits = 0, direct3 = 0;
+      const matched = [];
+      for (const n of hits) {
+        const t = terms[n], c = df[n]; if (N > 6 && c * 2 > N) continue;
+        const idf = Math.log(1 + (N + 0.5) / c);
+        if (n >= qInput.size) { score += idf * (t.length >= 3 ? 0.55 : 0.25); continue; }
+        score += idf * (t.length >= 3 ? 2.1 : 1.0);
+        directHits++;
+        if (t.length >= 3) direct3++;
+        if (matched.length < 8) matched.push(t);
+      }
+      if (directHits < 2 || direct3 < 2 && directHits < 3) continue;
+      d.size ||= wbTerms(d.src).size;
+      const normScore = score / Math.pow(Math.max(1, d.size / 140), 0.35);
+      if ((direct3 >= 2 && normScore >= 10) || (directHits >= 3 && normScore >= 12))
+        scored.push({ uid, name, keys, body: d.body, tokens: cost(d.body) + 4, score: normScore, directHits, matched });
+    }
+    scored.sort((a, b) => b.score - a.score || a.tokens - b.tokens);
+    const topScore = scored[0]?.score || 0;
+    const filtered = scored.filter((d, idx) => idx === 0 || d.score >= Math.max(14, topScore * 0.25));
+    const chosen = [];
+    const head = '<astra_recalled_lore>\n' + wbEpistemicNote + '\n\n', foot = '\n</astra_recalled_lore>';
+    let rem = budget - cost(head + foot);
+    for (const d of filtered) {
+      if (chosen.length >= limit) break;
+      if (d.tokens > rem) continue;
+      chosen.push(d);
+      rem -= d.tokens;
+    }
+    if (!chosen.length) return { content: '', items: [], stats };
+    const content = head + chosen.map(d => d.body).join('\n\n') + foot;
+    stats.used = cost(content);
+    stats.recalled = chosen.map(d => ({ uid: d.uid, name: d.name, score: Number(d.score.toFixed(2)), tokens: d.tokens, matched: d.matched }));
+    return { content, items: chosen, stats };
+  }
+
+  return { plan, candidates, fromCard, fromWorldBook, warm, thinking, sourceTag, cost, room, outputLimit };
 })();

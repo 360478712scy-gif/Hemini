@@ -277,7 +277,7 @@ const summaryEngine = (() => {
     // 扫描一次，只移走完整模块。未闭合的标签不会吞掉后面的剧情。
     const text = String(raw || '');
     const src = externalProtocol?.getConfig?.().formatRepair ? HeminiDisplay.boundaries(text) : text;
-    const re = /<(\/?)(think(?:ing)?|reasoning|options|mind(?:_log|_veil)?|clock|UpdateVariable|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
+    const re = /<(\/?)(think(?:ing)?|reasoning|lang_draft|options|mind(?:_log|_veil)?|clock|UpdateVariable|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     let last = 0, open, depth = 0;
     const pieces = [];
     for (const m of src.matchAll(re)) {
@@ -764,7 +764,7 @@ const summaryEngine = (() => {
   function finishTask(task) {
     clearTimeout(task.timer);
     if (pendingTask !== task) return;
-    pendingTask = null; busy = false;
+    pendingTask = null; busy = false; unpark();
     try { quickBar.renderOnly(); } catch { }
     renderModal();
     try { if (typeof activePanelRefresh === 'function') activePanelRefresh('archive'); } catch {}
@@ -774,7 +774,7 @@ const summaryEngine = (() => {
     if (!task) return;
     pendingTask = null; busy = false;
     clearTimeout(task.timer);
-    task.cancel?.();
+    task.cancel?.(); unpark();
   }
   function updateHidden(row, i, hidden, id) {
     row.is_system = !!hidden;
@@ -1153,7 +1153,7 @@ const summaryEngine = (() => {
       const ledgerBlock = LEDGER_FIELDS.map(([k, label]) => '- ' + label + '：' + (prevLedger[k] || '暂无')).join('\n');
       const transcript = batch.map(idx => {
         const m = chat[idx];
-        const who = m.is_user ? (m.name || '玩家') : (m.name || '角色');
+        const who = m.is_user ? (m.extra?.hemini_director ? '导演指示' : m.name || '玩家') : (m.name || '角色');
         const cleaned = stripDirtyTags(m.mes || '');
         return '[第 ' + idx + ' 楼 · ' + who + ']\n' + cleaned;
       }).join('\n\n');
@@ -1166,7 +1166,8 @@ const summaryEngine = (() => {
         '3. ledger：对照旧账本做增量合并更新——已发生变化的更新为最新状态，仍有效且本批次未提及的旧物品、旧约定、旧伏笔和限知秘密必须保留，不要静默删失；已兑现或失效的才移除或标为已结案。\n' +
         '4. blindspots 专记物理限知边界（例如某角色不知道的秘密或主角未公开的底牌），避免后续角色穿帮。\n' +
         '5. 五栏都写成一段文字。先合并重复和已结案的内容，合计尽量在 800 字以内；仍有效的约定、秘密和物品放不下时，宁可超出也不要删。本批次没提到的栏照抄旧内容，原有内容已全部失效才写“无”。\n' +
-        '6. 引用台词用「」，不要在文字里使用英文双引号。';
+        '6. 引用台词用「」，不要在文字里使用英文双引号。' +
+        (batch.some(i => chat[i].is_user && chat[i].extra?.hemini_director) ? '\n7. 标为“导演指示”的楼层是故事外指令，不计作任何角色的言行，也不把指令本身写进纪要和账本。指令相关内容一律以正文实际写出的为准，未落实或与正文不符的部分直接忽略。' : '');
 
       const userPrompt =
         '【当前已有长期状态账本】\n' + ledgerBlock + '\n\n' +
@@ -1288,8 +1289,12 @@ const summaryEngine = (() => {
   }
   const volumeKey = v => JSON.stringify([v.id ?? null, v.from, v.to]);
   // 模型写入与手工编辑共用同一处存盘及回滚。界面仅提交改过的字段，允许翻页后合并保存。
+  // 正在归档时先记着，按聊天分开放：这一轮忙完就写进去；中途换到别的聊天，等回到原来那一份再写
+  const parked = new Map();
+  function unpark() { const ctx = getCtx(), key = chatKey(ctx), edits = parked.get(key); if (!edits || busy || runtimeDisposed || !isHemini(ctx) || !ctx.chatMetadata) return; parked.delete(key); void saveManualEdits(edits); }
   function saveManualEdits(edits, onSaved) {
     if (!edits.size) return;
+    if (busy) { const key = chatKey(getCtx()); parked.set(key, new Map([...(parked.get(key) || []), ...edits])); return; }
     return editArchive(({ volumes, ledger }) => {
       for (const [k] of LEDGER_FIELDS) {
         const key = 'ledger/' + k;
@@ -1319,7 +1324,7 @@ const summaryEngine = (() => {
     const store = getStore(), vols = getActiveVolumes(store, chat.length);
     const plan = ctx && getMemoryPlan(ctx);
     const badge = getBadge();
-    return { cfg, badge, vols, ledger:effectiveLedger(store,chat.length),
+    return { cfg, badge, vols, lens:chat.map(m => String(m?.mes || '').length), ledger:effectiveLedger(store,chat.length),
       pool:new Set((plan?.pool || []).map(item => item.vol)), count:badge.batchCount, busy };
   }
   // 只读页仅提取当前聊天仍有效的分卷和账本。不要把楼层正文、来源指纹或其他卡的存档交给模板。
@@ -1391,6 +1396,12 @@ const summaryEngine = (() => {
         if (last && last !== seen && last.slice(0, last.lastIndexOf('/')) === seen.slice(0, seen.lastIndexOf('/')) &&
             Number(seen.slice(seen.lastIndexOf('/') + 1)) > Number(last.slice(last.lastIndexOf('/') + 1))) scheduleAutoCheck();
       };
+      // 导演视角下，玩家写的是场外的安排，不是主角的言行。发出去的那一刻就记在那一楼上，归档时才分得清；中途换过视角也不会混
+      if (et.MESSAGE_SENT) {
+        const directing = () => { const s = getCtx().chatCompletionSettings, o = (s.prompt_order || []).find(x => String(x.character_id) === '100001') || s.prompt_order?.[0]; return !!o?.order?.some(x => x.identifier === 'hemini_pov_director' && x.enabled); };
+        const onSent = id => { try { const m = getCtx().chat[id]; if (m?.is_user && directing()) (m.extra ||= {}).hemini_director = 1; } catch { } };
+        es.on(et.MESSAGE_SENT, onSent); cleanupFns.push(() => { try { (es.removeListener || es.off)?.call(es, et.MESSAGE_SENT, onSent); } catch { } });
+      }
       if (et.GENERATION_STOPPED) {
         const onStop = () => { if (pendingTask) pendingTask.stopped = true; };
         es.on(et.GENERATION_STOPPED, onStop);
@@ -1427,10 +1438,10 @@ const summaryEngine = (() => {
         suspend();
         const same = !!seen && seen.startsWith(chatKey(getCtx()) + '/');
         if (!same) { clearTimeout(autoTimer); autoTimer = null; }
-        if (!same || !isHemini(getCtx())) closeModal();
+        if (!same || !isHemini(getCtx())) closeModal(false);
         onChatSync();
         if (!keepTask()) cancelTask();
-        renderModal();
+        unpark(); renderModal();
         if (same) onGrown();
         else seen = floor();
       };
@@ -1445,7 +1456,7 @@ const summaryEngine = (() => {
     }
     cleanupFns.push(() => {
       if (autoTimer) { try { clearTimeout(autoTimer); } catch { } autoTimer = null; }
-      cancelTask(); closeModal(); suspend();
+      cancelTask(); closeModal(false); suspend();
       const c = getCtx();
       if (c && typeof c.setExtensionPrompt === 'function') {
         try { c.setExtensionPrompt(SUMMARY_EXT_KEY, '', 0, 0, false, 0); } catch { }

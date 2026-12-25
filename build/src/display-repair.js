@@ -3,8 +3,24 @@ const HeminiDisplay = (() => {
   const owned = new WeakSet();
   const clock = /^<clock>[ \t]*[^|｜<>\n]{1,128}(?:[|｜][^|｜<>\n]{1,128}){3}[ \t]*$/i;
   const head = /^(\s*(?:【reply】\s*)?)<(think|thinking)>/i;
-  const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|mind_log|action|think|thinking)>/i;
+  const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|mind_log|action|think|thinking)>|<\/?lang_draft\b/i;
   const unsafe = /<%|%>|{{|<\s*(?:!doctype|html|script|iframe|svg|style|pre|code|object|embed|textarea|details)\b|<!--|\x60{3}|~{3}/i;
+
+  // 双语写作：外文底稿忘了收尾，后面整段中文会跟着一起被收起来。找到第一段中文正文，在它前面补上。
+  // 一段中文都没有的，把开头的标签去掉，让人看得到写了什么
+  function closeDraft(text) {
+    const open = /<lang_draft(?:\s[^<>]*)?>/i.exec(text);
+    if (!open || /<\/lang_draft\s*>/i.test(text)) return text;
+    const from = open.index + open[0].length, rest = text.slice(from);
+    let at = -1, pos = 0;
+    for (const line of rest.split('\n')) {
+      const s = line.trim(), han = (s.match(/[\u4e00-\u9fff]/g) || []).length, other = (s.match(/[\u3040-\u30ff\uac00-\ud7afA-Za-z\u00c0-\u017f]/g) || []).length;
+      if (s && (/^<(?:clock|options|mind_log|mind|mind_veil|UpdateVariable|StatusPlaceHolderImpl|now_plot|story_body|game)\b/i.test(s) || han >= 6 && other < han * .12)) { at = pos; break; }
+      pos += line.length + 1;
+    }
+    if (at < 0) return text.slice(0, open.index) + rest.trimStart();
+    return rest.slice(0, at).trim() ? text.slice(0, from + at) + '</lang_draft>\n' + text.slice(from + at) : text.slice(0, open.index) + rest.slice(at);
+  }
 
   // 只解开整个结构块外的一对纯文本围栏。真实代码、示例和卡片自己的 HTML 不动。
   function unwrap(s) {
@@ -51,7 +67,7 @@ const HeminiDisplay = (() => {
 
   function repair(raw, wrap = false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !marker.test(raw)) return raw;
-    let text = unwrap(raw);
+    let text = closeDraft(unwrap(raw));
     if (unsafe.test(text)) return raw;
     let prefix = '';
     const start = head.exec(text);
@@ -64,10 +80,10 @@ const HeminiDisplay = (() => {
         prefix = text.slice(0,end); text = text.slice(end);
       } else {
         // 仅以独立行、成对的正文标记或四字段时间为界。无可靠锚点时留给原文查看。
-        const m = /^[ \t]*(?:<(now_plot|story_body|game)>|<(clock|scene_time)>[^<>\r\n|｜]+(?:[|｜][^<>\r\n|｜]+){3}<\/\2>)/im.exec(rest);
+        const m = /^[ \t]*(?:<(now_plot|story_body|game)>|<(clock|scene_time)>[^<>\r\n|｜]+(?:[|｜][^<>\r\n|｜]+){3}<\/\2>|<lang_draft(?:\s[^<>]*)?>)/im.exec(rest);
         if (!m?.index || m.index>24000 || /<\/?(?:think|thinking|clock|scene_time|now_plot|story_body|game)>/i.test(rest.slice(0,m.index))) return raw;
         const boundary = m.index, after = rest.slice(boundary+m[0].length);
-        if (!after.trim() || /<(?:clock|scene_time)>/i.test(after)) return raw;
+        if (!after.trim() || !/lang_draft/i.test(m[0]) && /<(?:clock|scene_time)>/i.test(after)) return raw;
         if (m[1]) {
           const end = /<\/(now_plot|story_body|game)>/i.exec(after);
           if (!end || end[1].toLowerCase()!==m[1].toLowerCase() || !after.slice(0,end.index).trim() ||
@@ -79,6 +95,8 @@ const HeminiDisplay = (() => {
       }
     }
     if (/<\/?think(?:ing)?>/i.test(text)) return raw;
+    const draft = /^\s*<lang_draft(?:\s[^<>]*)?>[\s\S]*?<\/lang_draft\s*>\s*/i.exec(text);
+    if (draft) { prefix += draft[0]; text = text.slice(draft[0].length); }
     // 尾部资料整段原样保留，不进入变量、状态栏和摘要内部做替换。
     const at = text.search(/<(?:UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])/i);
     const tail = at < 0 ? '' : text.slice(at);

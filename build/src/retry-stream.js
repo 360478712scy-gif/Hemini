@@ -19,7 +19,8 @@ function createRetryStream() {
     const opening = start.match(/^<(think|thinking|reasoning)>/i);
     if (opening) {
       const end = start.indexOf('<', opening[0].length);
-      if (end < 0) return true;
+      // 思考里已经写到五栏，就是正经回复，不用再扣着：思维链这才能边写边亮
+      if (end < 0) return !/^<(?:think|thinking|reasoning)>\s*【局势】/i.test(start);
       const closing = '</' + opening[1].toLowerCase() + '>';
       const tag = start.slice(end, end + closing.length).toLowerCase();
       if (tag !== closing) return closing.startsWith(tag);
@@ -75,7 +76,8 @@ function createRetryStream() {
           if (data==='[DONE]') return;
           const parsed=JSON.parse(data), choice=parsed?.choices?.[0], delta=choice?.delta || {};
           if (parsed?.error || parsed?.choices?.length>1 || choice?.index>0 || delta.images?.length ||
-              delta.tool_calls?.some(call=>call.index>0 || call.function?.name && call.function.name!==toolName))
+              delta.tool_calls?.some(call=>call.function?.name ? call.function.name!==toolName :
+                call.index>0 && calls[0]?.[call.index]?.function?.name!==toolName))
             throw Error('PG frame');
           if (parsed.usage || parsed.usageMetadata) usage(parsed);
           if (!choice) continue;

@@ -46,7 +46,7 @@ const HeminiResponse = (() => {
   }
 
   const unframe = raw => raw.trim().replace(/^【reply】\s*/i, '')
-    .replace(/^<(think|thinking|reasoning)>[^<>]*<\/\1>\s*/i, '').replace(/^【reply】\s*/i, '').trim();
+    .replace(/^<(think|thinking|reasoning)>[^<>]*<\/\1>\s*/i, '').replace(/^<lang_draft(?:\s[^<>]*)?>[^<>]*<\/lang_draft>\s*/i, '').replace(/^【reply】\s*/i, '').trim();
   // 只为识别建立副本，流式前缀和完整回包必须使用同一套字符规则。
   const serviceText = value => value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g,'').replace(/[‘’]/g,"'");
   // 复述玩家给出的原句时，即使前后有界面标记，也不能当成服务道歉。
@@ -374,8 +374,8 @@ const HeminiResponse = (() => {
     // 一次线性扫描。只计算可靠正文范围，不返回或保存思考文本。
     const stack = [], starts = [], segments = [];
     let last = 0;
-    const tagRe = /<(\/?)(think(?:ing)?|mind(?:_log|_veil)?|clock|options|UpdateVariable|events|review_cot|think_nya|report_nya|reasoning|tool_call|tool_result)(?=[\s>]|\/\s*>)[^<>]*>/gi;
-    const thought = tag => tag === 'think' || tag === 'thinking' || tag === 'reasoning';
+    const tagRe = /<(\/?)(think(?:ing)?|mind(?:_log|_veil)?|clock|options|UpdateVariable|events|review_cot|think_nya|report_nya|reasoning|lang_draft|tool_call|tool_result)(?=[\s>]|\/\s*>)[^<>]*>/gi;
+    const thought = tag => tag === 'think' || tag === 'thinking' || tag === 'reasoning' || tag === 'lang_draft';
     const mark = tag => { if (!malformed.includes(tag)) malformed.push(tag); };
     for (const match of original.matchAll(tagRe)) {
       const tag = match[2].toLowerCase(), closing = !!match[1];

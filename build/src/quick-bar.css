@@ -1,0 +1,56 @@
+/* 底栏：贴在最新回复下面的一行淡字，没有框、没有底色，和正文落在同一片背景上。平时不出声，效果都放在切档和点下去的那一刻 */
+:host {
+  display: block; position: relative; margin-top: 12px;
+  font-family: "Hemini Num", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", system-ui, sans-serif;
+  /*@LANG night*/ --ease: cubic-bezier(.22, 1, .36, 1); --spring: cubic-bezier(.3, 1.5, .5, 1);
+}
+:host(.light-ink) { /*@LANG day*/ }
+:host(.bare) { margin-right: 46px; }      /* 没装拓展包：酒馆的换候选箭头在右边，让开它 */
+* { box-sizing: border-box; }
+button { appearance: none; position: relative; margin: 0; font: inherit; letter-spacing: inherit; color: inherit; background: transparent; border: 0; cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible { outline: 2px solid var(--brass); outline-offset: 0; }
+#qb-wrap { container-type: inline-size; }
+.qb-bar { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 13px; line-height: 1.4; color: var(--ink3); }
+.qb-left, .qb-right { display: flex; align-items: center; } .qb-left { flex: 1; min-width: 0; gap: 10px; } .qb-right { flex: none; gap: 2px; margin-right: -7px; }
+.qb-pane { display: flex; align-items: center; flex: none; }
+/* 名字这一格平时写“亲密档位”，手指到哪一档、刚切到哪一档，就写那一档叫什么；都是四个字，后面的不会跟着挪 */
+.qb-lbl { display: grid; align-items: center; min-width: 4em; margin: 0 8px 0 0; line-height: 36px; letter-spacing: .04em; white-space: nowrap; } .qb-lbl > * { grid-area: 1/1; transition: opacity .16s, transform .24s var(--ease); } .qb-lbl em { font-style: normal; color: var(--ink2); opacity: 0; transform: translateY(7px); }
+.qb-left[data-say] .qb-lbl span { opacity: 0; transform: translateY(-7px); } .qb-left[data-say="0"] .n0, .qb-left[data-say="1"] .n1, .qb-left[data-say="2"] .n2, .qb-left[data-say="3"] .n3 { opacity: 1; transform: none; } .qb-left[data-say]:not([data-say="0"]) em { color: var(--rose); }
+/* 四个数字，选中的那个亮一点，底下一小道光；换档时光自己滑过去 */
+.qb-seg { --w: 32px; position: relative; display: flex; }
+.qb-lv { width: var(--w); height: 36px; padding: 0 0 2px; font-size: 15px; color: var(--ink3); transition: color .16s, transform .34s var(--spring); }
+.qb-lv[aria-checked=true] { color: var(--brass); font-weight: 560; } .qb-lv[aria-checked=true].rose { color: var(--rose); }
+.qb-cur { position: absolute; left: 0; bottom: 5px; width: var(--w); height: 2px; pointer-events: none; transform: translateX(calc(var(--at) * var(--w))); transition: transform .46s var(--ease); } .qb-cur::before { content: ""; position: absolute; inset: 0 10px; background: var(--fill); transition: background-color .3s; } .qb-seg:not([data-lv="0"]) .qb-cur::before { background: var(--rose); }
+/* 小滑块：滑到右边是带上，左边是不带 */
+.qb-bdsm { display: inline-flex; align-items: center; gap: 8px; height: 36px; margin-left: 6px; padding: 0 8px; font-size: 12.5px; letter-spacing: .05em; transition: color .14s; }
+.qb-bdsm i { position: relative; width: 22px; height: 12px; box-shadow: inset 0 0 0 1.3px currentColor; transition: background-color .2s; } .qb-bdsm i::before { content: ""; position: absolute; left: 3px; top: 3px; width: 6px; height: 6px; background: currentColor; transition: transform .34s var(--spring); } .qb-bdsm[aria-pressed=true] { color: var(--rose); } .qb-bdsm[aria-pressed=true] i { background: var(--rose-wash); } .qb-bdsm[aria-pressed=true] i::before { transform: translateX(10px); }
+/* 总结：攒了几楼，那一排刻度就亮到哪儿；正在整理时有一段光来回走 */
+.qb-sum { display: inline-flex; flex-direction: row-reverse; align-items: center; gap: 11px; flex: none; height: 36px; padding: 0 8px; transition: color .14s; }
+.qb-sum u { position: relative; width: 53px; height: 11px; overflow: hidden; text-decoration: none; background: repeating-linear-gradient(90deg, var(--edge) 0 1.5px, transparent 1.5px 5px); } .qb-sum u::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, currentColor 0 1.5px, transparent 1.5px 5px) 0 0 / calc(var(--v, 0) * 100%) 100% no-repeat; }
+.qb-sum.active u::before { background-image: repeating-linear-gradient(90deg, var(--fill) 0 1.5px, transparent 1.5px 5px); opacity: .85; } .qb-sum.warn { color: var(--rose); } .qb-sum.busy u::before { background-size: 100% 100%; animation: qb-run 1.1s ease-in-out infinite alternate; } @keyframes qb-run { from { transform: translateX(-70%); } to { transform: translateX(70%); } }
+/* 预设方案：写着眼下用的是哪一份，点开换一份 */
+.qb-kit { display: inline-flex; align-items: center; gap: 7px; min-width: 0; height: 36px; padding: 0 8px; transition: color .14s; } .qb-kit i { display: none; } .qb-kit b { font: inherit; max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .qb-kit::after { content: ""; flex: none; width: 5px; height: 5px; margin: -3px 0 0; border: solid currentColor; border-width: 0 1.3px 1.3px 0; transform: rotate(45deg); opacity: .8; }
+.qb-msg { flex: 1; min-width: 0; padding: 0 8px; line-height: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ink2); letter-spacing: .02em; animation: qb-say .4s var(--ease); } @keyframes qb-say { from { opacity: 0; transform: translateX(-12px); } }
+/* 齿轮和眼睛只是两枚线条，指到才亮；收起以后只留一只闭着的眼睛 */
+.qb-act { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 36px; padding: 0; color: var(--ink3); transition: color .14s; } .qb-act.hot { color: var(--rose); }
+.qb-act svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; transition: transform .6s var(--ease); }
+.qb-fold-row { display: flex; justify-content: flex-end; align-items: center; min-height: 36px; margin-right: -7px; }
+@media (hover: hover) {
+  .qb-lv:not([aria-checked=true]):hover:enabled { color: var(--ink); transform: translateY(-2px); } .qb-lv.rose:not([aria-checked=true]):hover:enabled { color: var(--rose); }
+  .qb-bdsm:hover:enabled, .qb-sum:hover:enabled, .qb-kit:hover:enabled { color: var(--ink); } .qb-act:hover:enabled { color: var(--brass); } .qb-act[data-qb=panel]:hover svg { transform: rotate(90deg); }
+  .qb-left:has(.qb-lv:hover) .qb-lbl > :not(#x) { opacity: 0; transform: translateY(-7px); }
+  .qb-left:has(.qb-lv[data-n="0"]:hover) .qb-lbl > .n0:not(#x), .qb-left:has(.qb-lv[data-n="1"]:hover) .qb-lbl > .n1:not(#x), .qb-left:has(.qb-lv[data-n="2"]:hover) .qb-lbl > .n2:not(#x), .qb-left:has(.qb-lv[data-n="3"]:hover) .qb-lbl > .n3:not(#x) { opacity: 1; transform: none; }
+}
+/* 点下去的那一刻：锁定框收拢、细光扩开、碎光飞起。全在单独一层里，用完就撤，不碰底栏本身 */
+#qb-fx { position: absolute; inset: 0; pointer-events: none; } #qb-fx > * { position: absolute; left: 0; top: 0; --c: var(--fill); } #qb-fx > .rose { --c: var(--rose); }
+.fx-lock { --l: 7px; --t: 1.5px; background: linear-gradient(var(--c), var(--c)) 0 0 / var(--l) var(--t), linear-gradient(var(--c), var(--c)) 0 0 / var(--t) var(--l), linear-gradient(var(--c), var(--c)) 100% 0 / var(--l) var(--t), linear-gradient(var(--c), var(--c)) 100% 0 / var(--t) var(--l), linear-gradient(var(--c), var(--c)) 0 100% / var(--l) var(--t), linear-gradient(var(--c), var(--c)) 0 100% / var(--t) var(--l), linear-gradient(var(--c), var(--c)) 100% 100% / var(--l) var(--t), linear-gradient(var(--c), var(--c)) 100% 100% / var(--t) var(--l); background-repeat: no-repeat; }
+.fx-line { height: 1px; background: linear-gradient(90deg, transparent, var(--c) calc(var(--x) * 1px), transparent); } .fx-dash { height: 2px; background: linear-gradient(90deg, transparent, var(--c)); } .fx-dash.back { background: linear-gradient(270deg, transparent, var(--c)); } .fx-bit { width: 4px; height: 4px; background: var(--c); }
+/* 手机上放不下一行：档位一行，其余另起一行，齿轮和眼睛留在右边 */
+@container (max-width: 560px) { .qb-bar[data-msg] :is(.qb-sum, .qb-kit) { display: none; } }
+@container (max-width: 540px) { .qb-left { flex-wrap: wrap; gap: 0 6px; } .qb-sum { padding-left: 0; } .qb-msg { overflow: visible; padding: 0; } .qb-bar { align-items: flex-end; } }
+@container (max-width: 330px) { .qb-lbl { display: none; } }
+@media (pointer: coarse) {
+  /* 手指点的范围往外放一圈，看着不变大 */
+  .qb-seg { --w: 38px; } .qb-cur::before { inset: 0 13px; } .qb-lv, .qb-bdsm, .qb-sum, .qb-kit { height: 42px; } .qb-act { width: 40px; height: 42px; }
+}

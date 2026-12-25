@@ -1,0 +1,59 @@
+// ── 线上工坊 ── 和后台说话的只有这里。不注册也能用：第一次点赞、评价、发布时，悄悄领一个匿名身份，存在酒馆自己的设置里。
+// 注册账号只要名字和密码，好处是换一台电脑也接得上：预设方案、收藏、安装记录跟着走。
+// 密码在这边先做二十万次运算再送出去，后台看不到原文。聊天内容和接口密钥从不经过这里。
+const heminiCloud = (() => {
+  const HOME = 'https://workshop.hemini.workers.dev', TERMS = 1, SPOT = 'hemini_cloud', ears = new Set(); let loose = null, busy = null;
+  // 本机联调时换成自己的后台：只认本机地址
+  const base = () => { try { const v = W.localStorage.getItem('hemini-cloud-base'); if (v && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(v)) return v; } catch { } return HOME; };
+  const box = () => { const s = adapter.getST()?.extensionSettings; if (!s) return loose ??= {}; if (!s[SPOT] || typeof s[SPOT] !== 'object') s[SPOT] = {}; return s[SPOT]; }, keep = () => { try { adapter.getST()?.saveSettingsDebounced?.(); } catch { } for (const f of [...ears]) try { f(); } catch { } };
+  class Fault extends Error { constructor(m, more = {}) { super(m); Object.assign(this, more); } }
+  // 一次来回。连不上、被拒绝，都换成能直接给人看的一句话
+  async function call(method, path, { body, raw, auth = false, wait = 20000 } = {}) {
+    const stop = new W.AbortController(), t = setTimeout(() => stop.abort(), wait), me = box(); let r; try { r = await W.fetch(base() + '/v1/' + path, { method, headers: { ...(auth && me.token ? { authorization: 'Bearer ' + me.token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: raw ?? (body ? JSON.stringify(body) : undefined), signal: stop.signal, credentials: 'omit' }); } catch { throw new Fault('无法连接创意工坊，请检查网络后重试。', { code: 'offline' }); } finally { clearTimeout(t); }
+    let v = null; try { v = await r.json(); } catch { } if (r.ok && v) return v; throw new Fault(v?.error || '创意工坊暂时不可用，请稍后重试。', { ...v, status: r.status });
+  }
+  // 要写东西才需要身份：没有就领一个；旧的失效了（比如在别处改了密码），匿名的重新领，登录过的请他重新登录
+  async function join() { const me = box(), v = await call('POST', 'me', { body: { name: me.name || '', terms: me.terms || 0 } }); Object.assign(me, { token: v.token, id: v.id, login: '' }); keep(); return v; }
+  async function ask(method, path, o = {}) {
+    const me = box(); if (!me.token) await (busy ??= join().finally(() => { busy = null; }));
+    try { return await call(method, path, { ...o, auth: true }); } catch (e) {
+      if (e.code === 'token') { const was = me.login; me.token = ''; me.id = ''; if (was) { me.login = ''; keep(); throw new Fault('登录已失效，请重新登录。', { code: 'login' }); } await join(); return call(method, path, { ...o, auth: true }); }
+      if (e.code === 'terms' && me.terms >= TERMS) { await call('PUT', 'me', { body: { terms: TERMS }, auth: true }); return call(method, path, { ...o, auth: true }); } throw e;
+    }
+  }
+
+  // ── 密码 ── 浏览器自带的算法只在 https 和本机网址上能用；用局域网网址开酒馆时，换成下面这份一样结果的
+  const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''), TIMES = 200000;
+  async function key(login, pass) {
+    const enc = new TextEncoder(), salt = enc.encode('hemini-workshop|' + login.trim().toLowerCase()), p = enc.encode(pass.normalize('NFC')); if (W.crypto?.subtle) { const k = await W.crypto.subtle.importKey('raw', p, 'PBKDF2', false, ['deriveBits']); return hex(await W.crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: TIMES }, k, 256)); }
+    return new Promise((ok, no) => { const u = W.URL.createObjectURL(new W.Blob(['(' + heminiStretch + ')()'], { type: 'text/javascript' })), w = new W.Worker(u); w.onmessage = e => { ok(hex(e.data)); w.terminate(); W.URL.revokeObjectURL(u); }; w.onerror = () => { no(new Fault('当前浏览器无法完成加密，请使用 HTTPS 或本机地址打开酒馆。')); w.terminate(); }; w.postMessage([p, salt, TIMES]); });
+  }
+
+  // ── 账号 ──
+  const enter = v => { Object.assign(box(), { token: v.token, id: v.id, login: v.login, name: v.name || box().name || '' }); keep(); return v; };
+  const signup = async (login, pass) => { const v = await ask('POST', 'account', { body: { login, key: await key(login, pass) } }); box().login = v.login; keep(); return v; };      // 原来的匿名身份原样变成账号
+  const login = async (name, pass) => enter(await call('POST', 'account/login', { body: { login: name, key: await key(name, pass) } }));
+  const rescue = async (name, code, pass) => enter(await call('POST', 'account/rescue', { body: { login: name, rescue: code, key: await key(name, pass) } }));
+  const repass = async (old, pass) => { const n = box().login; return ask('PUT', 'account', { body: { old: await key(n, old), key: await key(n, pass) } }); };
+  const leave = () => { const me = box(); for (const k of ['token', 'id', 'login', 'revs']) Reflect.deleteProperty(me, k); keep(); }, logout = async () => { try { await call('POST', 'account/logout', { auth: true }); } catch { /* 连不上也照样退出 */ } leave(); }, close = async pass => { const n = box().login; await ask('DELETE', 'me', n ? { body: { key: await key(n, pass || '') } } : {}); leave(); };      // 注册过的，注销要再验一次密码
+
+  // ── 同步 ── 本机和账号各改过一些时，两边合并，谁也不盖掉谁
+  let syncing = null; const parts = new Map(); const share = (name, o) => { parts.set(name, o); };
+  async function syncOne(name, { pack, merge }) { const me = box(); me.revs ||= {}; for (let i = 0; i < 4; i++) { const far = i || me.revs[name] === undefined ? await ask('GET', 'me/box/' + name) : null; if (far) { me.revs[name] = far.rev; if (far.body) merge(far.body); } try { const v = await ask('PUT', 'me/box/' + name, { body: { rev: me.revs[name] || 0, body: pack() } }); me.revs[name] = v.rev; keep(); return; } catch (e) { if (e.code !== 'behind') throw e; me.revs[name] = e.rev; if (e.body) merge(e.body); } } }
+  function sync() { const me = box(); if (!me.login || !me.token) return Promise.resolve(false); return syncing ??= (async () => { for (const [n, o] of parts) { const far = await ask('GET', 'me/box/' + n); me.revs ||= {}; me.revs[n] = far.rev; if (far.body) o.merge(far.body); await syncOne(n, o); } me.synced = Date.now(); keep(); return true; })().finally(() => { syncing = null; }); }
+  let later = 0; const soon = () => { if (!box().login) return; clearTimeout(later); later = setTimeout(() => { if (!runtimeDisposed) sync().catch(e => { if (e.code !== 'offline') console.warn('[Hemini 工坊] 同步', e.message); }); }, 4000); }; cleanupFns.push(() => clearTimeout(later));
+
+  return { call, ask, share, sync, soon, signup, login, rescue, repass, logout, close, Fault, cover: h => base() + '/v1/cover/' + h, page: p => base() + p, TERMS,
+    get me() { return box(); }, get agreed() { return (box().terms || 0) >= TERMS; }, async agree() { const me = box(); me.terms = TERMS; keep(); if (me.token) call('PUT', 'me', { body: { terms: TERMS }, auth: true }).catch(() => { }); }, rename(n) { const me = box(); me.name = n; keep(); if (me.token) call('PUT', 'me', { body: { name: n }, auth: true }).catch(() => { }); }, onChange(f) { ears.add(f); return () => ears.delete(f); } };
+})();
+// 二十万次 HMAC-SHA-256。只在没有自带算法的网址上才用到，放在后台线程里算
+function heminiStretch() {
+  const K = new Uint32Array(64), H0 = new Uint32Array(8); { let n = 2, i = 0; const frac = x => (x - Math.floor(x)) * 4294967296 | 0; while (i < 64) { let p = true; for (let j = 2; j * j <= n; j++) if (n % j === 0) { p = false; break; } if (p) { if (i < 8) H0[i] = frac(Math.sqrt(n)); K[i++] = frac(Math.cbrt(n)); } n++; } }
+  const w = new Uint32Array(64); function block(s, m, o) { for (let i = 0; i < 16; i++) w[i] = m[o + i]; for (let i = 16; i < 64; i++) { const a = w[i - 15], b = w[i - 2]; w[i] = (w[i - 16] + (((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3)) + w[i - 7] + (((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10))) | 0; } let [a, b, c, d, e, f, g, h] = s; for (let i = 0; i < 64; i++) { const t = (h + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + K[i] + w[i]) | 0, u = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c))) | 0; h = g; g = f; f = e; e = (d + t) | 0; d = c; c = b; b = a; a = (t + u) | 0; } s[0] += a; s[1] += b; s[2] += c; s[3] += d; s[4] += e; s[5] += f; s[6] += g; s[7] += h; }
+  const words = b => { const n = Math.ceil((b.length + 9) / 64) * 16, o = new Uint32Array(n); b.forEach((v, i) => { o[i >> 2] |= v << (24 - i % 4 * 8); }); o[b.length >> 2] |= 128 << (24 - b.length % 4 * 8); return o; }, hash = b => { const s = H0.slice(), m = words(b); m[m.length - 1] = b.length * 8; for (let i = 0; i < m.length; i += 16) block(s, m, i); return s; }, bytes = s => { const o = new Uint8Array(s.length * 4); s.forEach((v, i) => { o[i * 4] = v >>> 24; o[i * 4 + 1] = v >>> 16; o[i * 4 + 2] = v >>> 8; o[i * 4 + 3] = v; }); return o; };
+  onmessage = ({ data: [p, salt, times] }) => {
+    if (p.length > 64) p = bytes(hash(p)); const pad = x => { const o = new Uint32Array(16); for (let i = 0; i < 64; i++) o[i >> 2] |= ((p[i] || 0) ^ x) << (24 - i % 4 * 8); const s = H0.slice(); block(s, o, 0); return s; }, inn = pad(0x36), out = pad(0x5c), tail = new Uint32Array(16);
+    const mac = m => { const s = inn.slice(), q = words(m); q[q.length - 1] = (m.length + 64) * 8; for (let i = 0; i < q.length; i += 16) block(s, q, i); return end(s); }, end = s => { tail.fill(0); tail.set(s); tail[8] = 0x80000000; tail[15] = 768; const o = out.slice(); block(o, tail, 0); return o; }, next = u => { tail.fill(0); tail.set(u); tail[8] = 0x80000000; tail[15] = 768; const s = inn.slice(); block(s, tail, 0); return end(s); };
+    const first = new Uint8Array(salt.length + 4); first.set(salt); first[first.length - 1] = 1; let u = mac(first); const r = u.slice(); for (let i = 1; i < times; i++) { u = next(u); for (let j = 0; j < 8; j++) r[j] ^= u[j]; } postMessage(bytes(r).buffer);
+  };
+}

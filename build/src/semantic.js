@@ -10,7 +10,9 @@ function createSemanticSearch() {
     try { stored = JSON.parse(W.localStorage.getItem(KEY) || '{}'); } catch { }
     const read = kind => {
       const x = stored?.[kind];
-      return { ...empty(), url: typeof x?.url === 'string' ? x.url : '', model: typeof x?.model === 'string' ? x.model : '' };
+      const url = typeof x?.url === 'string' ? x.url : '', name = typeof x?.model === 'string' ? x.model : '';
+      let home = false; try { home = !!name && /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(url).hostname); } catch { }
+      return { ...empty(), url, model: name, on: x?.on === true && home };
     };
     return { embed: read('embed'), rank: read('rank'), cards: false };
   };
@@ -55,7 +57,8 @@ function createSemanticSearch() {
         !next.embed.on || next.cards !== cfg.cards) clear();
     else cancel();
     cfg = next;
-    const fields = ({ url, model }) => ({ url, model });
+    // 本机服务记住开着没有，刷新以后接着用；在线服务要密钥也可能计费，仍旧只在本页有效
+    const fields = ({ url, model, on, key }) => { let home = false; try { home = !!url && loopback(new URL(url)); } catch { } return on && home && !key ? { url, model, on: true } : { url, model }; };
     try { W.localStorage.setItem(KEY, JSON.stringify({ embed: fields(cfg.embed), rank: fields(cfg.rank) })); }
     catch { return false; }
     return true;

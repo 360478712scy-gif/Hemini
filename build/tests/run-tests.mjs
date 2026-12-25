@@ -7,6 +7,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { render, runDisplayRegex, runPromptRegex } from './pipeline.mjs';
 import { fixtures } from './fixtures.mjs';
 import { matchesApprovedPrompts } from './prompt-baseline.mjs';
@@ -28,31 +29,15 @@ const LEFTOVER = /<\/?(?:think|thinking|clock|mind|mind_veil|mind_log|options)\b
 
 check(matchesApprovedPrompts(preset), '去八股补丁以外不得改动提示词、顺序或开关');
 
-// 酒馆先替换世界书原文，后编译 EJS。不可见分隔符也会破坏 JavaScript 标识符。
+// 第三方线路文本兼容（e004）已撤掉：它在部分词里插不可见字符，会破坏模板代码。预设、面板里都不该再有，发出去的原文一字不改
 const compatId = '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e004';
-const compatRule = scripts.find(r=>r.id === compatId);
+const compatOld = JSON.parse(fs.readFileSync(path.join(ROOT,'base/Hemini.base.json'),'utf8')).extensions.regex_scripts.find(r=>r.id === compatId);
 {
-  const old = JSON.parse(fs.readFileSync(path.join(ROOT,'base/Hemini.base.json'),'utf8')).extensions.regex_scripts
-    .find(r=>r.id === compatId);
+  check(!!compatOld && !scripts.some(r=>r.id === compatId) && !preset.extensions.tavern_helper.scripts.some(x=>/rx004|防误拦/.test(x.content)),'文本兼容规则和开关都已撤掉');
   const program = "    const children = [1,2,3];\n    const hasChildren = children.length % 2;\n    print(hasChildren);";
   const ejs = '<%\n'+program+'\n%>';
-  const before = runPromptRegex([{...old,disabled:false}],ejs,0,5);
-  let rejected = false;
-  try { new vm.Script(before.slice(2,-2)); } catch (err) { rejected = err.name === 'SyntaxError'; }
-  check(rejected && before.split('\n')[1].charCodeAt(13)===0x2060,'旧规则复现第 14 列的模板编译错误');
-  check(compatRule.disabled && compatRule.placement.join(',')==='1,2','文本兼容仍默认关闭，世界书不经聊天替换');
-  const enabled = scripts.map(r=>r===compatRule ? {...r, disabled:false} : r);
-  for (const depth of [0,1,6]) {
-    for (const text of [ejs,'<script>const children=[];</script>','children','{{getvar::children}}'])
-      check(runPromptRegex(enabled,text,depth,5)===text,'世界书原文保留，深度 '+depth);
-    for (const place of [1,2]) {
-      for (const text of [ejs,'正文\r\n'+ejs+'\r\n<%= children.length %>','<%_ const children = [1] _%>'])
-        check(runPromptRegex(enabled,text,depth,place)===text,'聊天中的 EJS 保持原文，来源 '+place);
-      const sample = 'the children read a book.';
-      const previous = runPromptRegex([{...old,disabled:false}],sample,depth,place);
-      check(previous!==sample && runPromptRegex(enabled,sample,depth,place)===previous,'普通聊天沿用原行为，来源 '+place);
-    }
-  }
+  for (const depth of [0,1,6]) for (const place of [1,2,5]) for (const text of [ejs,'<script>const children=[];</script>','{{getvar::children}}','the children read a book.'])
+    check(runPromptRegex(scripts,text,depth,place)===text,'发出去的原文不变，深度 '+depth+' 来源 '+place);
 }
 
 for (const unclosed of ['<mind_log>未完','<options><option>未完</option>']) {
@@ -86,7 +71,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 {
   const h = body('full');
   check(count(h, 'class="custom-hm-slate"') === 1, 'full：思维链应有 1 个');
-  check(h.includes('<summary class="custom-hm-sl-sum"><i class="custom-hm-sl-l"></i><span class="custom-hm-sl-name">思维链<i class="custom-hm-sl-mark"></i></span><i class="custom-hm-sl-r"></i></summary>'), 'full：思维链标题栏结构不对（应为 线｜思维链+小标记｜线）');
+  check(h.includes('<summary class="custom-hm-sl-sum"><i class="custom-hm-sl-l"><i></i><i></i></i><span class="custom-hm-sl-name">思维链<i class="custom-hm-sl-mark"></i></span><i class="custom-hm-sl-r"><i></i><i></i></i></summary>'), 'full：思维链标题栏结构不对（应为 两节｜思维链+中间那节｜两节）');
   check(count(h, 'class="custom-hm-row"') === 5, 'full：思维链应分成 5 栏');
   check(/<details class="custom-hm-vo custom-hm-vo-veil"><summary class="custom-hm-vo-sum"><span class="custom-hm-vo-who">林知夏<\/span><span class="custom-hm-vo-dots" aria-hidden="true"><i><\/i><i><\/i><i><\/i><\/span><\/summary><span class="custom-hm-vo-say">怎么会是他去拿的[^<]*<\/span><\/details>/.test(h), 'full：遮盖心声应是折叠块（标题条里只有人名和小箭头，内容在折叠里）');
   check(h.includes('data-k="黑箱"'), 'full：缺黑箱一栏');
@@ -161,7 +146,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 // 流式半截
 {
   const t = body('stream-think');
-  check(t.includes('custom-hm-slate-live') && !t.includes('因果'), 'stream-think：应显示“记录中”，不露半截思考');
+  check(t.includes('custom-hm-slate-live') && !/【|】/.test(t) && t.replace(/<style>[\s\S]*?<\/style>/g, '').replace(/<[^>]*>/g, '').replace(/局势|因果|活人|镜头|思维链|\s/g, '') === '', 'stream-think：只该看见节点和栏名，不露半截思考');
   const c = body('stream-clock');
   check(!c.includes('2026年12月') && c.includes('custom-hm-slate'), 'stream-clock：半截时间栏应先藏起来');
   const o = body('stream-options');
@@ -186,7 +171,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 {
   const ids = scripts.map((s) => s.id);
   check(new Set(ids).size === ids.length, '预设：正则 id 重复');
-  check(scripts.length === 18, `预设：正则应为 18 条，实际 ${scripts.length}`);
+  check(scripts.length === 25, `预设：正则应为 25 条，实际 ${scripts.length}`);
   const clockPrompt = preset.prompts.find((x) => x.identifier === 'addon_scene_clock');
   check(!!clockPrompt && clockPrompt.content.includes('<clock>'), '预设：缺时间栏提示词');
   for (const po of preset.prompt_order) {
@@ -201,7 +186,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     const pc = panelScript?.content || '';
     check(!pc.includes('appendInexistentScriptButtons') && !pc.includes('function registerScriptButton'), '设置面板：脚本里不应再注册“Hemini 设置”按钮');
     check(!pc.includes('data-qb="hide"') && !pc.includes("toggleSwitch('qbvis'") && !pc.includes('if (!readQuickBarVis()) { unmount(); return; }'), '底栏：应不能再被隐藏（× 按钮、面板开关、可见性判断都要去掉）');
-    check(pc.includes('(heminiEntrances.has(\'bar\') ? QB_GEAR_BTN : \'\') +\n          \'<button type="button" class="qb-act" data-qb="fold"') && pc.includes('QB_ICON_EYE_SHUT + \'</button>'), '底栏：齿轮在左、眼睛在右；收起后显示闭眼');
+    check(/'<div class="qb-right">' \+ gear \+ '<button type="button" class="qb-act" data-qb="fold"/.test(pc) && pc.includes('QB_ICON_EYE_SHUT + \'</button>'), '底栏：齿轮在左、眼睛在右；收起后显示闭眼');
     check(!/data-qb="(fold|panel)"[^>]*>(收起|设置)</.test(pc), '底栏：设置和收起应是图标，不再是文字');
     check(pc.includes("['wand', 'bar', 'float', 'top']") && pc.includes("shadowRoot?.querySelector('[data-qb=\"panel\"]')") &&
       pc.includes("form.before(topHost)") && !pc.replace(/^  const css = \{"dark":.+$/m,'').includes('qr--button'), '引导：四个独立入口和底栏齿轮应绑定真实目标');
@@ -216,6 +201,9 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   let syntaxOk = true;
   try { new Function(js); } catch (e) { syntaxOk = false; fails.push('设置面板脚本语法错误：' + e.message); }
   check(syntaxOk, '设置面板脚本能解析');
+  // 改写时漏掉一个函数，平时看不出来，走到那一步才报错。逐个核对用到的名字都有定义。
+  const lost = JSON.parse(execFileSync(process.execPath, ['--expose-internals', path.join(ROOT, 'tests/undefined-names.cjs'), path.join(ROOT, 'dist/设置面板.js')], { encoding: 'utf8' })).filter(x => !['window', 'setTimeoutSafe', 'OffscreenCanvas', 'document', 'createImageBitmap', 'onmessage', 'postMessage'].includes(x.name));     // 后五个是后台线程里才有的名字
+  check(!lost.length, '设置面板：用到了没有定义的名字 ' + lost.map(x => x.name + '（第 ' + x.line + ' 行）').join('、'));
   check(preset.function_calling === true && count(js, '// @hemini-tool-body ') === 1 &&
     count(js, 'const HeminiFormHistory =') === 1 && count(js, 'const HeminiSession =') === 1 && !js.includes('const HeminiToolBody = null;'),
     '正式构建必须包含工具正文与开场表单，且只装载一次');
@@ -223,50 +211,30 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(order.every((s, i) => count(js, s) === 1 && (!i || js.indexOf(order[i - 1]) < js.indexOf(s))),
     '先确定工具通道，再绑定重试和流式恢复');
   check(js.includes(`PANEL_VER = '${VER.panelVersion}'`) && js.includes(`PRESET_VER = '${VER.version}'`), `设置面板：版本号应与 version.json 对齐（v${VER.version} / 面板 v${VER.panelVersion}）`);
-  // 新旧引导用单独的完成标记。交互、实际入口位置、草稿和邀请拒绝在宿主里验。
-  const gi = js.indexOf('// ── 新手引导 · 并肩标注');
-  check(gi > 0 && js.trimEnd().endsWith('})();') && gi < js.lastIndexOf('})();'), '引导：脚本的闭包');
-  const gjs = js.slice(gi,js.indexOf('guide.scheduleAuto();',gi)+21);
-  check(gjs.includes("GUIDE_SEEN_KEY = 'hemini-guide-seen-v1'") && gjs.includes("PREVIOUS_GUIDE = 'hemini-guide-seen-v2'") && gjs.includes("GUIDE_REVISION = 'hemini-guide-seen-v4'") &&
-    gjs.includes('runtimeHandle.registerGuideLauncher(() => guide.open())'), '引导：有一次邀请、新用户和重看入口');
-  const copy = JSON.parse(js.match(/const GUIDE_TEXT = (.*?);\n/)[1]);
-  for (const key of ['appearance','doors','intro','quick','finish'])
-    check(gjs.includes("id:'" + key + "',phase:"), '引导：缺少独立步骤 '+key);
-  for (const key of ['entry','preference','words','size','book','search','generate','schemes','person','writing','intimateChoice','readTheme','archiveAuto','people','rule','retryHelp','world','card','updates'])
-    check(gjs.includes("['" + key + "',"), '引导：缺少分区定位 '+key);
-  check(/onTab\(dlg,arg\)/.test(js) && gjs.includes("s.gate && page === s.page") && gjs.includes('!current().gate') &&
-    !gjs.includes('tab(p,page)?.click()'), '引导：分区只等实际点击，不能自动代按');
-  check(gjs.includes('tavernLook.cancel()') && gjs.includes('tavernLook.commit(choice.tone,choice.mode)') &&
-    js.includes('hemini-tavern-appearance-v1') && js.includes('--tide-ink'), '主题预览能取消，应用后存储个人选择');
-  for (const page of ['Narrative','Style','Intimate','Reader','Memory','Album','Engine','Wake','Tools'])
-    check(copy['map'+page]?.endsWith('。') && gjs.includes('tourCopy.map'+page), '引导：缺少分区用途 '+page);
-  check(!copy.gateLabel && !copy.currentTab && !copy.allTopics && !/点「\{tab\}」进入|面板介绍/.test(JSON.stringify(copy)),
-    '引导：不重复点击指令和导航标题');
-  check(gjs.includes('tabHint(s)') && !gjs.includes('data-g="topics"') && !gjs.includes('function directory(') &&
-    !/跳到指定功能|目录|页码跳转|返回引导/.test(JSON.stringify(copy)) && js.includes('data-act="pageHelp"') && gjs.includes('class="g-dismiss"'),
-    '引导：没有隐藏目录，分区帮助在面板内启动');
-  check(gjs.includes('svgIcon(s.icon) + esc(s.title)') && gjs.includes('view.selection(s.page)') &&
-    js.includes('selection:guideSelection') && !copy.mapStyle.includes('对白比例'),'引导：真实分区名、图标和当前选择');
-  check(gjs.includes('panelForGuide.get(p).act(item.cmd)') && gjs.includes('openSection:page=>open(false,page)') && gjs.includes('onSaved(p)'), '引导：常用设置由面板实际执行，真实保存有回调');
-  check(!/渡口|靠岸|启程|小故事|故事卷|换个说法/.test(JSON.stringify(copy)), '引导：移除虚构故事和无关的演示');
-  for (const s of ['BAAI/bge-m3','BAAI/bge-reranker-v2-m3','127.0.0.1:17331','/v1/embeddings','/v1/rerank'])
-    check(copy.agentPrompt.includes(s),'配置提示词缺少 '+s);
-  check(gjs.includes("panelForGuide.get(p)?.act('tab|'+s.page)") && gjs.includes("setHole(r)") && !gjs.includes('activeTeardown(false)') && !gjs.includes('summaryEngine.updateCfg('),
-    '引导：复用真实设置，不覆写整份配置、关闭父窗');
-  check(!/color-scheme:\s*light dark/.test(gjs) && gjs.includes('guide.stopAuto();') && gjs.includes("guide.close('dispose')"), '引导：样式与卸载');
-  check(gjs.includes('.g-shade path { fill: var(--shade); fill-rule: evenodd; }') && !/backdrop-filter:\s*blur|200vmax/.test(gjs), '引导：轻遮罩取景框');
-  check(gjs.includes('dialog.g[open] { display: block; animation: g-show') && !gjs.includes("classList.add('shown')"), '引导：CSS 动画');
+  // 新手引导：圈住真实界面的十七步。真的走一遍、做到才打勾、暂停后接着来，在 panel-host.mjs 里验；这里核对步骤和文案对得上。
+  const words = f => JSON.parse(fs.readFileSync(path.join(ROOT, 'src/' + f + '.json'), 'utf8')), tour = words('tour-copy'), copy = words('guide-copy'), labels = words('interface');
+  const steps = js.slice(js.indexOf('const TOUR = ['), js.indexOf('];', js.indexOf('const TOUR = ['))).split('\n').filter(x => x.includes('{ id:')), tourIds = steps.map(x => x.match(/id: '(\w+)'/)[1]);
+  check(tourIds.length === 17 && tourIds.join() === Object.keys(tour).join(), '引导：步骤和文案不一一对应');
+  for (const [i, id] of tourIds.entries()) check(tour[id].title && tour[id].text && (!/want:|done:/.test(steps[i]) || (tour[id].task && tour[id].praise)), '引导：「' + id + '」缺标题、正文、任务或完成反馈');
+  check(tour.vector.buttons.length === 3 && tour.vector.copied && /agent/.test(tour.vector.text) && js.includes('writeText(GUIDE_TEXT.agentPrompt)'), '引导：接入向量化召回那一步要能一键复制部署提示词');
+  check(js.includes("GUIDE_REVISION = 'hemini-guide-seen-v5'") && js.includes("TOUR_KEY = 'hemini-tour-v1'"), '引导：新用户只自动弹一次，进度单独记着');
+  for (const s of ['BAAI/bge-m3','BAAI/bge-reranker-v2-m3','127.0.0.1:17331','/v1/embeddings','/v1/rerank',copy.mwWayLocalName,copy.mwTestJoin,labels.semantic[0]])
+    check(copy.agentPrompt.includes(s),'部署提示词缺少 '+s);
+  // 界面文案按正常软件的写法，聊天口吻的词不许混进来
+  const spoken = /啥|咋|老是|顺手|干脆|随便|照样|眼下|折腾|毛病|岔子|搭边|一股脑|一口气|拿主意|塞进|捞|咱|嗨|吧。|呢。|嘛/;
+  for (const [name, list] of [['引导', Object.values(tour).flatMap(x => [x.title, x.text, x.task, x.praise, x.copied, x.touch?.text, x.touch?.task])], ['窗口', Object.entries(copy).filter(([k]) => k !== 'agentPrompt').map(x => x[1])], ['设置', Object.values(labels).flat()]])
+    for (const s of list.filter(Boolean)) check(!spoken.test(s), name + '文案有口语：' + s);
   const names = [...js.matchAll(/matchName: '([^']+)'/g)].map((m) => m[1]);
   check(names.length >= 14, `设置面板：正则开关数量不对（${names.length}）`);
   for (const n of names) check(scripts.some((s) => s.scriptName.includes(n)), `设置面板：开关“${n}”找不到对应正则`);
-  check(js.includes("'prompt|addon_scene_clock'"), '设置面板：缺时间栏开关');
+  check(js.includes("toggleRow('addon_scene_clock', 'clock'"), '设置面板：缺时间栏开关');
   // 改名：用户叫它“思维链”
   check(!JSON.stringify(preset).includes('场记单'), '改名：预设里还留着“场记单”');
   check(preset.prompts.find((x) => x.identifier === 'hemini_slate_cot').name === '🧠 思维链', '改名：思维链条目名不对');
   check(scripts.some((s) => s.scriptName === 'Hemini · 思维链折叠查看') && scripts.some((s) => s.scriptName === 'Hemini · 思维链分栏'), '改名：思维链正则名不对');
   // 心声标记与选项一行
   const css = scripts.find((s) => s.scriptName.startsWith('Hemini · 界面样式表')).replaceString;
-  check(css.includes(".hm-vo-who::after{content:'· 心声'"), '心声：人名后缺「· 心声」标记');
+  check(css.includes(".hm-vo-who::after{content:'心声'"), '心声：人名后缺「心声」标记');
   check(!/\.hm-vo-veil\{[^}]*background/.test(css), '心声：折叠块不该再有底色框');
   check(!css.includes('轻点'), '心声：不该再有“轻点…”提示字');
   check(!/hm-vo-say[^{]*\{[^}]*(?:filter:blur|text-shadow:0)/.test(css), '心声：折叠版不该再模糊文字');
@@ -295,7 +263,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   for (const dead of ['破限', 'QUICKBAR_VIS_KEY', 'readQuickBarVis', 'writeQuickBarVis', "cmd === 'qbvis'", '免插件', '小白X']) {
     check(!js.includes(dead), `设置面板：不应残留“${dead}”`);
   }
-  check(css.includes('.hm-val{min-width:0;line-height:1.75;white-space:pre-line}'), '思维链样式：.hm-val 应保留换行（white-space:pre-line）');
+  check(/\.hm-val\{[^}]*white-space:pre-line/.test(css), '思维链样式：.hm-val 应保留换行（white-space:pre-line）');
 }
 
 // 回归：深楼层样式、多行思维链（含黑箱续行/列表/性能）
@@ -530,45 +498,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(sumRes.ok && !seenPrompt.includes('未来剧透秘密2') && seenPrompt.includes('第1天·茶室') && chatMetadata.hemini_summary.volumes.length === 2 && chatMetadata.hemini_summary.volumes[1].summary === '新分支二卷纪要',
     '总结回溯：删楼后新总结应基于有效账本并丢弃失效未来卷');
 
-  // M3 & M2：BDSM 偏好走草稿/放弃/保存事务 + TavernHelper 实时预设正则同步
-  await rt.open();
-  await new Promise((r) => setTimeout(r, 15));
-  const clickAct = (act) => panelDlg.dispatch('click', {
-    target: { closest: (sel) => (sel === '[data-act]' ? { getAttribute: () => act, disabled: false } : null) },
-  });
-  const foot = panelDlg.parentNode.getElementById('hm-foot');
-  const detailDraft = panelDlg.parentNode.getElementById('hm-detail');
-  clickAct('tab|intimate');
-  clickAct('r18lv|3');
-  check(/data-act="r18bdsm"[^>]*aria-checked="false"|aria-checked="false"[^>]*data-act="r18bdsm"/.test(detailDraft.innerHTML) &&
-    detailDraft.innerHTML.match(/<button\b[^>]+>/g).find(b=>b.includes('prompt|hemini_r18_bdsm'))?.includes('aria-checked="false"'),
-    '新用户底栏 3 档默认不带 BDSM');
-  clickAct('discard');
-  clickAct('r18bdsm');
-  check(foot.innerHTML.includes('1 项待保存') && storage.get('hemini-bdsm-pref-v1') === undefined,
-    'BDSM 事务：0 档切换 BDSM 应进入待保存草稿，不立即写 localStorage');
-  clickAct('discard');
-  check(foot.innerHTML.includes('已同步') && storage.get('hemini-bdsm-pref-v1') === undefined,
-    'BDSM 事务：点击放弃应撤销 BDSM 改动');
-  clickAct('r18bdsm');
-  clickAct('r18lv|3');
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-  const savedP = savedPresetCalls[0]?.obj?.prompts || [];
-  check(storage.get('hemini-bdsm-pref-v1') === '1' && savedP.find((x) => x.identifier === 'hemini_r18_bdsm')?.enabled === true,
-    'BDSM 事务：保存后落盘 localStorage 且 3 档按草稿偏好生效');
-  clickAct('r18bdsm');
-  check(foot.innerHTML.includes('1 项待保存'), 'BDSM 事务：3 档点一次 BDSM 应记为 1 项待保存');
-  clickAct('r18lv|3'); clickAct('save');
-  await new Promise(r=>setTimeout(r,15));
-  check(storage.get('hemini-bdsm-pref-v1') === '0' && savedPresetCalls.at(-1)?.obj.prompts.find(p=>p.identifier==='hemini_r18_bdsm')?.enabled === false,
-    '关闭已保存的快捷偏好后，3 档恢复不含 BDSM');
-  clickAct('regex|8c14a9f0-31b2-4e7a-9c11-01a5b7d2e014');
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-  const proseAfter = replacedRegexCalls[0]?.next?.find((r) => r.id === '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e014');
-  check(replacedRegexCalls.length === 1 && replacedRegexCalls[0].opts?.type === 'preset' && proseAfter?.enabled === false,
-    '正则同步：存在 oai.extensions.regex_scripts 时保存仍应同步 TavernHelper 预设正则');
+  // 面板的点选、自动保存、撤销、亲密细调和引导要在真浏览器里验，见 tests/panel-host.mjs。
 
   // 自动更新与设置面板「检查更新」测试
   const actualManifestSha = crypto.createHash('sha256').update(Buffer.from(presetRaw, 'utf8')).digest('hex');
@@ -585,15 +515,13 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(pureSha === nodeSha, '更新模块：纯 JS SHA-256 兜底实现应与标准 SHA-256 逐位一致');
   check(upd.compareSemver('1.0.2', '1.0.1') === 1 && upd.compareSemver('1.10.0', '1.2.9') === 1 && upd.compareSemver('1.0.1', '1.0.1') === 0 && upd.compareSemver('1.0.0', '1.0.1') === -1,
     '更新模块：语义版本号比较逻辑应正确');
+  // 预设名跟着版本走：带旧版本号的改成新的，玩家自己起的、已经是新的、别家的都不动；重名时让开
+  { const V = VER.version, W = upd.wantedName; for (const [from, to] of [['Hemini-1.1.5', 'Hemini-' + V], ['Hemini-1.0.1', 'Hemini-' + V], ['Hemini 1.1.4', 'Hemini ' + V], ['hemini v1.1.4 自用', 'hemini v' + V + ' 自用'], ['Hemini_1.1.3(夜)', 'Hemini_' + V + '(夜)'], ['Hemini-' + V, ''], ['Hemini-9.0.0', ''], ['Hemini', ''], ['我的 Hemini-1.1.5', ''], ['Hemini-1.1.5.2', ''], ['Gemini-1.1.5', ''], ['', '']]) check(W(from) === to, '预设改名：「' + from + '」应得「' + to + '」，实得「' + W(from) + '」');
+    check(W('Hemini-1.1.5', ['Hemini-' + V]) === 'Hemini-' + V + ' (2)' && W('Hemini-1.1.5', ['hemini-' + V, 'Hemini-' + V + ' (2)']) === 'Hemini-' + V + ' (3)', '预设改名：重名时要让开'); }
 
-  // 切到「辅助」页：应渲染 MVU 强制输出开关与「版本与更新」区块
-  clickAct('tab|tools');
-  const detail = panelDlg.parentNode.getElementById('hm-detail');
-  const staff = panelDlg.parentNode.querySelector('.staff');
-  check(detail.innerHTML.includes('状态栏、插图与 MVU 同步') && detail.innerHTML.includes('data-act="prompt|addon_mvu_force"'),
-    'MVU 开关：设置面板「辅助」页应渲染「状态栏、插图与 MVU 同步」开关');
-  check(detail.innerHTML.includes('版本与更新') && detail.innerHTML.includes('data-act="toggleAutoUpdate"') && detail.innerHTML.includes('data-act="checkUpdate"') && detail.innerHTML.includes(`v${VER.version}`),
-    '更新界面：设置面板「辅助」页底部应渲染自动更新开关与检查更新入口');
+  const rows = () => { const r = upd.rows(false); return r.updates + r.autoUpdate; };
+  check(rows().includes('版本与更新') && rows().includes('data-act="toggleAutoUpdate"') && rows().includes('data-act="checkUpdate"') && upd.brief().version === VER.version,
+    '更新界面：系统页应有自动更新开关、检查更新入口和当前版本号');
 
   // v1.0.2：默认采样上限 65535 / 2000000 + 默认关闭原生思考框 + 思考强度/纯思维链切换 + 亲密竖排卡片 + MVU + 主角名/玩家情节优先
   check(preset.openai_max_tokens === 65535 && preset.openai_max_context === 2000000 && preset.max_context_unlocked === true,
@@ -601,101 +529,14 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(preset.show_thoughts === false && preset.reasoning_effort === 'auto',
     '默认思考：show_thoughts 应为 false（不请求原生思考），reasoning_effort 应为 auto');
 
-  // 亲密页逐项编辑，底栏才切整套。检查最终打包的面板，而非复刻判断函数。
-  clickAct('r18lv|0');
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-  clickAct('tab|intimate');
-  const fields = ['base', 'gear_1_slow', 'gear_2_conquest', 'gear_3_wild', 'bdsm'].map(k => 'prompt|hemini_r18_' + k);
-  // 底栏不打开设置也能工作。在设置函数之外提取成品的共享判断和快捷组合。
+  // 底栏不打开设置也能工作：32 种组合逐一核对它显示几档，混搭不冒充预设。
   const r18Code = panelCode.slice(panelCode.indexOf('function getR18Level('), panelCode.indexOf('function getMindMode('));
   const quickLevel = vm.runInNewContext(r18Code + '\nquickR18Level');
-  const toggleField = i => clickAct(fields[i]);
-  const readFields = () => {
-    const buttons = detail.innerHTML.match(/<button\b[^>]+>/g) || [];
-    return fields.map(act => buttons.find(b => b.includes('data-act="' + act + '"'))?.includes('aria-checked="true"'));
-  };
-  const getLabel = () => /aria-live="polite">([^<]+)<\/span>/.exec(detail.innerHTML)?.[1];
-  check(!detail.innerHTML.includes('ruler-grid cols-4') && !detail.innerHTML.includes('role="radio"') &&
-    count(detail.innerHTML, 'class="mode-card rose" role="checkbox"') === 3 &&
-    readFields().every(b => b === false) && detail.innerHTML.includes('data-act="r18bdsm"'),
-    '亲密页保留三张竖排卡片，五个实际条目都能单独调整，快捷 3 档偏好独立保存');
-  // 依次为底座、慢火、强势、狂野、BDSM。3 档允许两种 BDSM 取值。
-  const known = new Map([[0, '0 档'], [1, '仅底座'], [3, '1 档'], [5, '2 档'], [13, '3 档'], [29, '3 档']]);
+  const fields = ['base', 'gear_1_slow', 'gear_2_conquest', 'gear_3_wild', 'bdsm'].map(k => 'hemini_r18_' + k), known = new Map([[0, 0], [1, 0], [3, 1], [5, 2], [13, 3], [29, 3]]);
   for (let mask = 0; mask < 32; mask++) {
-    clickAct('r18lv|0');
-    const expected = fields.map((_, i) => !!(mask & (1 << i)));
-    expected.forEach((on, i) => { if (on) toggleField(i); });
-    const label = known.get(mask) || '自定义';
-    const flags = Object.fromEntries(fields.map((act, i) => [act.slice(7), expected[i]]));
-    const before = JSON.stringify(flags);
-    const digit = mask === 1 ? 0 : label === '自定义' ? 'custom' : Number(label[0]);
-    check(quickLevel(flags) === digit && JSON.stringify(flags) === before,
-      '底栏只读映射 ' + mask + '，全关与仅底座均显示 0，其他混搭不冒充预设');
-    check(readFields().every((v, i) => v === expected[i]) && getLabel() === label &&
-      (mask === 0 ? foot.innerHTML.includes('已同步') : foot.innerHTML.includes('亲密 ' + label)) &&
-      detail.innerHTML.includes('data-act="r18lv|0"') === !!mask,
-      '亲密细调 ' + expected.map(Number).join('') + ' 应逐项保留并显示「' + label + '」');
+    const flags = Object.fromEntries(fields.map((id, i) => [id, !!(mask & (1 << i))])), before = JSON.stringify(flags);
+    check(quickLevel(flags) === (known.has(mask) ? known.get(mask) : 'custom') && JSON.stringify(flags) === before, '底栏只读映射 ' + mask + '，全关与仅底座均显示 0，其他混搭不冒充预设');
   }
-  clickAct('discard');
-  toggleField(0); toggleField(1); toggleField(1);
-  check(getLabel() === '仅底座' && foot.innerHTML.includes('1 项待保存') && !foot.innerHTML.includes('亲密 1 档'),
-    '撤销慢火后保留独立底座，不折算为 1 档');
-  toggleField(2); toggleField(3); toggleField(4);
-  check(getLabel() === '3 档' && readFields().join() === 'true,false,true,true,true', '手动凑齐快捷 3 档也应正确识别');
-  clickAct('r18bdsm');
-  check(getLabel() === '3 档' && readFields()[4] && storage.get('hemini-bdsm-pref-v1') === '0' && foot.innerHTML.includes('5 项待保存'),
-    '切换下次快捷偏好不修改当前条目，两个开关分别计数，保存前不落盘');
-  clickAct('discard');
-  clickAct('r18lv|3');
-  check(getLabel() === '3 档' && readFields().join() === 'true,false,true,true,false', '放弃草稿后快捷 3 档仍遵循已保存的偏好');
-  clickAct('r18lv|0');
-  check(!detail.innerHTML.includes('data-act="r18lv|0"') && foot.innerHTML.includes('已同步'), '全部关闭只清空当前五项');
-
-  // 阅读页的原生思考显示与生成页的模型参数分别生效。
-  clickAct('tab|reader');
-  const nativeView = win.document.head.getElementById('hemini-native-view');
-  const nativeHidden = () => nativeView?.parentNode === win.document.head;
-  const switchHidden = () => /aria-checked="true" aria-label="隐藏酒馆原生思考" data-act="hideNativeReasoning"/.test(detail.innerHTML);
-  const paramsBeforeView = JSON.stringify(oai);
-  check(switchHidden() && nativeHidden() && nativeView.textContent.includes('.mes_reasoning_details') &&
-    !nativeView.textContent.includes('.mes_text') && !detail.innerHTML.includes('隐藏原生框'), '原生框默认隐藏，选择器和说明不会误伤预设思维链');
-  clickAct('hideNativeReasoning');
-  check(!switchHidden() && !nativeHidden() && storage.get('hemini-hide-native-reasoning-v1') === '0' && foot.innerHTML.includes('已同步'),
-    '显示原生思考立即生效，无需保存预设');
-  clickAct('hideNativeReasoning');
-  check(switchHidden() && nativeHidden() && storage.get('hemini-hide-native-reasoning-v1') === '1' &&
-    paramsBeforeView === JSON.stringify(oai), '原生框开关不动模型请求、提示词和其他显示选项');
-  clickAct('tab|engine');
-  check(detail.innerHTML.includes('推荐 65535') && detail.innerHTML.includes('max="65535"') && foot.innerHTML.includes('已同步'),
-    '默认参数：思考页应显示「推荐 65535」且滑块在 65535 时无多余待保存差值');
-  check(detail.innerHTML.includes('关闭模型思考 · 全换思维链') && detail.innerHTML.includes('data-act="cotonly"') && detail.innerHTML.includes('模型原生思考强度') && detail.innerHTML.includes('data-act="re|high"'),
-    '思考页：应渲染纯思维链切换开关与模型原生思考强度分段条');
-  clickAct('cotonly');
-  check(detail.innerHTML.includes('纯思维链已开') && foot.innerHTML.includes('纯思维链') && foot.innerHTML.includes('2 项待保存'),
-    '思考页：开启纯思维链应进入待保存状态（reasoning_effort=min + hemini_cot_full_mode=true）');
-  const saveCountBeforeCot = savedPresetCalls.length;
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-  const savedAfterCot = savedPresetCalls[saveCountBeforeCot]?.obj;
-  check(savedAfterCot && savedAfterCot.reasoning_effort === 'min' && savedAfterCot.show_thoughts === false && savedAfterCot.prompts.find((x) => x.identifier === 'hemini_cot_full_mode')?.enabled === true && savedAfterCot.prompts.find((x) => x.identifier === 'hemini_slate_cot')?.enabled === true,
-    '思考页：保存纯思维链后应持久化 reasoning_effort=min、show_thoughts=false 并启用全权思维链条目');
-  clickAct('re|high');
-  check(!detail.innerHTML.includes('纯思维链已开') && foot.innerHTML.includes('2 项待保存'),
-    '思考页：点选原生思考强度「高」应自动退出纯思维链模式');
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-  const savedAfterHigh = savedPresetCalls[saveCountBeforeCot + 1]?.obj;
-  check(savedAfterHigh && savedAfterHigh.reasoning_effort === 'high' && savedAfterHigh.show_thoughts === false && savedAfterHigh.prompts.find((x) => x.identifier === 'hemini_cot_full_mode')?.enabled === false,
-    '思考页：保存原生思考强度「高」应写入 reasoning_effort=high 并关闭全权思维链条目');
-  clickAct('re|auto');
-  clickAct('save');
-  await new Promise((r) => setTimeout(r, 15));
-
-  clickAct('tab|tools');
-  clickAct('prompt|addon_mvu_force');
-  check(foot.innerHTML.includes('1 项待保存'), 'MVU 开关：点击切换应记入待保存草稿');
-  clickAct('discard');
 
   const cotFullPrompt = preset.prompts.find((p) => p.identifier === 'hemini_cot_full_mode');
   const mvuPrompt = preset.prompts.find((p) => p.identifier === 'addon_mvu_force');
@@ -708,29 +549,29 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     const ci = po.order.findIndex((x) => x.identifier === 'hemini_slate_cot');
     const fi = po.order.findIndex((x) => x.identifier === 'hemini_cot_full_mode');
     const mi = po.order.findIndex((x) => x.identifier === 'addon_mvu_force');
-    return ci >= 0 && fi === ci + 1 && mi === ci + 2 && po.order[fi].enabled === false && po.order[mi].enabled === false;
+    return ci >= 0 && fi === ci + 1 && mi > fi && po.order.slice(fi + 1, mi).every((x) => /^hemini_(pov_director_tail|bilingual_)/.test(x.identifier)) && po.order[fi].enabled === false && po.order[mi].enabled === false;
   });
   const DEFENSIVE_RE = /严禁|禁止|绝不|不得|铁律|红线|警告|不许|必须|务必|切勿|严防|死则|绝对/;
   check(!!cotFullPrompt && cotFullPrompt.enabled === false && cotFullPrompt.content.includes('750 字') && !DEFENSIVE_RE.test(cotFullPrompt.content),
     '纯思维链条目：默认关闭、放宽至 750 字且无防御性措辞');
   check(!!mvuPrompt && mvuPrompt.enabled === false && cotAndMvuPlacedRight && mvuPrompt.content.includes('<UpdateVariable>') && !DEFENSIVE_RE.test(mvuPrompt.content),
     'MVU 强制输出：默认关闭、与纯思维链条目顺次排在思维链后方且正文无防御性措辞');
-  check(antiClicheP.content.includes('陈述式催答收尾') && cotP.content.includes('正文末句不带问号，无催答收尾'),
-    '结尾去抛问：自然文笔第 5 条与思维链【镜头】应同步包含结尾去抛问与催答收尾规范');
+  check(antiClicheP.content.includes('催答句收尾') && cotP.content.includes('正文末句落在动作、陈述台词或现场变化，不带问号'),
+    '结尾去抛问：自然文笔与思维链【镜头】应同步包含结尾去问号与催答收尾规范');
   const wild = preset.prompts.find(p => p.identifier === 'hemini_r18_gear_3_wild');
-  for (const phrase of ['嗓音低沉/干脆', '微抬/微沉、一滞', '扬起/勾起/浮起一抹……的笑或弧度', '不用通用网文挑衅与嘴硬套话']) {
+  for (const phrase of ['嗓音低沉/干脆', '微抬/微沉、一滞', '扬起/勾起/浮起一抹……的笑或弧度', '避开网文呛人模板']) {
     check(count(antiClicheP.content, phrase) === 1, '去八股精修条目缺失或重复：' + phrase);
   }
-  check(antiClicheP.content.includes('正文最后一句（含角色对白）') && antiClicheP.content.includes('不以问号（？/?）收尾') &&
-    antiClicheP.content.includes('把问句放在对话中段') && cotP.content.includes('正文末句不带问号'),
+  check(antiClicheP.content.includes('正文最后一句（含角色对白）') && antiClicheP.content.includes('不以问号（？/?）或催答句收尾') &&
+    antiClicheP.content.includes('放对话中段') && cotP.content.includes('不带问号'),
     '正文和镜头都约束末句，保留中段问句');
   check(!!wild && !wild.content.includes('生理性泪水') && antiClicheP.content.includes('生理性泪水'),
     '三档不再要求写出自然文笔明确禁用的词');
-  check(mainP.content.includes('<UpdateVariable>') && optP.content.includes('在 </options> 之后'),
-    '被动 MVU 兼容：总纲与引导选项应明确允许角色卡/世界书变量更新与状态栏共存');
+  check(mainP.content.includes('卡片末尾结算块') && mainP.content.includes('状态栏、变量更新或插图') && optP.content.includes('<options>'),
+    '被动 MVU 兼容：总纲应明确允许角色卡/世界书变量更新、状态栏与选项块按顺序共存');
   check(mainP.content.includes('与客户端用户名区分开') && mainP.content.includes('按配角对待'),
     '主角名兼容：总纲应优先沿用创角/角色卡设定主角名，不与 {{user}} 混用');
-  check(paceIds.every((id) => preset.prompts.find((p) => p.identifier === id)?.content.includes('优先把玩家写出的动作与情节完整落进正文')) && cotP.content.includes('先落实 {{user}} 本轮明确写出的动作、入场人物与情节推进'),
+  check(paceIds.every((id) => { const c = preset.prompts.find((p) => p.identifier === id)?.content || ''; return c.includes('优先把玩家写出的动作与情节完整落进正文') || c.includes('优先完整落实'); }) && cotP.content.includes('先落实 {{user}} 明确写出的动作与情节'),
     '玩家情节优先：极慢/慢速/标准推进与思维链【因果】应优先完整落实玩家明确写出的入场与情节走向');
   const stanceP = preset.prompts.find((p) => p.identifier === 'craft_character_stance_speech');
   const wordP = preset.prompts.find((p) => p.identifier === 'hemini_word_count_2000');
@@ -741,19 +582,40 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     const pd = po.order.findIndex((x) => x.identifier === 'hemini_pov_dual');
     return p3 >= 0 && pd === p3 + 1 && po.order[pd].enabled === false;
   });
-  check(antiClicheP.content.includes('增量叙事与跨轮推进') && antiClicheP.content.includes('存量特征按变化触发') && antiClicheP.content.includes('直接跳过存量描写') && cotP.content.includes('作为后台连续性底账（正文只呈现本轮新变化）') && cotP.content.includes('直接选定 1 个推进局面的新变量') && !cotP.content.includes('点名要避开的旧反应模板') && !cotP.content.includes('避坑清单') && stanceP.content.includes('直接短答、抛出新条件或以手头动作接招，往前推进一步'),
+  check(antiClicheP.content.includes('仅在初见或实际变化时写一笔') && cotP.content.includes('作为后台底账（正文只写新变化）') && cotP.content.includes('直接选 1 个新变量推进局面') && !cotP.content.includes('点名要避开的旧反应模板') && !cotP.content.includes('避坑清单') && stanceP.content.includes('直接短答、抛新条件或用动作推进'),
     '正向防复读与存量去重：思维链后台底账隔离、零粉红大象清单，正文按变化触发存量特征并推进新变量');
-  check(stanceP.content.includes('独立议程与生活底色') && stanceP.content.includes('不在每场戏里机械凹人设') && stanceP.content.includes('情绪稳定、惯性与原设底线') && stanceP.content.includes('千人千面与务实口述感') && stanceP.content.includes('读透当前角色卡与已触发的世界书条目') && !stanceP.content.includes('单轮只取当前场面真正用得上的一两点设定') && style1P.content.includes('示好与服软须符合角色原设底线与当前筹码') && !style1P.content.includes('识时务示好') && cotP.content.includes('已激活世界书核心规则/专名') && cotP.content.includes('原设底线与眼下独立事务或私心') && cotP.content.includes('不凹标签'),
-    '活人感、人设情绪稳定与世界书深度：人物立场、明快爽文与思维链应同步稳住原设底线、生活底色、去油对白与情绪幅度并读透世界书');
-  check(wordP.content.includes('区间与收笔规则') && wordP.content.includes('上限封顶于 2,400 字') && wordP.content.includes('宁短勿超、宁短勿水') && wordP.content.includes('篇幅可自然低于下限') && !DEFENSIVE_RE.test(wordP.content) && !wordP.content.includes('无需死卡字数机器计数') && !wordP.content.includes('弹性目标而非硬指标') && cotP.content.includes('不超字数的精确停笔节点'),
-    '字数封顶、提前刹车与宁短勿水：篇幅条目无防御性措辞，守住上限且允许低推进回合自然短收笔');
-  check(mainP.content.includes('插图/媒体标签') && mainP.content.includes('不照抄上楼旧值') && cotP.content.includes('不照抄上楼旧值') && mvuPrompt.content.includes('数值变动克制有据') && mvuPrompt.content.includes('文本栏位与插图同步'),
+  const dictionP = preset.prompts.find((p) => p.identifier === 'hemini_modern_diction');
+  const clockP = preset.prompts.find((p) => p.identifier === 'addon_scene_clock');
+  const paceNormP = preset.prompts.find((p) => p.identifier === 'hemini_pace_normal');
+  const semiP = preset.prompts.find((p) => p.identifier === 'hemini_agency_semi');
+  check(stanceP.content.includes('独立议程与真实取舍') && stanceP.content.includes('情绪惯性与底线') && stanceP.content.includes('读透角色卡与已激活世界书') && style1P.content.includes('示好与让步符合角色原设底线与当前筹码') && style1P.enabled === false && cotP.content.includes('反事实校验') && cotP.content.includes('未通姓名') && !!dictionP && dictionP.enabled === true && !clockP.content.includes('申时三刻') && !paceNormP.content.includes('原则上留在同场景') && !semiP.content.includes('润色丰满') && !DEFENSIVE_RE.test(mainP.content + stanceP.content + antiClicheP.content + cotP.content + dictionP.content + clockP.content + paceNormP.content + semiP.content + optP.content),
+    'V2 精简去噪重构：全默认条目零防御词、去古文时间栏、防全知双锁含未通姓名、反事实防媚 user、松绑同场景与半抢话、默认关爽文开现代白话');
+  check(wordP.content.includes('目标约 2,000 字') && wordP.content.includes('常规范围 1,700～2,400 字') && wordP.content.includes('宁短勿水') && wordP.content.includes('篇幅可自然低于下限') && !wordP.content.includes('1,968') && !DEFENSIVE_RE.test(wordP.content),
+    '篇幅控制：保留目标约 2,000 字与区间弹性、去除机械计数器与防御措辞');
+  check(mainP.content.includes('状态栏、变量更新或插图') && mainP.content.includes('不照抄上楼旧值') && cotP.content.includes('状态栏/变量/插图') && mvuPrompt.content.includes('数值变动克制有据') && mvuPrompt.content.includes('文本栏位与插图同步'),
     '状态栏与插图刷新：总纲、思维链与状态同步协议应要求如实刷新变动字段、克制数值梯度并同步插图');
+  // 通用 Astra 世界书补漏召回：高精准命中、日常闲聊零误召回、跳过动态宏、附防顺杆限知头注
+  {
+    const ctxStart = panelCode.indexOf('const AstraContext =');
+    const ctxSrc = panelCode.slice(ctxStart, panelCode.indexOf('const HeminiMemory =', ctxStart));
+    const stampSrc = fs.readFileSync(path.join(ROOT, 'src/stamp.js'), 'utf8');
+    const sbA = { clampNum: (n, a, b) => Math.max(a, Math.min(b, Number(n) || 0)), SUMMARY_EXT_KEY: 'hemini_summary' };
+    vm.runInNewContext(stampSrc + '\n' + ctxSrc + '\nthis.AstraContext = AstraContext;', sbA);
+    const sampleLore = [
+      { uid: 1, enabled: true, constant: false, keys: ['妖精种'], comment: '妖精种', content: '第10位妖精种天性好奇，为了好看的发光石头和魔物肉钻进悲鸣洞穴，蜂群式松散编队，炼金术士视其翅粉为催化剂。' },
+      { uid: 2, enabled: true, constant: false, keys: ['强化'], comment: '武器强化', content: '城镇装备强化装置需炉岩炭与无色晶体，固定DC50，十级以上失败倒退至十级并需矛盾结晶。' },
+      { uid: 3, enabled: true, constant: false, keys: ['动态'], comment: 'EJS条目', content: '<% getvar("x") %> 这是一段带动态模板与好看的发光石头的条目，禁止补漏召回。' },
+    ];
+    const hit = sbA.AstraContext.fromWorldBook(sampleLore, [], { input: '听说悲鸣洞穴那群追着发光石头和魔物肉跑的自由探索团，翅粉还能当炼金催化剂？', budget: 1024 });
+    const miss = sbA.AstraContext.fromWorldBook(sampleLore, [], { input: '我喝了口麦酒，看了眼窗外天色。', budget: 1024 });
+    check(hit.stats.recalled.length === 1 && hit.stats.recalled[0].name === '妖精种' && hit.content.includes('不因收到参考资料就强行科普或顺从虚构前情') && !hit.content.includes('EJS条目') && miss.stats.recalled.length === 0,
+      '通用 Astra 补漏召回：精准召回未命中绿灯世界书、跳过 EJS、日常零误召回并附防顺杆限知头注');
+  }
   check(!!dualPovP && dualPovP.enabled === false && dualPovPlacedRight && !DEFENSIVE_RE.test(dualPovP.content) && dualPovP.content.includes('玩家主视角 + 剧情核心角色主视角') && dualPovP.content.includes('读者可见、角色彼此限知') && dualPovP.content.includes('相互独立'),
     '双视角条目：默认关闭、排在第三人称视角之后、与人称独立且守住双侧物理限知与无防御措辞');
 
   // 关闭自动更新开关 -> localStorage 写 0
-  clickAct('toggleAutoUpdate');
+  upd.setAutoUpdate(false);
   check(storage.get('hemini-auto-update-v1') === '0' && upd.readAutoUpdate() === false,
     '更新界面：点击自动更新开关应立即持久化到 localStorage');
 
@@ -788,7 +650,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     return { ok: false, status: 404, text: async () => '' };
   };
   const upToDateRes = await upd.checkNow();
-  check(upToDateRes.ok && !upToDateRes.hasUpdate && detail.innerHTML.includes('已是最新'),
+  check(upToDateRes.ok && !upToDateRes.hasUpdate && rows().includes('已是最新'),
     '更新检查：主源异常时应自动回退镜像，同版本显示「已是最新」');
 
   // 非法文件名（路径穿越）应被拦截
@@ -803,7 +665,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     return { ok: false, status: 404, text: async () => '' };
   };
   const foundRes = await upd.checkNow();
-  check(foundRes.ok && foundRes.hasUpdate && detail.innerHTML.includes(`新版 v${nextVer}`) && detail.innerHTML.includes('测试新版改动 A') && detail.innerHTML.includes('data-act="applyUpdate"') && staff.innerHTML.includes('staff-dot teal'),
+  check(foundRes.ok && foundRes.hasUpdate && rows().includes(`新版本 v${nextVer}`) && upd.brief().next === nextVer && upd.brief().logs.includes('测试新版改动 A') && rows().includes('data-act="applyUpdate"') && upd.hasUpdate(),
     '更新界面：发现新版后应展示版本号、更新日志、「立即更新」按钮与侧栏提醒点');
 
   // SHA-256 不匹配时必须中止写入
@@ -819,6 +681,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   // 模拟用户自定义配置：关掉字数条目、改采样温度、加自定义条目/正则/脚本
   savedPreset.temperature = 0.77;
+  savedPreset.extensions.regex_scripts.find(r => r.id === '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e014').disabled = true; // 玩家关掉了正文排版
   savedPreset.prompts.find(p=>p.identifier==='hemini_word_count_2000').content='保留我的自定义篇幅';
   for (const local of [savedPreset,stCtx.chatCompletionSettings]) {
     local.prompts=local.prompts.filter(p=>p.identifier!=='hemini_pov_dual');
@@ -837,21 +700,17 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   savedPreset.prompts.push({ identifier: 'user_custom_prompt', name: '我的自建条目', role: 'system', content: 'keep me', enabled: true });
   savedPreset.prompt_order.forEach((po) => po.order.push({ identifier: 'user_custom_prompt', enabled: true }));
   savedPreset.extensions.regex_scripts.push({ id: 'user-custom-rx', scriptName: '自建正则', disabled: false, findRegex: '/abc/', replaceString: 'def', placement: [2], markdownOnly: true, promptOnly: false });
-  Object.assign(savedPreset.extensions.regex_scripts.find(r => r.id === compatId),
-    {disabled:false,placement:[1,2,5],findRegex:'/legacy/gi'});
+  savedPreset.extensions.regex_scripts.push({...compatOld,disabled:false,placement:[1,2,5],findRegex:'/legacy/gi'});
   savedPreset.extensions.tavern_helper.scripts.push({ type: 'script', id: 'user-custom-script', name: '自建脚本', enabled: true, content: '// keep' });
 
-  // 面板打开期间触发后台静默检查（开启自动更新）应延后而不打断编辑
-  clickAct('toggleAutoUpdate');
+  // 面板开着时后台更新要延后，在 panel-host.mjs 里验。
+  upd.setAutoUpdate(true);
   mockFetchImpl = async (url) => {
     if (url.includes('manifest.json')) return { ok: true, status: 200, text: async () => JSON.stringify(v2Manifest) };
     if (url.includes(nextFile)) return { ok: true, status: 200, text: async () => remoteV2Json };
     return { ok: false, status: 404, text: async () => '' };
   };
   storage.set('hemini-update-meta-v1', JSON.stringify({ lastCheckAt: 0 }));
-  const deferredRes = await upd.checkSilent();
-  check(deferredRes.ok && deferredRes.deferred === true && replacedScriptTreeCalls.length === 0,
-    '静默更新：设置面板打开期间应延后静默写入，不打断用户编辑');
 
   // 关闭面板后触发后台静默自动更新 -> 应完整写入、保留所有用户配置、不调用 replaceTavernRegexes（不刷楼）、并调用 replaceScriptTrees
   rt.close();
@@ -867,7 +726,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     mockFetchImpl = async url => ({ok:true,status:200,text:async()=>url.includes('manifest.json') ? JSON.stringify(plainManifest) : json});
     storage.set('hemini-update-meta-v1', JSON.stringify({lastCheckAt:0}));
     const protectedUpdate = await upd.checkSilent();
-    check(protectedUpdate.manualOnly && !/^\/\/ @hemini-tool-body \d+\s*$/m.test(sc.content) && !sc.content.includes('HeminiFormHistory') && upd.renderSection(false).includes('移除工具正文并更新') &&
+    check(protectedUpdate.manualOnly && !/^\/\/ @hemini-tool-body \d+\s*$/m.test(sc.content) && !sc.content.includes('HeminiFormHistory') && rows().includes('移除工具正文并更新') &&
       savedPresetCalls.length === savesBefore && !replacedScriptTreeCalls.length && beforeUpdate === JSON.stringify(savedPreset),
       '更新缺少工具实现时保留当前版本，避免静默移除通道');
     mockFetchImpl = okFetch;
@@ -894,9 +753,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   const mergedCustomP = savedPreset.prompts.find((p) => p.identifier === 'user_custom_prompt');
   const mergedProseRx = savedPreset.extensions.regex_scripts.find((r) => r.id === '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e014');
   const mergedCustomRx = savedPreset.extensions.regex_scripts.find((r) => r.id === 'user-custom-rx');
-  const updatedCompat = savedPreset.extensions.regex_scripts.find(r=>r.id === compatId);
-  check(updatedCompat.disabled===false && !updatedCompat.placement.includes(5) && updatedCompat.findRegex===compatRule.findRegex,
-    '升级应保留旧用户打开的开关，使用修复后的匹配范围和模板保护');
+  check(!savedPreset.extensions.regex_scripts.some(r=>r.id === compatId) && !stCtx.chatCompletionSettings.extensions.regex_scripts.some(r=>r.id === compatId),
+    '升级时撤掉的规则不当成玩家自建的留下，开着的也清掉');
   const pushedScripts = replacedScriptTreeCalls[0]?.next || [];
   check(silentRes.ok && silentRes.version === nextVer && silentRes.hotReloaded === true,
     '静默更新：空闲时应自动完成下载、校验、保存并触发预设脚本热重载');

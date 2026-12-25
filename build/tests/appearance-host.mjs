@@ -2,13 +2,12 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { panelSteps } from './panel-steps.mjs';
 
 export async function testAppearance({page,calls,errors}) {
   const before = calls.length;
-  const bar = v => page.locator('#hemini-settings-host [data-act="'+v+'"]');
-  const click = v => bar(v).click();
-  const action = v => page.locator('#hemini-guide-host [data-g="'+v+'"]').click();
-  const shot = file => page.screenshot({path:path.join(process.env.HEMINI_SHOTS,file+'.png')});
+  const panel = panelSteps(page), shots = process.env.HEMINI_SHOTS;
+  const shot = async file => { if (shots) await page.screenshot({path:path.join(shots,file+'.png')}); };
   const style = '#hemini-tavern-appearance';
   const waitLook = async (look,tone)=>{
     await page.waitForFunction(([id,mode,t])=>{
@@ -31,39 +30,29 @@ export async function testAppearance({page,calls,errors}) {
     return {...rest,signature:hash(signature),host:hash(host)};
   });
   const current = await saved();
-  if (await page.locator('#hemini-guide-host').count()) await action('skip');
-  await page.evaluate(()=>window.__heminiPanelRuntime.open());
-  await click('tab|reader');
+  await panel.open('wake');
+  // 「潮痕美化」是面板自带的旧样式，只留给原来就选着它的人：新玩家看不到，存着它的打开还在
+  assert.equal(await panel.inCard('tavernLook|tide').count(),0);
+  const ready = async () => { await page.waitForFunction(()=>window.__heminiPanelRuntime?.getProtocol?.()); };
+  await panel.close(); await page.evaluate(()=>localStorage.setItem('hemini-tavern-appearance-v1','tide'));
+  await page.reload({waitUntil:'domcontentloaded'}); await ready(); await panel.open('wake');
   for (const look of ['off','colors','tide']) {
-    await click('tavernLook|'+look);
+    await panel.choose('tavernLook','tavernLook|'+look);
+    assert.equal(await panel.inCard('tavernLook|'+look).getAttribute('aria-checked'),'true');
     for (const tone of ['dark','light']) {
-      await click('theme|'+tone); await waitLook(look,tone);
-      assert.equal(await bar('theme|'+tone).getAttribute('aria-pressed'),'true');
-      assert.equal(await bar('tavernLook|'+look).getAttribute('aria-pressed'),'true');
-      assert.equal(await bar('save').isEnabled(),false);
+      await panel.choose('theme','theme|'+tone); await waitLook(look,tone);
+      assert.equal(await panel.inCard('theme|'+tone).getAttribute('aria-checked'),'true');
     }
   }
   const baseline=await saved();
   assert.deepEqual(baseline,{...current,tone:'light',mode:'tide'});
-  await shot('29-reader');
-  await click('tab|wake');
-  await click('openGuide');
-  await action('tone|dark');await action('look|colors');
-  await waitLook('colors','dark');
-  await action('preview');
-  await page.locator('#hemini-guide-host [data-g="unpreview"]').waitFor();
-  await page.waitForTimeout(370);
-  assert.equal(await bar('tab|wake').isVisible(),false);
-  await shot('30-rewatch');
-  await action('unpreview');
-  await action('skip');
-  await waitLook('tide','light');
+  await shot('29-主题-浅色');
+  // 撤销一步，配色跟着退回去；再选深色，关掉面板后仍然生效
+  await panel.all('undo').click(); await waitLook('tide','dark');
+  await panel.choose('theme','theme|light'); await waitLook('tide','light');
   assert.deepEqual(await saved(),baseline);
-  assert(await bar('tab|wake').isVisible());
-  await click('openGuide'); await action('tone|dark');
-  await action('apply');await waitLook('tide','dark');
-  await page.locator('#hemini-guide-host [data-step="doors"]').waitFor();
-  await action('skip'); await click('close');
+  await panel.choose('theme','theme|dark'); await waitLook('tide','dark');
+  await shot('30-主题-深色'); await panel.close(); await waitLook('tide','dark');
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.__heminiPanelRuntime?.getProtocol?.());
   await waitLook('tide','dark');
@@ -134,5 +123,5 @@ export async function testAppearance({page,calls,errors}) {
   assert.equal(await page.locator('#hemini-tide-tip,#hemini-tide-tip-style,[data-hemini-tide-title]').count(),0);
   assert.equal(calls.length,before);
   assert.deepEqual(errors,[]);
-  console.log('主题检查通过，配色、完整美化、预览回退、重看、刷新、已有主题、切出切回和卸载均正常。');
+  console.log('主题检查通过，配色、完整美化、撤销、刷新、已有主题、切出切回和卸载均正常。');
 }

@@ -1,5 +1,6 @@
 // 仅由 check.mjs 装入临时酒馆。送给 ST 的是 OpenAI 格式增量，由宿主真正解析、渲染和保存。
 import assert from 'node:assert/strict';
+import { panelSteps } from './panel-steps.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 const tool = 'soliumbra_reply';
@@ -361,20 +362,15 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(await page.locator('#chat [data-hemini-deck]').count(),0);
   console.log('真实 MESSAGE_UPDATED 重绘后无代码围栏或 iframe，保护草稿、追加、填入、打戳和单次发送通过。');
   await page.waitForFunction(()=>window.__heminiPanelRuntime.getProtocol().snapshot().records[0]?.result?.ended);
-  const settingButton = key => page.locator('#hemini-settings-host [data-act="'+key+'"]');
-  const tools = async () => {
-    await page.evaluate(()=>window.__heminiPanelRuntime.open());
-    await settingButton('tab|tools').click();
-  };
-  const toggle = key => settingButton('protocol|flag|'+key).click();
-  const closeTools = () => settingButton('close').click();
+  const panel = panelSteps(page), tools = () => panel.open('engine');
+  const toggle = key => panel.flip('protocol|flag|'+key), closeTools = () => panel.close();
   const close = () => page.locator('#hemini-protocol-host [data-p="close"]').click();
-  await tools();
-  assert.match(await page.locator('#hm-detail [data-setting="toolBody"] small').innerText(), /酒馆函数调用已开启/);
-  assert.equal(await page.locator('#hm-detail .sec-lbl').filter({hasText:/Neon/}).count(),0);
-  // 生成结束后面板仍会刷新。一次读取当前五个开关，避免下一次取尺寸时复用已移除的按钮。
+  await tools(); await panel.look('toolBody');
+  assert.equal(await panel.inCard('protocol|enableCalling').count(),0,'函数调用开着时不提示');
+  assert.doesNotMatch(await panel.card.innerText(),/Neon/);
+  // 生成结束后面板仍会刷新。一次读取五个开关，避免复用已移除的按钮。
   const flags={toolBody:true,toolForms:true,toolSession:false,toolContext:false,forwardEffort:true};
-  const shown=await page.locator('#hm-detail').evaluate((body,keys)=>{
+  const shown=await page.locator(panel.HOST+' #hm-list').evaluate((body,keys)=>{
     body.querySelector('[data-setting="toolSession"]').scrollIntoView({block:'center',behavior:'instant'});
     const box=body.getBoundingClientRect();
     return keys.map(key=>{
@@ -385,8 +381,8 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.deepEqual(shown,Object.entries(flags).map(([key,on])=>[key,String(on),true]));
   await shot('20-工具正文开关');
   await toggle('toolBody');
-  assert(await settingButton('protocol|flag|toolForms').isEnabled(),'表单精简独立于工具正文');
-  assert(!await settingButton('protocol|flag|toolContext').isEnabled());
+  assert(await panel.inList('protocol|flag|toolForms').isEnabled(),'表单精简独立于工具正文');
+  assert(!await panel.inList('protocol|flag|toolContext').isEnabled());
   await closeTools();
   assert.equal((await inspect()).config.toolBody,false);
   await page.evaluate(()=>{window.SillyTavern.getContext().chatCompletionSettings.reasoning_effort='max';});

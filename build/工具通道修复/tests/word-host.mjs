@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import { panelSteps } from './panel-steps.mjs';
 
 export async function testWords({page, calls, generate, respond, inspect, errors}) {
   const original = await page.evaluate(() => {
@@ -10,19 +11,16 @@ export async function testWords({page, calls, generate, respond, inspect, errors
       custom_url:'http://127.0.0.1:1',custom_prompt_post_processing:'',openai_max_tokens:65535,openai_max_context:2000000});
     return s.prompts.find(p=>p.identifier==='hemini_word_count_2000').content;
   });
-  const action = act => page.locator('#hemini-settings-host [data-act="'+act+'"]').click({timeout:5000});
-  const open = async () => {
-    await page.evaluate(()=>window.__heminiPanelRuntime.open());
-    await action('tab|style');
-  };
-  const min = page.locator('[data-word="min"]'), max = page.locator('[data-word="max"]');
+  const panel = panelSteps(page), T = panel.card;
+  const min = T.locator('[data-word="min"]'), max = T.locator('[data-word="max"]'), hint = T.locator('#word-hint'), link = T.locator('[data-act="wordLink"]');
   const words = () => calls.at(-1).messages.filter(m=>m.content?.includes('<length_target>'));
-  const hint = page.locator('#word-hint');
-  const save = async () => { await action('save'); await page.waitForTimeout(250); };
+  // 打开「回复篇幅」，选「自定义」，露出上下限两个输入框
+  const own = async () => { await panel.look('words'); if (await panel.inCard('wordSize|own').getAttribute('aria-checked')!=='true') await panel.inCard('wordSize|own').click(); await min.waitFor({timeout:5000}); };
+  const open = async () => { await panel.open('write'); await own(); };
   const shot = async name => {
-    await page.locator('.word-range').evaluate(el=>el.scrollIntoView({block:'center'}));
+    await T.locator('.word-range').evaluate(el=>el.scrollIntoView({block:'center'}));
     await page.waitForTimeout(250);
-    const ok = await page.locator('.word-fields').evaluate(el=> {
+    const ok = await T.locator('.word-fields').evaluate(el=> {
       const b=el.getBoundingClientRect();
       return b.left>=0 && b.right<=innerWidth && el.scrollWidth<=el.clientWidth+1 &&
         [...el.querySelectorAll('input')].every(i=>i.getBoundingClientRect().width>=45);
@@ -33,102 +31,72 @@ export async function testWords({page, calls, generate, respond, inspect, errors
       await page.screenshot({path:path.join(process.env.HEMINI_SHOTS,name+'.png')});
     }
   };
-  await open();
-  await min.waitFor({timeout:5000});
+  const range = async (a,b) => assert.deepEqual([await min.inputValue(),await max.inputValue()],[String(a),String(b)]);
+  const stored = async (a,b) => { await panel.saved(); const c=(await inspect()).config; assert.deepEqual([c.wordMin,c.wordMax],[a,b]); };
+  const linked = async on => assert.equal(await link.getAttribute('aria-checked'),String(on));
+  // 一、双视角：能搜到，单独切换，一步步撤销，保存后重开还在，恢复默认后还原
   const dual='prompt|hemini_pov_dual';
-  const isDual=()=>page.locator('[data-act="'+dual+'"]').getAttribute('aria-checked');
-  await action('find');
-  await page.locator('input[data-find]').fill('双视角');
-  await action('jump|narrative|dual');
-  assert.equal(await isDual(),'false');
-  await action(dual);
-  await action('pov|third');
-  assert.equal(await isDual(),'true');
-  await action('discard');
-  assert.equal(await isDual(),'false');
-  await action('pov|first');
-  await action(dual);
-  await save();
-  await action('close');
-  await open();
-  await action('tab|narrative');
-  assert.equal(await isDual(),'true');
+  await panel.open('write'); await panel.find('双视角','dual');
+  assert.equal(await panel.on(dual),false);
+  await panel.flip(dual); await panel.choose('pov','pov|third');
+  assert.equal(await panel.on(dual),true);
+  await panel.all('undo').click(); assert.equal(await panel.on(dual),true);
+  await panel.all('undo').click(); assert.equal(await panel.on(dual),false);
+  await panel.choose('pov','pov|first'); await panel.flip(dual); await panel.saved(); await panel.close();
+  await panel.open('write'); assert.equal(await panel.on(dual),true);
   const pov=await page.evaluate(()=>SillyTavern.getContext().chatCompletionSettings.prompt_order
     .filter(po=>Number(po.character_id)===100001).flatMap(po=>po.order.filter(i=>i.enabled && i.identifier.startsWith('hemini_pov_')).map(i=>i.identifier)));
   assert.deepEqual(pov.sort(),['hemini_pov_dual','hemini_pov_first']);
-  await action('find');
-  await page.locator('input[data-find]').fill('插图');
-  await action('jump|tools|mvu');
-  await action('askReset');
-  await page.getByRole('button',{name:'确认恢复',exact:true}).click({timeout:3500});
-  await page.waitForTimeout(500);
-  await action('tab|narrative');
-  assert.equal(await isDual(),'false');
-  await action('tab|style');
-  console.log('双视角独立切换、丢弃、保存重开、还原以及插图搜索通过。');
-  assert.deepEqual([await min.inputValue(),await max.inputValue()],['1700','2400']);
-  assert.match(await hint.innerText(),/建议相差约 700 字/);
+  await panel.find('插图','mvu'); assert.notEqual(await panel.row('mvu').getAttribute('data-at'),null);
+  await panel.room('wake'); await panel.enter('restore','askReset');
+  await page.locator(panel.HOST+' .confirm-dlg [data-cact="ok"]').click({timeout:3500}); await panel.saved();
+  await panel.room('write'); assert.equal(await panel.on(dual),false);
+  console.log('双视角独立切换、撤销、保存重开、恢复默认以及插图搜索通过。');
+  // 二、上下限：默认值、联动、差值不够、超出额度。填错时只提示，不写进去
+  await own(); await range(1700,2400);
+  assert.match(await hint.innerText(),/20,000/);
   await shot('24-回复篇幅');
-  await page.setViewportSize({width:320,height:568});
-  await shot('25-回复篇幅-窄屏');
-  const link=page.locator('[data-act="wordLink"]');
-  const range=async(a,b)=>assert.deepEqual([await min.inputValue(),await max.inputValue()],[String(a),String(b)]);
-  assert.equal(await link.getAttribute('aria-pressed'),'false');
+  await page.setViewportSize({width:320,height:568}); await own(); await shot('25-回复篇幅-窄屏'); await panel.back();
+  await page.setViewportSize({width:1240,height:868});
+  await linked(false);
   await min.fill('6000');await max.fill('8000');
-  await link.click();
-  assert.equal(await link.getAttribute('aria-pressed'),'true');
+  await link.click(); await linked(true);
   await min.fill('7000');await range(7000,9000);
   await max.fill('8000');await range(6000,8000);
   await min.fill('');await min.fill('6500');await range(6500,8500);
   await max.fill('8000');
   await shot('31-锁定字数差值');
-  await save();
-  assert.equal((await inspect()).config.wordLinked,true);
-  await action('close');await open();
-  await range(6000,8000);assert.equal(await link.getAttribute('aria-pressed'),'true');
-  await max.fill('1000');assert.match(await hint.innerText(),/差值/);
+  await stored(6000,8000); assert.equal((await inspect()).config.wordLinked,true);
+  await panel.close(); await open();
+  await range(6000,8000); await linked(true);
+  await max.fill('1000'); assert.match(await hint.innerText(),/差值/); await stored(6000,8000);
   await max.fill('8000');await range(6000,8000);
   await min.fill('18500');assert.match(await hint.innerText(),/差值/);
   await min.fill('18000');await range(18000,20000);
-  await link.click();await min.fill('8000');await range(8000,20000);
-  await max.fill('20001');await save();assert.match(await hint.innerText(),/最多可填 20000/);
-  assert.equal((await inspect()).config.wordMax,8000);
+  await link.click(); await linked(false); await min.fill('8000'); await range(8000,20000); await stored(8000,20000);
+  await max.fill('20001'); assert.match(await hint.innerText(),/最多可填 20000/); await stored(8000,20000);
   await max.fill('8000');await link.click();
   await min.fill('5000');await range(5000,5000);
   await link.click();await min.fill('4999');await range(4999,5000);
-  await action('discard');await range(6000,8000);
-  assert.equal(await link.getAttribute('aria-pressed'),'true');
-  await action('wordReset');await save();
-  await range(1700,2400);
-  assert.equal(await link.getAttribute('aria-pressed'),'false');
-  await action('tab|engine');
-  await page.locator('[data-param="openai_max_tokens"]').fill('8192');
-  await action('tab|style');
-  await max.fill('5462');await save();assert.match(await hint.innerText(),/5461/);
-  await max.fill('5461');
-  assert.equal(await max.getAttribute('aria-invalid'),'false');
-  await action('discard');
-  await range(1700,2400);
-  await min.fill('1000');
-  await action('wordSuggest');
-  assert.equal(await max.inputValue(),'1400');
-  await action('tab|reader'); await action('tab|style');
-  assert.equal(await max.inputValue(),'1400');
-  await action('discard');
-  assert.equal(await min.inputValue(),'1700');
-  await max.fill('1500'); await save();
-  assert.match(await hint.innerText(),/上限不能小于下限/);
-  assert.equal((await inspect()).config.wordMax,2400);
+  // 三、撤销能一路退回这次打开时的样子；点「适中」回到默认
+  for(let i=0;i<70 && await panel.all('undo').isEnabled();i++) await panel.all('undo').click();
+  await own(); await range(6000,8000); await linked(true); await stored(6000,8000);
+  await panel.inCard('wordSize|mid').click(); await stored(1700,2400); await own(); await range(1700,2400); await linked(false);
+  // 四、最大输出长度变小时，能填的字数跟着变小
+  await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('8192');
+  await panel.room('write'); await own();
+  await max.fill('5462'); assert.match(await hint.innerText(),/5461/); await stored(1700,2400);
+  await max.fill('5461'); assert.equal(await max.getAttribute('aria-invalid'),'false');
+  await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('65535');
+  await panel.room('write'); await panel.look('words'); await panel.inCard('wordSize|mid').click(); await own(); await range(1700,2400); await stored(1700,2400);
+  // 五、换页再回来，填了一半的数还在；上下限颠倒时不写进去；认得全角数字
+  await min.fill('1000');await max.fill('1400');
+  await panel.room('reader'); await panel.room('write'); await own(); await range(1000,1400);
+  await min.fill('1700'); assert.match(await hint.innerText(),/上限不能小于下限/); await stored(1000,1400);
   await min.fill('１，０００'); await max.fill('1800');
-  await page.setViewportSize({width:390,height:844});
-  await page.waitForTimeout(2900);
-  await shot('26-自定义篇幅-手机');
-  await save(); await action('close');
-  const cfg=(await inspect()).config;
-  assert.deepEqual([cfg.wordMin,cfg.wordMax],[1000,1800]);
-  await open();
-  assert.deepEqual([await min.inputValue(),await max.inputValue()],['1000','1800']);
-  await action('close');
+  await page.setViewportSize({width:390,height:844}); await own(); await shot('26-自定义篇幅-手机');
+  await stored(1000,1800); await panel.close();
+  await open(); await range(1000,1800); await panel.close();
   respond('店员拿走了茶盘。');
   const custom=await generate('收起茶具。',true);
   assert.equal(custom.channel.path,'tool');
@@ -149,27 +117,26 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.deepEqual(await page.evaluate(()=>SillyTavern.getContext().chat.map(m=>m.mes).slice(1)),['收起茶具。','店员拿走了茶盘。']);
   await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings, {
     chat_completion_source:'custom',custom_url:'http://127.0.0.1:1',custom_model:'pg-gemini-4-neon',custom_prompt_post_processing:''}));
-  await open();
-  assert.deepEqual([await min.inputValue(),await max.inputValue()],['1000','1800']);
-  const toggle = 'prompt|hemini_word_count_2000';
-  await action(toggle); await save(); await action('close');
+  await open(); await range(1000,1800);
+  const toggle = panel.inCard('prompt|hemini_word_count_2000');
+  await toggle.click(); await panel.saved(); await panel.close();
   await generate('合上书。',true);
   assert.equal(words().length,0);
-  await open(); await action(toggle);
-  assert.equal(await max.inputValue(),'1800');
-  await action('wordReset'); await save(); await action('close');
+  await panel.open('write'); await panel.look('words'); await toggle.click();
+  await range(1000,1800);
+  await panel.inCard('wordSize|mid').click(); await panel.saved(); await panel.close();
   await generate('再看看桌面。',true);
-  assert.equal(words()[0]?.content,original);
+  assert(String(words()[0]?.content || "").includes(original));   // 工具对话默认开着，各段规则并在一条里
   assert.equal(errors.length,0);
-  console.log('锁定、解锁、两端联动、零差值、超限、恢复和跨次保存通过。');
-  console.log('篇幅的默认值、推荐差值、窄屏、跨页草稿、放弃、无效范围、全角输入和保存重开通过。');
+  console.log('联动、解除、零差值、超限、填错不写入、撤销退回默认和跨次保存通过。');
+  console.log('篇幅的默认值、窄屏、换页保留、额度变化、上下限颠倒、全角输入和重开通过。');
   console.log('工具正文收到自选篇幅，短回复照常入楼，刷新保留，关掉不发送，恢复默认后原规则逐字相同。');
 
   // 完整走一次自动归档。前面已有三轮短回复，两次长回复移出最近六条后，
   // 只凑到十条旧消息，尚未达到手选的十二条。让真实收件事件触发计时器。
   await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings, {
     openai_max_tokens:65535,openai_max_context:2000000}));
-  await open();await min.fill('6000');await max.fill('8000');await link.click();await save();await action('close');
+  await open();await min.fill('6000');await max.fill('8000');await link.click();await panel.saved();await panel.close();
   const badge=()=>page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().getBadge());
   assert.equal((await badge()).autoEnabled,false);
   await page.evaluate(()=>window.__heminiPanelRuntime.setSummaryConfig({

@@ -8,11 +8,16 @@ const tavernLook = (() => {
     {id:'colors', label:GUIDE_TEXT.hostColors, desc:GUIDE_TEXT.colorsHelp},
     {id:'tide', label:GUIDE_TEXT.hostTide, desc:GUIDE_TEXT.tideHelp},
   ];
+  // 浮城是单独的扩展，装没装、开没开都问 heminiTheme。面板自带的潮痕样式只留给原来就选着它的人
+  const fort = {id:'fort', label:GUIDE_TEXT.hostFort, desc:GUIDE_TEXT.fortHelp};
+  const shown = () => [...options.filter(x => x.id !== 'tide' || kept), ...(heminiTheme.status() === 'na' ? [] : [fort])];
+  const read = () => heminiTheme.status() === 'on' ? 'fort' : saved;
   let saved = 'off', preview, style, last = '', frame = 0, stopTips;
   try {
     const mode = W.localStorage.getItem(key);
     if (options.some(x => x.id === mode)) saved = mode;
   } catch {}
+  const kept = saved === 'tide';
   const active = () => {
     const ctx = adapter.getST();
     if (ctx?.mainApi && ctx.mainApi !== 'openai') return false;
@@ -41,7 +46,7 @@ const tavernLook = (() => {
   function draw() {
     const mode = preview?.mode || saved;
     const tone = preview?.tone || themeMode;
-    if (mode === 'off' || !D.head || !active() || runtimeDisposed) return remove();
+    if (mode === 'off' || !D.head || !active() || runtimeDisposed || heminiTheme.active) return remove();
     const color = tone === 'auto' ? nativeTone() : tone;
     const reuse = mountedTide();
     const full = mode === 'tide' && !reuse;
@@ -76,8 +81,10 @@ const tavernLook = (() => {
     if (!preview) heminiEntrances.mount();
   }
   function commit(tone,mode) {
-    if (!['auto','dark','light'].includes(tone) || !options.some(x=>x.id===mode)) return;
+    if (!['auto','dark','light'].includes(tone) || !(mode === 'fort' || options.some(x=>x.id===mode))) return;
     preview = null;
+    if (mode === 'fort') { if (heminiTheme.status() !== 'on') heminiTheme.use(); mode = saved; }
+    else if (heminiTheme.status() === 'on') heminiTheme.off();
     if (themeMode !== tone) {
       themeMode = tone;
       try { W.localStorage.setItem(THEME_KEY,tone); } catch {}
@@ -125,5 +132,5 @@ const tavernLook = (() => {
     if (custom) observer?.observe(custom,{childList:true,subtree:true,characterData:true});
     if (saved !== 'off') repaint();
   }
-  return {start,options,read:()=>saved,nativeTone,stage,cancel,commit};
+  return {start,get options() { return shown(); },read,nativeTone,stage,cancel,commit,repaint};
 })();

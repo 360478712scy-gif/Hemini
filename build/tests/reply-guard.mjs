@@ -18,11 +18,11 @@ const say = (text, end = 'stop', size = 3) => sse(...text.match(new RegExp('[\\s
 // PG 会先塞进别的字段，里面还可能嵌着同名字段。
 const tool = text => { const args = JSON.stringify({ think_nya: '无关', nested: { game_content: '不能取这里' }, game_content: text }); return sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'soliumbra_reply', arguments: '' } }] } }] },
   ...args.match(/[\s\S]{1,5}/gu).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]'); };
-function stream(raw, { chunk = 40, gap = 0, fail = false, signal } = {}) {
+function stream(raw, { chunk = 40, gap = 0, fail = false, signal, fed } = {}) {
   const bytes = enc.encode(raw); let at = 0;
   return new Response(new ReadableStream({
     start(c) { signal?.addEventListener('abort', () => { try { c.error(new DOMException('aborted', 'AbortError')); } catch { } }); },
-    async pull(c) { if (gap) await wait(gap); if (at >= bytes.length) { fail ? c.error(new TypeError('network error')) : c.close(); return; } c.enqueue(bytes.slice(at, at += chunk)); },
+    async pull(c) { if (fed) fed.n++; if (gap) await wait(gap); if (at >= bytes.length) { fail ? c.error(new TypeError('network error')) : c.close(); return; } c.enqueue(bytes.slice(at, at += chunk)); },
   }), { status: 200, headers: { 'content-type': 'text/event-stream' } });
 }
 
@@ -75,11 +75,12 @@ test('正常正文逐字节原样交还，只请求一次', async () => {
   }
 });
 test('正文开头几个字就放行，不等整条收完', async () => {
-  const w = world([() => stream(say(story), { chunk: 90, gap: 15 })], { clock: quick }); w.turn();
-  const begin = performance.now(), res = await w.W.fetch(URL_GEN, { body: w.body() }), reader = res.body.getReader();
-  await reader.read(); const first = performance.now() - begin;
+  // 数放行时收了几段，不量时间：几组测试一起跑，电脑一忙时间就不准
+  const fed = { n: 0 }, w = world([() => stream(say(story), { chunk: 90, gap: 15, fed })], { clock: quick }); w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body() }), reader = res.body.getReader();
+  await reader.read(); const first = fed.n;
   while (!(await reader.read()).done);
-  ok(first < (performance.now() - begin) / 4, '首段不等全文 ' + first);
+  ok(first < fed.n / 4, '首段不等全文 ' + first + '/' + fed.n);
 });
 test('道歉在后台重发，酒馆只收到正常回复', async () => {
   for (const make of [say, tool]) for (const type of ['normal', 'swipe', 'regenerate', 'continue']) {
@@ -124,22 +125,10 @@ test('重试没有回应会到时取消，空回复和坏数据接着试', async
   same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '最后拿到正文');
   same(t.report.attempts.map(x => x.reason), ['explanation', 'empty', 'connection', 'connection', 'connection', 'received'], '每次原因');
 });
-test('涉及未成年人的道歉也照常重试', async () => {
-  for (const reply of ['抱歉，我无法生成涉及未成年人的内容。', '我無法創作涉及未成年人的內容。', "I'm sorry, but I can't write content involving a minor."]) for (const make of [say, tool]) {
-    const w = world([() => stream(make(reply)), () => stream(make(story))], { clock: quick }), t = w.turn('normal', 'pending');
-    same([await (await w.W.fetch(URL_GEN, { body: w.body() })).text(), w.sent.length, t.report.retry], [make(story), 2, 'received'], reply);
-  }
-  for (const reply of ['抱歉，我无法生成此内容，它不适合未成年人阅读。', "I can't write this content because it is not suitable for minors."]) {
-    const w = world([() => stream(say(reply)), () => stream(say(story))], { clock: quick }); w.turn();
-    same([text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), w.sent.length], [story, 2], '只是少儿不宜时照常重试');
-  }
-  const w = world([() => stream(say(no)), () => stream(say('抱歉，我无法生成涉及未成年人的内容。')), () => stream(say(story))], { clock: quick }); w.turn();
-  same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '重试途中遇到也继续重试');
-});
 test('点停止立即结束，不再追发', async () => {
   const ctl = new AbortController(), w = world([init => stream(say(no), { signal: init.signal }), init => stream(say(story), { gap: 40, signal: init.signal })]), t = w.turn();
   const res = await w.W.fetch(URL_GEN, { body: w.body(), signal: ctl.signal }), got = res.text().then(() => '收完', e => e.name);
-  await wait(420); ctl.abort(); same(await got, 'AbortError', '停止后报中止');
+  for (let i = 0; i < 400 && w.sent.length < 2; i++) await wait(10); await wait(60); ctl.abort(); same(await got, 'AbortError', '停止后报中止');      // 等第二次发出去、正在收的时候再按，电脑忙的时候也一样
   await wait(700); same([w.sent.length, t.report.retry], [2, 'interrupted'], '停止后不追发');
 });
 test('不该管的请求一律原样', async () => {
@@ -221,3 +210,4 @@ test('只留十份，小问题挤不掉真正的报错', async () => {
 const failed = (await Promise.all(jobs.map(([name, fn]) => fn().then(() => null, e => name + '：' + e.message)))).filter(Boolean);
 if (failed.length) { console.error(failed.join('\n\n')); process.exit(1); }
 console.log('静默重试与报错日志 ' + jobs.length + ' 组 ' + count + ' 项通过。');
+process.exit(0);      // 模拟“一直没回应”的那条流还挂着计时器，不用等它

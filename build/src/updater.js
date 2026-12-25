@@ -3,6 +3,8 @@
 const UPDATE_AUTO_KEY = 'hemini-auto-update-v1';
 const UPDATE_META_KEY = 'hemini-update-meta-v1';
 const UPDATE_JUST_KEY = 'hemini-just-updated-v1';
+// 刚更新完那一次，旧面板留了张条子写着从哪一版来。下面读过就会收走，先抄一份，别处还要用
+const CAME_FROM = (() => { try { return String(JSON.parse(W.localStorage.getItem(UPDATE_JUST_KEY) || '{}').from || ''); } catch { return ''; } })();
 const UPDATE_CHECK_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const UPDATE_BOOT_DELAY_MS = 4000;
 const UPDATE_FETCH_TIMEOUT_MS = 8000;
@@ -18,6 +20,7 @@ const updaterEngine = (() => {
   let remoteManifest = null;
   let bootTimer = null;
   let retryTimer = null;
+  let renameTimer = null;
   let retryCount = 0;
   let selectionEpoch = 0;
 
@@ -349,6 +352,8 @@ const updaterEngine = (() => {
   }
 
   // 原地合并新版预设：更新全部 Hemini 提示词/正则/脚本，同时完整保留用户已调好的开关、采样参数、自定义条目与自定义正则
+  // 撤掉的规则：e004 第三方线路文本兼容
+  const GONE_RULES = new Set(['8c14a9f0-31b2-4e7a-9c11-01a5b7d2e004']), stillUsed = l => (Array.isArray(l) ? l : []).filter(r => !GONE_RULES.has(String(r?.id)));
   function mergePresetData(localPreset, remotePreset, localOai) {
     const userEnabled = readPromptEnabledMap(localPreset, localOai);
     const remotePrompts = cloneJson(remotePreset.prompts);
@@ -453,7 +458,7 @@ const updaterEngine = (() => {
         r.disabled = userRxDisabled.get(String(r.id));
       }
     }
-    const mergedRx = keepPlacement(remoteRx, localRx, 'id');
+    const mergedRx = keepPlacement(remoteRx, stillUsed(localRx), 'id');
 
     // 合并酒馆助手脚本：替换 Hemini 设置面板脚本，保留其余脚本与变量
     const localTh = (localPreset && localPreset.extensions && localPreset.extensions.tavern_helper)
@@ -785,6 +790,66 @@ const updaterEngine = (() => {
     }, 30000);
   }
 
+  // ── 预设名跟着版本走 ── 名字里带着旧版本号的（Hemini-1.1.5），更新后改成新的（Hemini-1.2.0）；玩家自己起的名字不动。
+  // 更新是把新内容写进原来那个预设，而且动手的是玩家手里的旧脚本，它不会改名。所以新版每次启动都看一眼，对不上就补上。
+  // 旧文件不马上删：别的设备上开着的旧页面一保存，设置就会被改回旧名字，那时旧文件要是没了，面板就跟着不见了。
+  // 改名时只从下拉框里拿掉，记一笔（RENAMED）；下次打开、看见新名字确实存住了，再删
+  const NAME_VER_RE = /^(\s*hemini[\s\-_·.]*v?)(\d+\.\d+\.\d+)(?![\d.]*\d)/i, RENAMED = 'hemini_renamed';
+  function wantedName(name, taken = []) {
+    const m = NAME_VER_RE.exec(String(name || '')); if (!m || compareSemver(PRESET_VER, m[2]) <= 0) return '';
+    const used = new Set(taken.map(x => String(x).toLowerCase())), base = m[1] + PRESET_VER + name.slice(m[0].length); let next = base; for (let i = 2; used.has(next.toLowerCase()); i++) next = base + ' (' + i + ')'; return next;
+  }
+  // 这两段在酒馆自己的页面里跑：酒馆助手发现预设换了，可能把脚本重新加载一遍，我们这个小页面没了，剩下的几步也要做完
+  const RENAME_JOB = `async (from, to, key, ver) => {
+    const ctx = window.SillyTavern.getContext(), pm = ctx.getPresetManager('openai'), list = pm.getPresetList(), names = list.preset_names, at = names[from], oai = ctx.chatCompletionSettings, bus = ctx.eventSource, ev = ctx.eventTypes || ctx.event_types, sel = document.querySelector('#settings_preset_openai');
+    const say = (e, x) => bus.emitAndWait ? bus.emitAndWait(e, x) : bus.emit(e, x), note = { apiId: 'openai', oldName: from, newName: to }, opt = v => [...sel?.options || []].find(o => o.value === String(v)), same = () => oai.preset_settings_openai === from && names[from] === at;
+    if (at === undefined || Array.isArray(names) || !same() || !opt(at)) return '';
+    await pm.savePreset(to, list.presets[at], { skipUpdate: true }); if (!same()) return '';
+    if (names[to] !== undefined) { opt(names[to])?.remove(); delete names[to]; }
+    opt(at).textContent = to; names[to] = at; delete names[from]; oai.preset_settings_openai = to; ctx.extensionSettings[key] = { from, to, ver, at: Date.now() };
+    for (const p of ctx.extensionSettings.connectionManager?.profiles || []) if (p?.preset === from) p.preset = to;
+    say(ev.PRESET_RENAMED_BEFORE, note); say(ev.OAI_PRESET_CHANGED_AFTER); say(ev.PRESET_RENAMED, note); ctx.saveSettingsDebounced(); return to;
+  }`;
+  const CLEAR_JOB = `async (from, key) => {
+    const ctx = window.SillyTavern.getContext(), names = ctx.getPresetManager('openai').getPresetList().preset_names, bus = ctx.eventSource, ev = ctx.eventTypes || ctx.event_types, at = names[from];
+    const r = await fetch('/api/presets/delete', { method: 'POST', headers: ctx.getRequestHeaders(), body: JSON.stringify({ apiId: 'openai', name: from }) }); if (!r.ok) return false;
+    [...document.querySelectorAll('#settings_preset_openai option')].find(o => o.value === String(at) && o.textContent === from)?.remove(); delete names[from]; delete ctx.extensionSettings[key];
+    if (ev.PRESET_DELETED) bus.emit(ev.PRESET_DELETED, { apiId: 'openai', name: from }); ctx.saveSettingsDebounced(); return true;
+  }`;
+  // 已经撤掉的规则。升级是玩家手里的旧面板执行的，它会把新版没有的规则当成玩家自己加的留下来，所以新面板一启动就自己收拾
+  async function dropGone(left = 300) {
+    if (runtimeDisposed) return;
+    try {
+      const ctx = adapter.getST(), oai = ctx?.chatCompletionSettings, pm = ctx?.getPresetManager?.('openai'), name = pm?.getSelectedPresetName?.(), kept = name && pm.getCompletionPresetByName?.(name), has = x => Array.isArray(x?.extensions?.regex_scripts) && x.extensions.regex_scripts.some(r => GONE_RULES.has(String(r?.id)));
+      if (!kept || !ownScript(kept) || !has(oai) && !has(kept)) return;
+      if (occupied()) { if (left > 0) await new Promise(r => { renameTimer = setTimeout(r, 1000); }); return left > 0 ? dropGone(left - 1) : undefined; }
+      if (has(oai)) oai.extensions.regex_scripts = stillUsed(oai.extensions.regex_scripts);
+      if (has(kept)) { kept.extensions.regex_scripts = stillUsed(kept.extensions.regex_scripts); await pm.savePreset(name, kept, { skipUpdate: true }); }
+      ctx.saveSettingsDebounced?.();
+    } catch (err) { console.warn('Hemini 清理旧规则', err); }
+  }
+  let named = null; const nameSettled = new Promise(r => { named = r; });
+  const ownScript = (preset, ver = PRESET_VER) => !!preset?.extensions?.tavern_helper?.scripts?.some(x => x?.id === PANEL_SCRIPT_ID && String(x.content).includes("const PRESET_VER = '" + ver + "';"));
+  const sameBody = (a, b) => !!a && !!b && ['prompts', 'prompt_order', 'temperature', 'top_p', 'openai_max_tokens', 'openai_max_context', 'reasoning_effort'].every(k => JSON.stringify(a[k]) === JSON.stringify(b[k])) && ['regex_scripts', 'tavern_helper'].every(k => JSON.stringify(a.extensions?.[k]) === JSON.stringify(b.extensions?.[k]));
+  const occupied = () => { try { return !!activeTeardown || busy || summaryEngine.isBusy() || !!D.getElementById(SUMMARY_HOST_ID) || !!D.getElementById('mes_stop')?.getClientRects().length; } catch { return false; } };
+  async function settleName(left = 300) {
+    if (runtimeDisposed) return;
+    try {
+      const ctx = adapter.getST(), pm = ctx?.getPresetManager?.('openai'), ev = ctx?.eventTypes || ctx?.event_types, name = pm?.getSelectedPresetName?.(), names = pm?.getPresetList?.()?.preset_names, box = ctx?.extensionSettings;
+      // 酒馆 1.13.5 以下没有改名的通知，别的扩展跟不上，就不动
+      if (!name || !names || !box || !ev?.PRESET_RENAMED_BEFORE || !ev.OAI_PRESET_CHANGED_AFTER || ctx.mainApi !== 'openai') return named('');
+      const past = box[RENAMED], plain = wantedName(name), had = plain && [past?.from === name ? past.to : '', Object.keys(names).find(x => x.toLowerCase() === plain.toLowerCase())].find(x => x && names[x] !== undefined);
+      // 新名字那一份已经在了：和手上这份一字不差的才用同一个名字；有一点不同就另起一个，那里面可能有玩家自己加的条目，盖上去就找不回来了
+      const to = !plain ? '' : had && sameBody(pm.getCompletionPresetByName?.(had), pm.getCompletionPresetByName?.(name)) ? had : wantedName(name, Object.keys(names));
+      // 上次改名留在硬盘上的那一份：里面的脚本得是当时那一版的才算；玩家后来自己又导入的同名旧版，不碰
+      const old = past?.to === name && past.ver && names[past.from] !== undefined && ownScript(pm.getCompletionPresetByName?.(past.from), past.ver) ? past.from : '', go = !!to && ownScript(pm.getCompletionPresetByName?.(name));
+      if (!go && !old) return named('');
+      if (occupied()) { if (left > 0) renameTimer = setTimeout(() => settleName(left - 1), 1000); else named(''); return; }
+      if (old) await W.eval('(' + CLEAR_JOB + ')')(old, RENAMED); if (!go || runtimeDisposed) return named('');
+      const done = await W.eval('(' + RENAME_JOB + ')')(name, to, RENAMED, PRESET_VER); named(done || ''); if (!runtimeDisposed && done) notifyPanelRefresh();
+    } catch (err) { console.warn('Hemini 预设改名', err); named(''); }
+  }
+
   function consumeJustUpdatedToast() {
     try {
       const raw = W.localStorage.getItem(UPDATE_JUST_KEY);
@@ -796,7 +861,7 @@ const updaterEngine = (() => {
       if (!Number.isFinite(age) || age < 0 || age > 60000) return;
       const prefix = info.mode === 'auto' ? 'Hemini 已自动更新至 v' : 'Hemini 已更新至 v';
       // 先等本次脚本完成注册，再检查用户是否关闭了工具正文。回执只消费一次。
-      Promise.resolve().then(async () => {
+      return Promise.resolve().then(async () => {
         const changed = typeof info.from === 'string' && info.from && await heminiCalling.enable(info.from);
         if (runtimeDisposed) return;
         const msg = prefix + PRESET_VER + (changed ? '，已为当前预设开启函数调用。' : '。');
@@ -811,64 +876,37 @@ const updaterEngine = (() => {
     return !!(meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0);
   }
 
-  function renderSection(locked) {
+  const newest = () => {
     const meta = readMeta();
-    const autoOn = readAutoUpdate();
-    const availVer = (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0)
-      ? remoteManifest.version
-      : ((meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0) ? meta.latestVer : '');
-    const logs = (remoteManifest && remoteManifest.changelog && remoteManifest.changelog.length)
-      ? remoteManifest.changelog
-      : (Array.isArray(meta.latestChangelog) ? meta.latestChangelog : []);
-
-    let badge = '<span class="tag">v' + esc(PRESET_VER) + '</span>';
-    if (phase === 'checking') badge += '<span class="tag brass">检查中…</span>';
-    else if (phase === 'applying') badge += '<span class="tag brass">更新中…</span>';
-    else if (availVer) badge += '<span class="tag teal">新版 v' + esc(availVer) + '</span>';
-    else if (phase === 'uptodate') badge += '<span class="tag teal">已是最新</span>';
-
-    let desc = '';
-    if (phase === 'checking' || phase === 'applying' || phase === 'error' || phase === 'applied') {
-      desc = esc(statusNote);
-    } else if (availVer) {
-      desc = '检测到 GitHub 新版本 v' + esc(availVer) + '（上次检查：' + esc(formatRelTime(meta.lastCheckAt)) + '），更新将校验 SHA-256 并保留你已调好的开关与参数。';
-    } else {
-      desc = '上次检查：' + esc(formatRelTime(meta.lastCheckAt)) + ' · 仓库 ' + esc(UPDATE_REPO);
-    }
-
-    const losingTool = !!(HeminiToolBody && availVer && meta.noToolVersion === availVer);
-    if (HeminiToolBody && availVer) desc += losingTool
-      ? ' 此次更新缺少工具正文，已保留当前版本。手动更新会移除这项功能。'
-      : ' 若更新缺少工具正文，将暂停自动安装。';
-    const logHtml = (availVer && logs.length)
-      ? '<ul class="upd-log">' + logs.map(line => '<li>' + esc(line) + '</li>').join('') + '</ul>'
-      : '';
-
-    const canApply = !!availVer && !locked && !busy;
-    const actionHtml = availVer
-      ? '<div class="upd-acts">' +
-          '<button type="button" class="primary" data-act="applyUpdate"' + (canApply ? '' : ' disabled') + '>' + (phase === 'applying' ? '更新中…' : losingTool ? '移除工具正文并更新' : '立即更新') + '</button>' +
-          '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>重查</button>' +
-        '</div>'
-      : '<button type="button" class="quiet" data-act="checkUpdate"' + (busy ? ' disabled' : '') + '>' + (phase === 'checking' ? '检查中…' : '检查更新') + '</button>';
-
-    return '' +
-      '<div class="sec-lbl">版本与更新</div>' +
-      '<div>' +
-        '<div class="set-row">' +
-          '<div class="set-copy"><span class="set-title"><b>后台自动静默更新</b><span class="tag brass">默认开</span></span><small>空闲时自动从 GitHub 读取版本清单，有新版即校验 SHA-256 并原地更新，保留你的开关、采样参数与自定义条目。</small></div>' +
-          toggleSwitch('toggleAutoUpdate', autoOn, '后台自动静默更新', false) +
-        '</div>' +
-        '<div class="set-row stack-sm">' +
-          '<div class="set-copy"><span class="set-title"><b>检查更新</b>' + badge + '</span><small>' + desc + '</small>' + logHtml + '</div>' +
-          actionHtml +
-        '</div>' +
-      '</div>';
+    if (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0) return remoteManifest.version;
+    return meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0 ? meta.latestVer : '';
+  };
+  // 两行设置给「面板」页，版本小结给它右边那一页。
+  function rows(locked) {
+    const meta = readMeta(), next = newest();
+    const losing = !!(HeminiToolBody && next && meta.noToolVersion === next);
+    const row = (key, title, desc, control) => '<div class="set-row" data-setting="' + key + '"><div class="set-copy"><span class="set-title"><b>' +
+      esc(title) + '</b></span><small>' + esc(desc) + '</small></div>' + control + '</div>';
+    const press = (act, text, cls, off) => '<button type="button" class="' + cls + '" data-act="' + act + '"' + (off ? ' disabled' : '') + '>' + esc(text) + '</button>';
+    const desc = ['checking', 'applying', 'error', 'applied'].includes(phase) ? statusNote :
+      next ? '发现新版本 v' + next + '。安装时将校验文件，并保留已修改的开关和参数。' + (losing ? '该版本不含「工具正文」，更新后将移除此功能。' : '') :
+      (phase === 'uptodate' ? '当前已是最新版本。' : '') + '上次检查：' + formatRelTime(meta.lastCheckAt) + '。';
+    return {
+      autoUpdate: row('autoUpdate', titleOf('autoUpdate'), hintOf('autoUpdate'), toggleSwitch('toggleAutoUpdate', readAutoUpdate(), titleOf('autoUpdate'), false)),
+      updates: row('updates', titleOf('updates'), desc, '<div class="row-acts">' +
+        (next ? press('applyUpdate', phase === 'applying' ? '更新中…' : losing ? '移除工具正文并更新' : '更新到 v' + next, 'primary', locked || busy) : '') +
+        press('checkUpdate', phase === 'checking' ? '检查中…' : next ? '重新检查' : '检查更新', 'plain sm', busy) + '</div>'),
+    };
+  }
+  function brief() {
+    const meta = readMeta(), next = newest();
+    const logs = remoteManifest?.changelog?.length ? remoteManifest.changelog : Array.isArray(meta.latestChangelog) ? meta.latestChangelog : [];
+    return { version: PRESET_VER, next, logs: next ? logs : [] };
   }
 
   function start() {
     watchImports();
-    consumeJustUpdatedToast();
+    Promise.resolve(consumeJustUpdatedToast()).catch(() => { }).then(() => dropGone()).then(() => settleName());      // 越早越好：改名会让酒馆助手把脚本重新加载一次，趁加载画面还盖着、或者刚更新完那一下，就看不出来
     bootTimer = setTimeout(() => {
       bootTimer = null;
       if (runtimeDisposed) return;
@@ -877,6 +915,7 @@ const updaterEngine = (() => {
     cleanupFns.push(() => {
       if (bootTimer) { clearTimeout(bootTimer); bootTimer = null; }
       if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      clearTimeout(renameTimer);
     });
   }
 
@@ -895,10 +934,13 @@ const updaterEngine = (() => {
     readAutoUpdate,
     setAutoUpdate,
     hasUpdate,
-    renderSection,
+    rows,
+    brief,
     compareSemver,
     sha256Hex,
     mergePresetData,
+    wantedName,
+    nameSettled,
     getState: () => ({ phase, busy, statusNote, remoteManifest, autoUpdate: readAutoUpdate(), version: PRESET_VER }),
   };
 })();

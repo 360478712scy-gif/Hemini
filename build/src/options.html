@@ -1,23 +1,19 @@
 <style>
+/* 下一步：一条一条分开浮着。停在哪一条，那一条就灌满琥珀色、往两边探出来一点 */
 :host {
+  /*@LANG night*/
   display: block;
   color: inherit;
   container-type: inline-size;
   --ink: var(--SmartThemeBodyColor, currentColor);
-  --ink2: color-mix(in srgb, var(--ink) 80%, transparent);
-  --ink3: color-mix(in srgb, var(--ink) 58%, transparent);
-  --line: color-mix(in srgb, var(--ink) 12%, transparent);
-  --line2: color-mix(in srgb, var(--ink) 22%, transparent);
-  --brass: color-mix(in oklab, #c4903f 64%, var(--ink));
-  --wash: color-mix(in srgb, var(--brass) 11%, transparent);
-  --font: -apple-system, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
-  --serif: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', STSong, serif;
-  --num: Didot, 'Bodoni 72', 'Bodoni MT', Cambria, 'Times New Roman', serif;
+  --head: var(--fort-head, 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', system-ui, sans-serif);
+  --num: var(--fort-num, 'Hemini Num', 'PingFang SC', system-ui, sans-serif);
   --ease: cubic-bezier(.22, 1, .36, 1);
 }
+:host(.light-ink) { /*@LANG day*/ }
 .deck {
-  padding: 4px 0 6px;
-  font-family: inherit;
+  margin: 1.3em 0 4px;
+  font-family: var(--head);
   font-size: inherit;
   line-height: 1.6;
   color: var(--ink);
@@ -30,189 +26,193 @@ button { font: inherit; color: inherit; }
 
 .head {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1px solid var(--line2);
+  min-height: 26px;
+  margin: 0 0 7px;
 }
 .title {
   margin: 0;
-  padding: 0 0 8px 1px;
-  font-family: var(--serif);
   font-weight: 600;
-  font-size: .94em;
+  font-size: 13px;
   line-height: 1.4;
-  letter-spacing: .14em;
-  color: var(--ink2);
+  letter-spacing: .08em;
+  color: var(--ink3);
 }
-.modes { display: flex; margin-bottom: -1px; }
+.modes { display: flex; gap: 4px; margin-right: -8px; }
 .mode {
+  position: relative;
   appearance: none;
-  min-height: 32px;
-  padding: 4px 9px 7px;
+  min-height: 26px;
+  padding: 0 8px;
   border: 0;
-  border-bottom: 2px solid transparent;
   background: none;
-  font-size: .86em;
+  font-size: 13px;
   line-height: 1.4;
-  letter-spacing: .06em;
+  letter-spacing: .03em;
   color: var(--ink3);
   cursor: pointer;
-  transition: color .18s, border-color .18s;
+  transition: color .16s;
 }
-.mode:hover { color: var(--ink2); }
-.mode[aria-checked=true] { color: var(--ink); border-bottom-color: var(--brass); }
-.mode:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.mode::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  background: var(--fill);
+  transform: scaleX(0);
+  transition: transform .28s var(--ease);
+}
+.mode:hover { color: var(--ink); }
+.mode[aria-checked=true] { color: var(--brass); }
+.mode[aria-checked=true]::after { transform: none; }
+.mode:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
 
-.list { margin: 0; padding: 0; list-style: none; }
-.list li + li .opt { border-top: 1px solid var(--line); }
+.list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
 .opt {
   position: relative;
+  isolation: isolate;
   width: 100%;
-  min-height: 54px;
+  min-height: 46px;
   display: grid;
-  grid-template-columns: 2.7em minmax(0, 1fr) 1.6em;
-  align-items: stretch;
+  grid-template-columns: 50px minmax(0, 1fr) 40px;
+  align-items: center;
   padding: 0;
   border: 0;
-  background: transparent;
+  background: var(--slab);
+  box-shadow: var(--slab-side), var(--slab-drop);
   text-align: left;
   cursor: pointer;
-  transition: background-color .18s, opacity .25s;
+  transition: color .1s, opacity .25s;
+}
+/* 琥珀色那一层单独画：从左往右扫过来，比长条宽出一截 */
+.opt::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 -8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .20), transparent 42%), var(--fill);
+  box-shadow: 0 16px 28px -18px rgba(0, 0, 0, .6);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  transition: transform .3s var(--ease);
 }
 .no {
-  display: grid;
-  place-items: center;
-  border-right: 1px dashed var(--line2);
-  font-family: var(--num);
-  font-size: 1.6em;
-  line-height: 1;
-  font-variant-numeric: lining-nums;
+  justify-self: center;
+  font: 250 21px/1 var(--num);
+  font-variant-numeric: tabular-nums;
   color: var(--ink3);
-  transition: color .18s, border-color .18s;
 }
 .body {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 1px;
+  align-items: center;
   min-width: 0;
-  padding: 10px 4px 10px 15px;
+  padding: 9px 0;
 }
 .kind {
-  font-family: var(--serif);
-  font-weight: 600;
-  font-size: .84em;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 74px;
+  font-size: 13px;
   line-height: 1.4;
-  letter-spacing: .1em;
+  letter-spacing: .03em;
   color: var(--ink3);
 }
 .kind:empty { display: none; }
 /* 风险刻度：稳妥一格、博弈两格、大胆三格 */
 .kind[data-lv]::after {
   content: '';
-  display: inline-block;
   width: 13px;
-  height: 7px;
-  margin-left: .6em;
-  vertical-align: 0;
-  --c1: var(--line2);
-  --c2: var(--line2);
-  --c3: var(--line2);
+  height: 9px;
+  --c1: var(--edge);
+  --c2: var(--edge);
+  --c3: var(--edge);
   background:
     linear-gradient(var(--c1), var(--c1)) 0 100% / 3px 3px no-repeat,
-    linear-gradient(var(--c2), var(--c2)) 5px 100% / 3px 5px no-repeat,
-    linear-gradient(var(--c3), var(--c3)) 10px 100% / 3px 7px no-repeat;
+    linear-gradient(var(--c2), var(--c2)) 5px 100% / 3px 6px no-repeat,
+    linear-gradient(var(--c3), var(--c3)) 10px 100% / 3px 9px no-repeat;
 }
-.kind[data-lv='1']::after { --c1: var(--brass); }
-.kind[data-lv='2']::after { --c1: var(--brass); --c2: var(--brass); }
-.kind[data-lv='3']::after { --c1: var(--brass); --c2: var(--brass); --c3: var(--brass); }
+.kind[data-lv='1']::after { --c1: var(--fill); }
+.kind[data-lv='2']::after { --c1: var(--fill); --c2: var(--fill); }
+.kind[data-lv='3']::after { --c1: var(--fill); --c2: var(--fill); --c3: var(--fill); }
 /* 选项文字只占一行：放不下时脚本把字号略微缩小（最小到 0.8 倍），实在太长才折行 */
 .text {
+  flex: 1;
+  min-width: 0;
   font-size: 1em;
-  line-height: 1.62;
-  letter-spacing: .02em;
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: .015em;
   white-space: nowrap;
   overflow: hidden;
 }
 .text.wrap { white-space: normal; overflow-wrap: anywhere; }
 .go {
-  align-self: center;
   justify-self: center;
-  width: 8px;
-  height: 8px;
-  border-top: 1.5px solid currentColor;
-  border-right: 1.5px solid currentColor;
-  color: var(--brass);
-  opacity: 0;
-  transform: translateX(-5px) rotate(45deg);
-  transition: opacity .18s, transform .25s var(--ease);
+  width: 7px;
+  height: 7px;
+  margin-left: -4px;
+  border-top: 1.4px solid currentColor;
+  border-right: 1.4px solid currentColor;
+  color: var(--ink3);
+  transform: rotate(45deg);
+  transition: transform .3s var(--ease);
 }
 .stamp {
-  position: absolute;
-  right: 1.9em;
-  top: 50%;
-  padding: 0 .5em;
-  border: 1.5px solid var(--brass);
-  font-family: var(--serif);
+  display: none;
+  font-size: 13px;
   font-weight: 600;
-  font-size: .84em;
-  line-height: 1.6;
-  letter-spacing: .12em;
-  color: var(--brass);
-  background: color-mix(in srgb, var(--brass) 6%, transparent);
-  opacity: 0;
-  transform: translateY(-50%) rotate(-6deg);
-  pointer-events: none;
+  letter-spacing: .06em;
+  white-space: nowrap;
 }
-.opt:hover { background: linear-gradient(to right, var(--wash), transparent 88%); }
-.opt:hover .no { color: var(--brass); border-right-color: var(--brass); }
-.opt:hover .go { opacity: 1; transform: translateX(0) rotate(45deg); }
-.opt:active { transform: translateY(1px); }
-.opt:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-.opt.picked { grid-template-columns: 2.7em minmax(0, 1fr) 4.3em; background: linear-gradient(to right, var(--wash), transparent 88%); }
-.opt.picked .no { color: var(--brass); border-right: 2px solid var(--brass); }
-.opt.picked .stamp { position: static; align-self: center; justify-self: end; grid-area: 1/3; margin-top: 1.5em; white-space: nowrap; opacity: 1; animation: thunk .34s cubic-bezier(.2, 1.5, .4, 1) both; }
+.opt:active { opacity: .86; }
+.opt:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+.opt.picked { z-index: 1; grid-template-columns: 50px minmax(0, 1fr) auto; padding-right: 18px; }
 .opt.picked .go { display: none; }
+.opt.picked .stamp { display: block; padding-left: 14px; }
+.opt.picked::before { transform: none; }
+.opt.picked, .opt.picked :is(.no, .kind) { color: var(--on-fill); }
+.opt.picked .kind[data-lv]::after { filter: brightness(.18); }
+@media (hover: hover) {
+  .deck:not(.locked) .opt:hover { z-index: 1; color: var(--on-fill); }
+  .deck:not(.locked) .opt:hover::before { transform: none; }
+  .deck:not(.locked) .opt:hover :is(.no, .kind, .go) { color: var(--on-fill); }
+  .deck:not(.locked) .opt:hover .kind[data-lv]::after { filter: brightness(.18); }
+  .deck:not(.locked) .opt:hover .go { transform: translateX(3px) rotate(45deg); }
+}
 .deck.locked .opt { cursor: default; }
-.deck.locked .opt:not(.picked) { opacity: .42; }
-.deck.locked .opt:not(.picked):hover { background: transparent; }
-.deck.locked .opt:not(.picked):hover .no { color: var(--ink3); border-right-color: var(--line2); }
-.deck.locked .opt:not(.picked):hover .go { opacity: 0; }
+.deck.locked .opt:not(.picked) { opacity: .45; }
 
 .note {
-  margin: 6px 0 0;
-  padding-left: 1px;
-  font-size: .86em;
-  letter-spacing: .04em;
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  letter-spacing: .02em;
   color: var(--ink3);
 }
-.note.err { color: color-mix(in oklab, #d0455e 70%, var(--ink)); }
+.note.err { color: var(--rose); }
 
-@keyframes thunk {
-  0% { opacity: 0; transform: translateY(-50%) rotate(-14deg) scale(1.5); }
-  100% { opacity: 1; transform: translateY(-50%) rotate(-6deg) scale(1); }
-}
-/* 手机：没有悬停，去掉箭头那一栏，把宽度让给选项文字 */
-@container (max-width: 380px) {
-  .opt { grid-template-columns: 2.2em minmax(0, 1fr) 0; }
+/* 手机：没有悬停，去掉箭头那一栏；类型写在文字上面，把宽度让给选项 */
+@container (max-width: 430px) {
+  .opt { grid-template-columns: 40px minmax(0, 1fr) 0; }
+  .opt::before { inset: 0 -4px; }
   .go { display: none; }
-  .body { padding: 10px 8px 10px 11px; }
-  .stamp { right: .6em; }
-  .mode { padding-left: 7px; padding-right: 7px; }
+  .body { flex-direction: column; align-items: stretch; padding: 8px 10px 9px 0; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .opt, .no, .go, .mode { transition: none; }
-  .opt.picked .stamp { animation: none; }
+  .opt, .opt::before, .go, .mode, .mode::after { transition: none; }
 }
 </style>
 <section class="deck" id="deck" aria-label="下一步的选项">
   <header class="head">
     <h2 class="title">下一步</h2>
     <div class="modes" role="radiogroup" aria-label="点选之后">
-      <button type="button" class="mode" role="radio" data-mode="send" title="点一下就直接发送">发送</button>
-      <button type="button" class="mode" role="radio" data-mode="replace" title="写进输入框、替换原有文字，改完自己发">填入</button>
-      <button type="button" class="mode" role="radio" data-mode="append" title="接在输入框已有文字后面">追加</button>
+      <button type="button" class="mode" role="radio" data-mode="send" title="点击后直接发送">发送</button>
+      <button type="button" class="mode" role="radio" data-mode="fill" title="插入到输入框光标处，可修改后再发送">填入</button>
     </div>
   </header>
   <ol class="list" id="list"></ol>

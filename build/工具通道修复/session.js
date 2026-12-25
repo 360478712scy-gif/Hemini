@@ -1,7 +1,7 @@
 // 本轮发包副本。开场、已发生的对话和本轮资料分开，系统消息不进工具。
 // 不注册新工具，不读存档中已被隐藏的发言。每次从已完成的本轮消息重建。
 const HeminiSession = (() => {
-  const supported = model => ['pg-gemini-4-neon','pg-gemini-helium'].includes(model);
+  const supported = model => ['pg-gemini-4-neon','pg-gemini-helium'].includes(heminiPgBaseModel(model));
   const names = ['hemini_context', 'hemini_history'];
   const plain = m => typeof m?.content === 'string' && m.content.trim() &&
     Object.keys(m).every(k => k === 'role' || k === 'content') &&

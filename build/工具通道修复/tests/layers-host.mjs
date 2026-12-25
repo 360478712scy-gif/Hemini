@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
+import { panelSteps } from './panel-steps.mjs';
 
 export async function testLayers({page, calls, inspect, generate, respond, errors}) {
-  const act=act=>page.locator('#hemini-settings-host [data-act="'+act+'"]').click({timeout:5000});
+  const panel=panelSteps(page);
   async function shot(name,key) {
     if (!process.env.HEMINI_SHOTS) return;
-    await page.locator('[data-setting="'+key+'"]').first().evaluate(e=>e.scrollIntoView({block:'center'}));
+    await panel.row(key).evaluate(e=>e.scrollIntoView({block:'center'}));
     await page.waitForTimeout(250);
     fs.mkdirSync(process.env.HEMINI_SHOTS,{recursive:true});
     await page.screenshot({path:path.join(process.env.HEMINI_SHOTS,name+'.png')});
@@ -20,13 +21,12 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   assert.equal((await inspect()).config.formatRepair,true);
   assert((await inspect()).canRepair);
   await page.setViewportSize({width:375,height:812});
-  await page.evaluate(()=>window.__heminiPanelRuntime.open());
-  await act('tab|engine');
+  await panel.open('engine');
   await shot('修复开关','formatRepair');
-  await act('protocol|flag|formatRepair');
+  await panel.flip('protocol|flag|formatRepair');
   assert(!(await inspect()).config.formatRepair);
-  await act('protocol|flag|formatRepair');
-  await act('close');
+  await panel.flip('protocol|flag|formatRepair');
+  await panel.close();
   respond(markup);
   await generate('点灯。',true);
   const one=await view();
@@ -122,12 +122,10 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   console.log('临时卡片正则实机通过，卡片未授权和单条停用均保留原样，授权后只给正文排版，行动栏独立。');
   const keys=['worldDelta','stableCache','pluginSplit'];
   for (const k of keys) assert.equal((await inspect()).config[k],false);
-  await page.evaluate(()=>window.__heminiPanelRuntime.open());
-  await act('tab|tools');
-  assert.equal(await page.locator('#hemini-settings-host details[data-fold="advanced"]').count(),0);
-  for (const k of keys) await act('protocol|flag|'+k);
+  await panel.open('engine');
+  for (const k of keys) await panel.flip('protocol|flag|'+k);
   await shot('资料与前缀','stableCache');
-  await act('close');
+  await panel.close();
   await page.evaluate(async()=>{
     const c=SillyTavern.getContext(),p=window.__heminiPanelRuntime.getProtocol();
     Object.assign(c.chatCompletionSettings,{chat_completion_source:'custom',custom_model:'pg-gemini-4-neon',

@@ -1,6 +1,7 @@
 // 实际酒馆收件、渲染、重抽和保存。模型响应均为本地合成事件，没有外部生成请求。
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { panelSteps } from './panel-steps.mjs';
 export async function testPairs({ page, calls, generate, respond, inspect, errors }) {
   const env = () => page.evaluate(() => {
     const ctx = SillyTavern.getContext();
@@ -9,20 +10,18 @@ export async function testPairs({ page, calls, generate, respond, inspect, error
       custom_url:'http://127.0.0.1:1',custom_prompt_post_processing:'',openai_max_tokens:65535,openai_max_context:2000000});
   });
   await env();
-  const action = name => page.locator('#hemini-settings-host [data-act="'+name+'"]').click({timeout:5000});
+  const panel = panelSteps(page);
   const toggle = async (on, shot=false) => {
-    await page.evaluate(()=>window.__heminiPanelRuntime.open());
-    await action('tab|tools');
-    await action('protocol|flag|toolHistory');
+    await panel.open('engine'); await panel.flip('protocol|flag|toolHistory');
     assert.equal((await inspect()).config.toolHistory,on);
     if (shot) {
-      const row = page.locator('#hm-detail [data-setting="toolHistory"]');
+      const row = panel.row('toolHistory');
       await row.evaluate(e=>e.scrollIntoView({block:'center'}));
       await page.waitForTimeout(370);
       assert(await row.evaluate(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth));
       if (process.env.HEMINI_SHOTS) await page.screenshot({path:path.join(process.env.HEMINI_SHOTS,'29-对话配对.png')});
     }
-    await action('close');
+    await panel.close();
   };
   const replay = async () => {
     await page.reload({waitUntil:'domcontentloaded'});

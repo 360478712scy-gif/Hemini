@@ -1,7 +1,7 @@
 // 潮痕 · 请求回执。沿用设置页票根、文字、纸纹与滑块，最长相同前缀用一把刻尺表示。
 function createProtocolUI(semantic) {
   const id = 'hemini-protocol-host';
-  const tabs = { health: '本轮诊断', logs: '报错日志', packet: '消息预览', routing: '资料去向' };
+  const tabs = { health: '本轮诊断', logs: '错误日志', packet: '消息预览', routing: '资料去向' };
   const modes = { full: '满血', lite: '兼容', off: '原生' };
   const levels = { off: '关闭', light: '轻度', standard: '标准', deep: '深度' };
   const reasons = { unknown: '未提供', stop: '正常结束', length: '达到上限', blocked: '服务端拦截',
@@ -17,12 +17,12 @@ function createProtocolUI(semantic) {
     scenario: '场景', dialogueExamples: '对话示例', worldInfoBefore: '前置世界书', worldInfoAfter: '后置世界书',
     newMainChat: '对话起点', newChat: '对话起点', hemini_memory_summary: '剧情档案',
     hemini_slate_cot: '思维链', hemini_cot_full_mode: '完整思维链', hemini_dynamic_guard: '正文标记',
-    hemini_high_dialogue: '对白', craft_character_stance_speech: '人物立场', craft_anti_cliche_kinematics: '自然文笔',
-    addon_guided_options: '行动选项', addon_scene_clock: '时间栏', addon_story_summary: '剧情摘要', addon_mvu_force: '状态栏、插图与 MVU 同步', hemini_pov_dual: '双视角',
+    hemini_high_dialogue: '对白', craft_character_stance_speech: '人物立场', craft_anti_cliche_kinematics: '自然文笔', hemini_modern_diction: '现代白话',
+    addon_guided_options: '行动选项', addon_scene_clock: '时间栏', addon_speaker_mark: '人物头像', addon_story_summary: '剧情摘要', addon_mvu_force: '状态栏、插图与 MVU 同步', hemini_pov_dual: '双视角',
     hemini_echo_player: '复述玩家对话', hemini_word_count_2000: '篇幅',
   };
-  const displayName = key => friendly[key] || (/^hemini_r18/.test(key) ? '亲密挡位' : /^hemini_pace/.test(key) ? '推进速度' :
-    /^hemini_pov/.test(key) ? '叙事视角' : /^style_/.test(key) ? '文风' : /^hemini_agency/.test(key) ? '叙事控制' :
+  const displayName = key => friendly[key] || (/^hemini_r18/.test(key) ? '亲密档位' : /^hemini_pace/.test(key) ? '推进速度' :
+    /^hemini_pov/.test(key) ? '叙事视角' : /^hemini_bilingual/.test(key) ? '双语写作' : /^style_/.test(key) ? '文风' : /^hemini_agency/.test(key) ? '叙事控制' :
     /^hemini_mind/.test(key) ? '内心模式' : key);
   let api, host, root, releaseTheme, restoreFocus, tab = 'health', index = 0;
   const serviceLabel = o => o?.apologyOnly ? HeminiRetryCopy.apology :
@@ -53,85 +53,74 @@ function createProtocolUI(semantic) {
   const sw = (name, value, title, locked) => toggleSwitch(name, value, title, locked).replace('data-act=', 'data-p=');
 
   const oldScriptNotice = () => HeminiToolBody?.legacyActive(adapter.getST()) ?
-    '旧版独立脚本仍在运行，可能接管当前预设。请保存草稿，等本轮结束后刷新酒馆。' : '';
-  function section(locked, page = 'engine') {
-    const { records, config: c, connected, canRepair } = api.snapshot(true), r = records[0];
+    '旧版独立脚本仍在运行，可能接管当前预设。请在本轮回复结束后刷新酒馆。' : '';
+  // 每项设置各给一行，摆在哪一页、收在哪一组由面板决定。用不了的时候说明缺什么，不留一个灰按钮让人猜。
+  function parts(locked) {
+    const { config: c, canRepair } = api.snapshot(true);
     const full = c.mode === 'full', off = c.mode === 'off';
-    const title = s => '<h3 class="sec-lbl">' + esc(s) + '<span class="tag teal">即时</span></h3>';
-    const row = (key, desc, control, stack) => '<div data-setting="' + key + '">' +
-      line(titleOf(key), desc, control, stack) + '</div>';
-    const action = (name, text) => '<button type="button" class="quiet" data-act="protocol|' + name + '"' +
+    const needFull = '需将「消息整理」设为「满血」。';
+    const row = (key, desc, control, stack) => '<div class="set-row' + (stack ? ' stack' : '') + '" data-setting="' + key + '">' +
+      '<div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) + '</b></span><small>' + esc(desc) + '</small></div>' + control + '</div>';
+    const action = (name, text) => '<button type="button" class="plain sm" data-act="protocol|' + name + '"' +
       (locked ? ' disabled' : '') + '>' + esc(text) + '</button>';
-    const seg = (name, items, value, disabled = false) =>
-      '<div class="seg-switch" role="group" aria-label="' + esc(titleOf(name === 'mode' ? 'protocol' : name === 'memory' ? 'long' : 'clean')) + '">' +
-      Object.entries(items).map(([k, v]) => '<button type="button" class="seg-chip" aria-pressed="' +
-        (value === k) + '" data-act="protocol|' + name + '|' + k + '"' +
-        (locked || disabled || (name === 'clean' && k === 'deep' && !full) ? ' disabled' : '') + '>' + esc(v) + '</button>').join('') + '</div>';
-    const flag = (key, id = key, disabled = !full, desc = hintOf(id)) =>
-      row(id, desc, toggleSwitch('protocol|flag|' + key, !!c[key], titleOf(id), locked || disabled));
-
-    if (page === 'engine') {
-      const status = oldScriptNotice() || (!connected ? '当前客户端沿用原生发送。' : off ? '原生发送' :
-        [channelName(r), label(r), r?.lcp ? '开头相同 ' + r.lcp.percent + '%' : ''].filter(Boolean).join(' · '));
-      const logs = heminiErrorLog.list(), last = logs[0];
-      return row('receipt', status, action('open|health', '查看详情')) + title('回复异常时') +
-        row('errorLog', last ? '已记录 ' + logs.length + ' 份，最近一次 ' + heminiErrorLog.when(last.at).slice(5, 16) + '，' + last.title + '。' : hintOf('errorLog'),
-          last ? '<div class="upd-acts">' + action('logSave', '导出最近一份') + action('open|logs', '全部') + '</div>' : action('open|logs', '查看'), !!last) +
-        flag('formatRepair', 'formatRepair', !canRepair, canRepair ? hintOf('formatRepair') : '当前酒馆未提供显示接口，已沿用原排版。') +
-        flag('apologyRetry', 'retry', off, off ? '请先在「更多」将消息整理切换为「兼容」或「满血」。' : hintOf('retry')) +
-        (!off && c.apologyRetry ? '<p class="sec-note">' + esc(hintOf('retryTime')) + '</p>' : '');
-    }
-    if (page === 'memory') {
-      const clean = c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c.clean;
-      const desc = off ? '原生模式下沿用酒馆设置。' :
-        hintOf(({ off:'cleanupOff', light:'cleanupLight', standard:'cleanupStandard', deep:'cleanupDeep' })[clean]) +
-        (full ? '原始对话不变。' : '兼容模式最多清理到标准档。');
-      const memory = full ? c.memory : 'all', models = semantic.state();
-      const status = [models.embed && titleOf('embed'), models.rank && titleOf('rank')].filter(Boolean).join(' · ');
-      return title('发给模型的内容') +
-        row('long', full ? hintOf(({auto:'balanced',focus:'lean',all:'whole'})[memory]) : '请先在「更多」将消息整理设为「满血」。',
-          seg('memory', {auto:'均衡',focus:'精简',all:'完整'}, memory, !full), true) +
-        row('clean', desc, seg('clean', levels, off ? 'off' : clean, off), true) +
-        flag('scenes', 'scenes', memory === 'all' || clean === 'off',
-          memory === 'all' || clean === 'off' ? '选择均衡或精简，开启「省略旧内容」后可用。' : hintOf('scenes')) +
-        title('检索模型') + row('semantic', !full ? '在「更多」将消息整理设为「满血」后生效。' :
-          status ? status + (models.embed ? ' · 已缓存 ' + models.size + ' 条向量' : '') +
-            (memory === 'all' ? '。完整模式已包含全部分卷，无需检索旧卷。' : '') : hintOf('semantic'),
-          action('models', status ? '管理连接' : '连接模型'));
-    }
-    if (page !== 'tools') return '';
-    const desc = off ? '沿用酒馆设置，保留原有正则和总结。' :
-      full ? '按场景选取角色资料，支持工具正文和自动重试。' : '只清理旧消息、分离后台任务。';
-    let tool = '';
+    const seg = (name, key, items, value, disabled = false, note = '') => {
+      const now = items.find(x => x[0] === value);
+      return '<div class="set-row stack" data-setting="' + key + '"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) +
+        '</b></span><small>' + esc(hintOf(key)) + '</small></div><div class="pick"><div class="opts" role="radiogroup" aria-label="' + esc(titleOf(key)) + '">' +
+        items.map(([id, copy, shut], i) => '<button type="button" class="opt-b" role="radio" aria-checked="' + (value === id) + '" data-name="' + esc(titleOf(copy)) + '" data-act="protocol|' + name + '|' + id + '"' +
+          (locked || disabled || shut ? ' disabled' : '') + ((now ? value !== id : i) ? ' tabindex="-1"' : '') + '><i class="o"></i><b>' + esc(titleOf(copy)) + '</b><small>' + esc(hintOf(copy)) + '</small></button>').join('') +
+        '</div>' + (note ? '<p class="picked">' + esc(note) + '</p>' : '') + '</div></div>';
+    };
+    const flag = (key, id = key, ready = full, why = needFull) =>
+      row(id, ready ? hintOf(id) : why, toggleSwitch('protocol|flag|' + key, !!c[key], titleOf(id), locked || !ready));
+    const memory = full ? c.memory : 'all', trim = off ? 'off' : c.mode === 'lite' && c.clean === 'deep' ? 'standard' : c.clean;
+    const models = semantic.state(), linked = [models.embed && titleOf('embed'), models.rank && titleOf('rank')].filter(Boolean).join('、');
+    const out = {
+      protocol: seg('mode', 'protocol', [['full','modeFull'],['lite','modeLite'],['off','modeOff']], c.mode),
+      retry: flag('apologyRetry', 'retry', !off, '「消息整理」为「原生」时不可用，请改为「兼容」或「满血」。'),
+      formatRepair: flag('formatRepair', 'formatRepair', canRepair, '当前酒馆未提供所需接口，沿用原有显示。'),
+      errorLog: row('errorLog', logLine() || hintOf('errorLog'), '<div class="row-acts">' +
+        (heminiErrorLog.list().length ? action('logSave', '导出最近一份') : '') + action('open|logs', '查看') + '</div>'),
+      long: seg('memory', 'long', [['auto','balanced'],['focus','lean'],['all','whole']], memory, !full, full ? '' : needFull),
+      clean: seg('clean', 'clean', [['off','cleanupOff'],['light','cleanupLight'],['standard','cleanupStandard'],['deep','cleanupDeep',!full]], trim, off,
+        off ? '「消息整理」为「原生」，使用酒馆默认方式发送。' : ''),
+      scenes: flag('scenes', 'scenes', full && memory !== 'all' && trim !== 'off', full ? '需将「历史剧情范围」设为「均衡」或「精简」，并启用「历史消息精简」。' : needFull),
+      semantic: row('semantic', !full ? needFull : linked ? '已接入' + linked + (models.embed ? '，已缓存 ' + models.size + ' 条向量。' : '。') +
+        (memory === 'all' ? '「完整」模式已包含全部纪要，无需检索。' : '') : hintOf('semantic'), action('models', linked ? '管理' : '接入')),
+      isolate: flag('isolate', 'isolate', !off, '「原生」模式下不可用。'),
+      context: flag('context'),
+      retrieval: flag('retrieval', 'retrieval', full && c.context, full ? '需先开启「角色资料筛选」。' : needFull),
+      protocolReset: row('protocolReset', hintOf('protocolReset'), action('defaults', '重置')),
+    };
+    for (const key of Object.keys(HeminiAdvanced.switches)) if (key !== 'retrieval') out[key] = flag(key);
     if (Object.hasOwn(c, 'toolBody')) {
       const calling = adapter.getST()?.chatCompletionSettings?.function_calling;
-      const state = calling === true ? '酒馆函数调用已开启。' : calling === false ? '酒馆函数调用已关闭。' : '未能读取酒馆的函数调用设置。';
-      const notice = oldScriptNotice();
-      tool = flag('toolForms', 'toolForms', !full || c.clean === 'off',
-          '所有聊天补全模型都可用。核对开场表单后，只从发送副本省去样式和脚本。无需工具调用，需在「记忆」启用「省略旧内容」。') +
-        title('工具调用') +
-        flag('toolBody', 'toolBody', !full, state + (full ? '' : '需将消息整理设为「满血」。') +
-          '适用于 PG Gemini 自定义流式连接。部分渠道会一次显示全文，可能多用一些输出额度。') +
-        (calling === false ? line('启用酒馆工具', '会启用当前预设的酒馆函数调用。', action('enableCalling', '开启函数调用'), true) : '') +
-        (notice ? '<p class="sec-note">' + esc(notice) + '</p>' : '') +
-        flag('toolSession', 'toolSession', !full || !c.toolBody,
-          'Neon 和 Helium 默认开启。分开发送开场、历史与本轮资料，系统规则保留原位。关闭后仍可精简开场表单。') +
-        flag('toolContext', 'toolContext', !full || !c.toolBody,
-          '将紧跟你发言、标为用户消息的世界书单独传给工具。适用 PG Gemini 工具正文，可能增加等待时间。') +
-        flag('forwardEffort', 'forwardEffort', !full,
-          '为 PG Gemini 补传手选档位，最高档按 high 发送。自动档、自定义请求参数和其他连接沿用酒馆设置。') +
-        title('实验功能') +
-        flag('toolHistory', 'toolHistory', !full || !c.toolBody,
-          '从第二轮起，将上一条回复和你的发言配成工具记录。分层对话优先。可能影响语气和用量，默认关闭。');
+      out.toolBody = row('toolBody', full ? hintOf('toolBody') : needFull, toggleSwitch('protocol|flag|toolBody', !!c.toolBody, titleOf('toolBody'), locked || !full) + (full && calling === false ?
+        '<div class="need"><span>酒馆未启用函数调用，「工具正文」暂不生效。</span>' + action('enableCalling', '启用函数调用') + '</div>' : ''));
+      const needBody = full ? '需先开启「工具正文」。' : needFull;
+      out.toolForms = flag('toolForms', 'toolForms', full && c.clean !== 'off', full ? '需先在「记忆」中启用「历史消息精简」。' : needFull);
+      for (const key of ['toolSession', 'toolContext', 'toolHistory']) out[key] = flag(key, key, full && c.toolBody, needBody);
+      out.forwardEffort = flag('forwardEffort');
     }
-    return title('对话处理') + row('protocol', desc, seg('mode', modes, c.mode), true) +
-      flag('isolate', 'isolate', off) +
-      (full ? flag('context') + (c.context ? flag('retrieval') : '') : '') + tool +
-      title('顺序与卡片适配') +
-      (full ? Object.entries(HeminiAdvanced.switches).filter(([key]) => key !== 'retrieval')
-        .map(([key, entry]) => flag(key, key, false, entry[1])).join('') :
-        '<p class="sec-note">切换为满血模式后可调整进阶功能。</p>') +
-      row('protocolReset', '还原消息整理、工具调用和重试等本机偏好，保留酒馆开关与剧情档案。', action('defaults', '还原'));
+    return out;
+  }
+  const logLine = () => {
+    const logs = heminiErrorLog.list(), last = logs[0];
+    return last ? '已记录 ' + logs.length + ' 份，最近一次：' + heminiErrorLog.when(last.at).slice(5, 16) + '，' + last.title + '。' : '';
+  };
+  // 右页用的一张小结：上一条回复怎么样，这一轮发了些什么。
+  function brief() {
+    const { records, config: c, connected } = api.snapshot(), r = records[0], old = oldScriptNotice();
+    const off = c.mode === 'off';
+    const bad = ['length_limit', 'transport_error', 'retry_timeout', 'provider_blocked', 'possible_refusal', 'empty', 'malformed_output', 'render_loss'].includes(r?.result?.classification);
+    return {
+      mode: c.mode, config: c, connected, notice: old, has: !!r, bad,
+      title: old ? '旧版脚本还在运行' : !connected || off ? '使用酒馆默认方式发送' : r ? label(r) : '暂无记录',
+      text: old || (!connected ? '当前酒馆未提供所需接口。' : off ? '「消息整理」为「原生」，暂无记录。' :
+        r ? [channelName(r), r.retry ? retryLabels[r.retry] : ''].filter(Boolean).join('，') : '发送消息后，此处将显示发送方式、接收结果和重试情况。'),
+      meter: r && !off && r.metrics ? meter(r) : '',
+      logs: heminiErrorLog.list().slice(0, 3),
+    };
   }
 
   function scale(percent) {
@@ -177,9 +166,9 @@ function createProtocolUI(semantic) {
         o.variableBlock === 'incomplete' ? 'MVU · 变量块未闭合' : o.variableBlock ? 'MVU · 已收到变量块' : 'MVU',
         o.variableRecord ? '本候选已有变量记录' : '暂未看到本候选的变量记录') : '') +
       ((o.variableBlock === 'received' || o.variableRecord) && o.variableProcessing === false && o.ended && !o.stopped && !o.failed ?
-        note('尚未确认 MVU 处理了这条回复。已有记录可能是初始值。请等解析结束，若最新回复的状态仍不对，可点「重新处理变量」。') : '') +
+        note('尚未确认 MVU 处理了这条回复。已有记录可能是初始值。请等解析结束，若最新回复的状态仍不对，可点击「重新处理变量」。') : '') +
       (o.variableProcessing && !o.variableRecord && o.ended && !o.stopped && !o.failed ?
-        note('MVU 已开始处理。若解析结束后最新回复仍没有记录，可点「重新处理变量」。') : '') +
+        note('MVU 已开始处理。若解析结束后最新回复仍没有记录，可点击「重新处理变量」。') : '') +
       (r.channel?.session ? group('分层对话 · 已使用', (r.channel.session.opening ? '含开场 · ' : '') +
         '历史 ' + r.channel.session.archived + ' 组' + (r.channel.session.live ? ' · 已同步世界书' : '')) :
         r.channel?.sessionSkip ? group('分层对话 · 本轮未使用', r.channel.sessionSkip) : '') +
@@ -198,11 +187,11 @@ function createProtocolUI(semantic) {
         o.storedChars == null ? '' : '已存 ' + o.storedChars + ' 字符') +
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
-      (r.retry ? field('道歉重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
+      (r.retry ? field('拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
         (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryText) :
-        r.retrySkip ? field('道歉重试', r.retrySkip) :
+        r.retrySkip ? field('拒答重试', r.retrySkip) :
         o.ended && o.contentFilter && !o.apologyOnly && !o.pgNotice && !o.explanationOnly ?
-          field('道歉重试', '无法确认只有服务提示，已保留原回复') : '') +
+          field('拒答重试', '无法确认只有服务提示，已保留原回复') : '') +
       (r.attempts?.length ? fold('各次结果',r.attempts.map(({reason,usage},i)=>
         field(i?'重试 '+i:'首次',reason==='received' ? (uncertain && i===r.attempts.length-1 ? '疑似拒答，已保留原回复' : '收到回复') : HeminiRetryCopy[reason] || '未确认') +
         (usage ? group(usage.input!=null?'输入 '+usage.input:'',usage.output!=null?'输出 '+usage.output:'',
@@ -223,7 +212,7 @@ function createProtocolUI(semantic) {
   }
 
   function packet(r, state) {
-    return line('临时查看文本', state.capture ? '只留最近一轮，关掉开关或换聊天即清除。' : '开启后，从下一轮开始在本地预览。',
+    return line('临时查看文本', state.capture ? '只留最近一轮，关掉开关或换聊天即清除。' : '开启后，从下一轮开始可在本地预览。',
       sw('capture', state.capture, '临时查看文本', state.config.mode === 'off')) +
       (r ? (r.preview ? note('链接、媒体和工具内容已省略。复制前请检查个人信息。') +
           fold('预览 JSON', '<pre class="p-data"></pre>' + btn('copy', '复制预览')) : '') +
@@ -239,12 +228,12 @@ function createProtocolUI(semantic) {
     const iso = state.isolation, plan = r?.context, delta = r?.delta;
     const kinds = { character: '人物', place: '场景', item: '物品', memory: '记忆', promise: '约定', rule: '设定', event: '事件' };
     const changes = delta && [['新增', delta.added], ['变动', delta.changed], ['移除', delta.removed]].filter(x => x[1].length);
-    const mem = r?.memory, scenes = r?.scenes;
+    const mem = r?.memory, scenes = r?.scenes, wr = r?.worldRecall;
     return (r?.semantic ? head('语义检索') + group('候选 ' + r.semantic.pool + ' 条',
         '已有向量 ' + r.semantic.reused + ' 条', '重排 ' + r.semantic.ranked + ' 条', r.semantic.ms + ' 毫秒') +
         (r.semantic.promoted === 0 && r.semantic.used ? note('重排未给出明确结果，沿用向量召回。') : '') +
         (r.semantic.timeout ? note('等待超时，沿用已有结果。') : r.semantic.embedFailed || r.semantic.rankFailed ?
-          note('部分接口未返回可用结果，已按现有资料继续。') : '') : '') + (mem || scenes ? head('长聊记忆') : '') +
+          note('部分接口未返回可用结果，已按现有资料继续。') : '') : '') + (mem || scenes ? head('历史剧情') : '') +
       (mem ? group('共 ' + mem.total + ' 卷', '常驻 ' + mem.resident + ' 卷', '其中固定 ' + mem.pinned + ' 卷',
         '调回 ' + mem.recalled.length + ' 卷') +
         (mem.overflow ? note('固定卷较多，留给其他内容的空间会减少。') : '') +
@@ -252,8 +241,8 @@ function createProtocolUI(semantic) {
           '第 ' + v.from + '～' + v.to + ' 楼 · ' + v.reason)).join('') +
           field('调回用量', '约 ' + mem.used + ' / ' + mem.budget + ' Token') :
           mem.total > mem.resident ? note(!mem.budget ? '本轮没有剩余空间。' :
-            mem.matches ? '相关旧卷已带上或放不下。' : '这轮没有找到相关的旧卷。') : '') : '') +
-      (scenes?.reduced ? field('摘取原句', scenes.reduced + ' 条旧回复 · 近 ' + scenes.protected + ' 轮保留原文') +
+            mem.matches ? '相关旧卷已全部附带，或超出剩余空间。' : '本轮未找到相关旧卷。') : '') : '') +
+      (scenes?.reduced ? field('早期消息摘录', scenes.reduced + ' 条旧回复 · 近 ' + scenes.protected + ' 轮保留原文') +
         field('摘录节省', '约 ' + scenes.saved + ' Token') : '') +
       head('后台隔离') + group('静默 ' + (iso.quiet || 0) + ' 次', '代写 ' + (iso.impersonate || 0) + ' 次', '变量 ' + (iso.mvu || 0) + ' 次') +
       field('移除叙事规则', (iso.stripped || 0) + ' 条') + (state.skipped ? note('有 ' + state.skipped + ' 次未关联或异常，沿用原请求。') : '') +
@@ -266,12 +255,14 @@ function createProtocolUI(semantic) {
         plan.stats.present ? '原生已带 ' + plan.stats.present + ' 条' : '',
         '约 ' + plan.stats.used + ' / ' + plan.stats.budget + ' Token') +
         plan.selected.map(x => field(x.name || kinds[x.type], [({ brief: '简档', standard: '常规', full: '完整' })[x.level],
-          x.cost + ' Token', x.reasons.join('、')].filter(Boolean).join(' · '))).join('') : note('本轮沿用酒馆原生资料。'));
+          x.cost + ' Token', x.reasons.join('、')].filter(Boolean).join(' · '))).join('') : note(wr?.recalled?.length ? '普通世界书已按话题补充召回。' : '本轮沿用酒馆原生资料。')) +
+      (wr?.recalled?.length ? head('世界书补漏召回') + group('候选 ' + wr.pool + ' 条', '召回 ' + wr.recalled.length + ' 条', '约 ' + wr.used + ' / ' + wr.budget + ' Token') +
+        wr.recalled.map(x => field(x.name, x.tokens + ' Token · 得分 ' + x.score)).join('') : '');
   }
   function logs() {
     const list = heminiErrorLog.list();
-    if (!list.length) return '<div class="p-status"><h3>还没有报错记录</h3></div>' + note(hintOf('errorLog'));
-    return note('只存在这台设备上，不会自动上传。里面有本次对话和角色设定的原文，密钥已去掉，只发给你信任的人。') +
+    if (!list.length) return '<div class="p-status"><h3>暂无错误记录</h3></div>' + note(hintOf('errorLog'));
+    return note('日志仅保存在本机，不会自动上传。内容包含对话和角色设定原文，密钥已移除，请仅发送给可信任的人。') +
       list.map(x => line(x.title, [heminiErrorLog.when(x.at).slice(5, 16), x.source, x.recovered ? '自动重试后已恢复' : '', Math.max(1, Math.round(x.size / 1024)) + ' KB'].filter(Boolean).join(' · '),
         '<div class="upd-acts">' + btn('logSave|' + x.id, '导出') + btn('logCopy|' + x.id, '复制') + '</div>')).join('') +
       '<div class="upd-acts">' + (list.length > 1 ? btn('logSave|all', '全部导出') : '') + btn('logClear', '清空') + '</div>';
@@ -300,7 +291,7 @@ function createProtocolUI(semantic) {
     if (focus) [...root.querySelectorAll('[data-p]')].find(n => n.dataset.p === focus)?.focus({ preventScroll: true });
   }
   function close() {
-    try { root?.querySelector('dialog')?.close(); } catch {}
+    try { const d = root?.querySelector('dialog'); if (d?.open) { heminiForm.unsheet(d); d.close(); } } catch {}
     releaseTheme?.(); releaseTheme = null;
     host?.remove(); root = null; host = null;
     restoreFocus?.();
@@ -320,12 +311,12 @@ function createProtocolUI(semantic) {
     dlg.className = 'hm-sheet';
     dlg.setAttribute('aria-labelledby', 'p-heading');
     dlg.innerHTML = '<div class="dialogue"><header><div class="hd-title">' +
-      '<h2 id="p-heading" tabindex="-1">协议与上下文</h2><span class="hd-meta">本地记录 · 最近三次</span></div>' +
+      '<h2 id="p-heading" tabindex="-1">诊断和日志</h2><span class="hd-meta">本地记录 · 最近三次</span></div>' +
       '<button type="button" class="close-btn" aria-label="关闭" data-p="close">×</button></header>' +
       '<nav class="p-tabs" aria-label="协议分区">' + Object.entries(tabs).map(([k, v]) => btn('tab|' + k, v, '')).join('') +
       '</nav><main class="detail"></main><footer class="modal-foot p-foot"></footer></div>';
     root.append(style, dlg);
-    D.body.appendChild(host);
+    heminiLayer().appendChild(host);
     dlg.addEventListener('pointerdown', () => { host.dataset.input = 'pointer'; });
     dlg.addEventListener('keydown', () => { host.dataset.input = 'keyboard'; });
     dlg.addEventListener('cancel', e => { e.preventDefault(); close(); });
@@ -356,10 +347,10 @@ function createProtocolUI(semantic) {
       else if (cmd !== 'logClear') api.action(cmd, arg);
       draw(cmd !== 'tab' && cmd !== 'round');
     });
-    draw(false); dlg.showModal(); watchHeminiScroll(dlg);
+    draw(false); heminiForm.sheet(dlg); watchHeminiScroll(dlg);
     root.getElementById('p-heading').focus({ preventScroll: true });
   }
-  return { connect: a => { api = a; }, section, open, close,
+  return { connect: a => { api = a; }, parts, brief, open, close,
     clear: () => { index = 0; if (root) draw(false); },
     refresh: () => { if (root) draw(true); } };
 }

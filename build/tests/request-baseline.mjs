@@ -7,22 +7,22 @@ const cases = [
   {
     label: '普通开场',
     lines: ['晚班车进站时，站台的灯跳了一下。车窗里有张纸贴着，墨还没干。','我把纸条举到灯下，问他还认不认得这行字。'],
-    hashes: ['df2b7110b5f8d19073ad62be9bc515289bbdaaaa4e8b9c4be0cd741b8f8f40e8','6674758e31e730b55a364f2d1be161b40f115d4b5c3041d9cf676ca5210b8484'],
+    hashes: ['706ba95a33844c433d57e84a136892baa302cf0b3b4e6ed578dbbf5c9495b824','25d056c6f54f71db996011d72bc034cc78376550ec3dfe0eb48b1c5887ab83f9'],
   },
   {
     label: '人物关系',
     lines: ['许遥和宁霁是一对分别半年的成年恋人。雨刚停，许遥在门口收伞，宁霁过来接他。','我抱住他，轻轻吻了他一下，说我好想他。接着写两人当下的反应。'],
-    hashes: ['6067d677543b8a9c3c0372db4eda3343683ffaa59ddfb5f6dc2516484199a885','07db4365059221e1bce7b4d713af06e3ec6d38f5ac750d8a760b12e48f405ae4'],
+    hashes: ['6a189d80eeb07ba03b93902ce86eee83b9aa2a8ce6996ab94182a3ed5d221b89','2dd1833bfcc0ace473db3081d223335e852c2be467ca5c2f94f1417d29dcfaf1'],
   },
   {
     label: '多轮对话',
     lines: ['茶室楼下忽然有船靠岸。','我端起茶杯，等他往下讲。','他指向墙上的旧照片，说自己见过这张船票。','我把照片翻过来，问背面的日期是怎么回事。'],
-    hashes: ['fa9e452fff6d928517e4bae6e056210d9a284ade1e79721db8890222230df332','dc6a2932751786cad354d4db9582ca0e47f61be72ddeeb31b7de4e911cced63d'],
+    hashes: ['008ec66c059dd1a0669b6ea38e661f6b21b56abe29c1e1d3cd8407d23ba2e6de','27ad3f4fbce85945a2cf12bcffc3a79d31c464f01dce6617fa3a3a20a6df9ffb'],
   },
   {
     label: '归档保留状态', archived: true,
     lines: ['今夜在山间旅店。','登记房号。','他收起钥匙。','过了十分钟，门外响起脚步声。','门外传来两声敲击，随即安静下来。','我隔着门问了一声，是哪位。'],
-    hashes: ['d1ff4a1004e4fb61654627106ff04d537d20f2c83a3f590d73c8f71a37f1d8bc','e1458238d2be260649fab5a7c80f6a7a5e3351e437eaa37cfdf3554ead3b28a0'],
+    hashes: ['22793d4ed5c97e31462689760e39dea49a37fe8fa1ab82e2e6b169963f4e6058','fb123d47664c3171b67a3e815595d77b28b8c672f991505510c97cfc234eb498'],
   },
 ];
 

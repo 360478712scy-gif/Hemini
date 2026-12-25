@@ -31,11 +31,11 @@ const must = (ok, msg) => { if (!ok) problems.push(msg); };
  * 一、钟点与时辰：位置、天色、日月样子、时段词
  * ------------------------------------------------------------------ */
 const KIT = {
-  // 日月样子：白天实心小日、清晨淡粉日、黄昏暖橙实心落日、夜里月牙
-  day: '--sun-bg:var(--kdb);--sun-sh:var(--kds);--glow:rgba(240,186,92,.34)',
-  dawn: '--sun-bg:var(--kab);--sun-sh:var(--kas);--glow:rgba(239,165,133,.32)',
-  dusk: '--sun-bg:var(--kub);--sun-sh:var(--kus);--glow:rgba(223,130,90,.3)',
-  night: '--sun-bg:var(--knb);--sun-sh:var(--kns);--glow:rgba(170,190,230,.2);--gs:none;--gm:inline',
+  // gl 是日月旁边化开的那团天光；白天是实心的日，夜里是一弯月，天气小图也跟着换成月亮
+  day: '--gl:#62aede;--sun-bg:var(--k-sun);--sun-sh:var(--k-ray)',
+  dawn: '--gl:#e08a78;--sun-bg:var(--k-low);--sun-sh:var(--k-ray)',
+  dusk: '--gl:#d9705a;--sun-bg:var(--k-low);--sun-sh:var(--k-ray)',
+  night: '--gl:#5a7fb8;--sun-bg:transparent;--sun-sh:inset -4px -1px 0 0 var(--k-moon);--gs:none;--gm:inline',
 };
 const kitOfHour = (h) => (h >= 19 || h <= 4 ? 'night' : h <= 6 ? 'dawn' : h <= 16 ? 'day' : 'dusk');
 const phaseOfHour = (h) => (
@@ -54,9 +54,6 @@ const KEYWORDS = [
 
 function hourRules() {
   const out = [];
-  out.push('.hm-clock{--kdb:#e8b04e;--kds:0 0 0 3px rgba(232,176,78,.24);--kab:#efa585;--kas:0 0 0 3px rgba(239,165,133,.22);' +
-    '--kub:#e59364;--kus:0 0 0 3px rgba(229,147,100,.24);' +
-    '--moon:color-mix(in oklab,#b9c8e4 72%,var(--hm-ink));--knb:transparent;--kns:inset -3.6px -1px 0 0 var(--moon)}');
   const hourSel = (h) => (h < 10 ? [`.h${h}`, `.h0${h}`] : [`.h${h}`]);
   const pct = (h) => `${+(h / 24 * 100).toFixed(3)}%`;
   for (let h = 0; h <= 24; h++) out.push(`${hourSel(h).join(',')}{--hp:${pct(h)};--on:1}`);
@@ -116,7 +113,11 @@ const oneLine = (html) => html.replace(/<!--[\s\S]*?-->/g, '').split('\n').map((
 
 // 星号个数补成双数：酒馆会给“星号落单的行”在行尾补一个星号，样式表压成一行后整行只有它
 const evenStars = (css) => ((css.split('*').length - 1) % 2 ? css + '.hm-clock[class*=hm-]{--hm-pad:0}' : css);
-const componentsCss = evenStars(minifyCss(read('src/components.css').replace('@@HOURS@@', hourRules())));
+// 默认小人：男、女、说不清的。压成 base64，酒馆不会把它当成外部网址删掉
+const FACES = JSON.parse(read('src/faces.json'));
+const faceUri = (k) => 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${FACES[k]}</svg>`).toString('base64');
+const withFaces = (css) => css.replace('@@FACE_M@@', faceUri('m')).replace('@@FACE_F@@', faceUri('f')).replace('@@FACE_X@@', faceUri('x'));
+const componentsCss = evenStars(withFaces(minifyCss(read('src/components.css').replace('@@HOURS@@', hourRules()))));
 const proseCss = minifyCss(read('src/prose.css'));
 
 /* ------------------------------------------------------------------ *
@@ -148,19 +149,19 @@ const CLOCK_HTML = oneLine(`
 
 const SLATE_HTML = oneLine(`
 <div><details class="hm-slate">
-<summary class="hm-sl-sum"><i class="hm-sl-l"></i><span class="hm-sl-name">思维链<i class="hm-sl-mark"></i></span><i class="hm-sl-r"></i></summary>
+<summary class="hm-sl-sum"><i class="hm-sl-l"><i></i><i></i></i><span class="hm-sl-name">思维链<i class="hm-sl-mark"></i></span><i class="hm-sl-r"><i></i><i></i></i></summary>
 <div class="hm-sl-body">$1</div>
 </details></div>`);
 
 const SLATE_LIVE_HTML = oneLine(`
-<div class="hm-slate hm-slate-live">
-<div class="hm-sl-sum" title="思考中"><i class="hm-sl-l"></i><span class="hm-sl-name">思维链<i class="hm-sl-mark"></i></span><i class="hm-sl-r"></i></div>
+<div class="hm-slate hm-slate-live" data-n="$1$2$3$4$5">
+<div class="hm-sl-sum"><i class="hm-sl-l"><i>局势</i><i>因果</i></i><span class="hm-sl-name">思维链<i class="hm-sl-mark"></i></span><i class="hm-sl-r"><i>活人</i><i>镜头</i></i></div>
 </div>`);
 
 const SLATE_ROW_HTML = '<span class="hm-row" data-k="$1"><b class="hm-key">$1</b><span class="hm-val"><span class="hm-txt">$2</span></span></span>';
 // 仅给酒馆自动解析后移出正文的五栏使用，模板和字体沿用同一份源文件。
 const slateSource = read('src/components.css');
-const slateParts = ['.hm-clock {', '\n.hm-slate {', '.hm-slate-live .hm-sl-sum {', '@media (prefers-reduced-motion:', '@@HOURS@@']
+const slateParts = ['.hm-clock {', '\n.hm-slate {', '/* 正在想', '@media (prefers-reduced-motion:', '@@HOURS@@']
   .map(mark => slateSource.indexOf(mark));
 must(slateParts.every((pos, i) => pos > (slateParts[i - 1] ?? 0)), '缺少思维链样式边界');
 const slateCss = minifyCss(slateSource.slice(0, slateParts[0]) + slateSource.slice(slateParts[1], slateParts[2]) +
@@ -171,11 +172,17 @@ const VO_HTML = '<div class="hm-vo"><span class="hm-vo-who">$1</span><span class
 // 遮盖的心声：收成一行「人名 · 心声 ···」的折叠块（三颗小点轮流呼吸），点开才看内容；「· 心声」由样式表补在人名后面
 const VEIL_HTML = '<details class="hm-vo hm-vo-veil"><summary class="hm-vo-sum"><span class="hm-vo-who">$1</span><span class="hm-vo-dots" aria-hidden="true"><i></i><i></i><i></i></span></summary><span class="hm-vo-say">$2</span></details>';
 const LOG_ROW_HTML = '<span class="hm-lg-row"><b class="hm-lg-who">$1<small class="hm-lg-note">$2</small></b><span class="hm-lg-say">$3</span></span>';
-const LOG_HTML = '<div class="hm-log"><div class="hm-lg-hd">独白</div><div class="hm-lg-body">$1</div></div>';
+const LOG_HTML = '<div class="hm-log"><div class="hm-lg-hd">心声</div><div class="hm-lg-body">$1</div></div>';
+// 对白：<say 温岚 女>“……” 只标在段首，用来认出是谁在说。没有正则时浏览器会忽略这个标签，读起来就是普通正文
+const SAY_HTML = '<span class="hm-face" data-who="$1" data-sex="$2"></span><b class="hm-name">$1</b>';
+// 双语写作的外文底稿：收起、展开、还没写完时的一行提示。data-k 是语种，样式表按它写出“英文底稿”之类的名字
+const draftHtml = (open) => `<div><details class="hm-draft" data-k="$1"${open ? ' open' : ''}><summary class="hm-draft-sum"></summary><div class="hm-draft-say">$2</div></details></div>`;
+const DRAFT_LIVE_HTML = '<div class="hm-draft hm-draft-live" data-k="$1"><span class="hm-draft-sum"></span></div>';
 const PAST_HTML = '<details class="hm-past"><summary class="hm-past-sum">当时的选项</summary><div class="hm-past-list">$1$2</div></details>';
 
 // 面板固定模板只编入宿主页脚本，显示正则不再携带网页、样式或脚本。
-const OPTIONS_VIEW = read('src/options.html').trim()
+const LANG = JSON.parse(read('src/language.json'));
+const OPTIONS_VIEW = read('src/options.html').trim().replace(/\/\*@LANG (\w+)\*\//g, (_, m) => Object.entries(LANG[m]).filter(([k]) => /^(ink[23]|brass|fill|on-fill|rose|edge2?|slab|slab-side|slab-drop)$/.test(k)).map(([k, v]) => '--' + k + ':' + v + ';').join(''))
   .replace(/<style>([\s\S]*?)<\/style>/, (_, css) => '<style>' + minifyCss(css) + '</style>');
 must(!/<script\b|@@RAW@@|\$1/.test(OPTIONS_VIEW), '选项模板只允许静态结构和样式');
 const OPTIONS_PAGE = '<div class="hm-options" data-hemini-options="1">$1$2</div>';
@@ -204,6 +211,9 @@ const SEP = '\\s*[|｜]\\s*';
 const CLOCK_FIND = `/${FENCE_OPEN}<clock>\\s*(?:(\\d{1,2})[:：]((\\d)\\d)\\s*${FIELD_NQ}|([^|｜<>"\\r\\n]+?))` +
   `(?:${SEP}${FIELD})?(?:${SEP}${FIELD})?(?:${SEP}${FIELD_NQ})?\\s*<\\/clock>${FENCE_CLOSE}/gi`;
 
+// 段首的 <say 名字 性别>：名字里可以有空格，性别只认固定几个词；标签后面换了一行也认
+const SAY_FIND = '/^[ \\t　]*<say[ \\t　]+([^<>"\'|｜\\r\\n]{1,24}?)(?:[ \\t　|｜,，、:：]+(男性?|女性?|其他|未知|不明|无))?[ \\t　]*\\/?>[ \\t　]*(?:\\r?\\n(?![ \\t　]*(?:\\r?\\n|<)))?[ \\t　]*([^\\r\\n]*?)[ \\t　]*(?:<\\/say\\s*>)?[ \\t　]*$/gim';
+
 const COT_LINE = '(?:(?!<\\/?think)[^\\r\\n])*';
 const COT_NEXT_STOP = '(?![ \\t　]*(?:【\\s*(?:局势|因果|黑箱|活人|镜头)\\s*】|<\\/?think|\\r?\\n|$))';
 const COT_ROW_FIND = `/【\\s*(局势|因果|黑箱|活人|镜头)\\s*】[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
@@ -211,7 +221,7 @@ const COT_ROW_FIND = `/【\\s*(局势|因果|黑箱|活人|镜头)\\s*】[ \\t�
 // 样式表外面包一层 <div hidden>：装了「提示词模板」扩展（ST-Prompt-Template，默认不处理代码块）时，
 // 楼层里只要有代码块（比如卡片自己的代码），它会把整楼 HTML 当成完整网页重新解析，
 // 排在最前面的 <style> 会被浏览器挪进 <head> 后丢掉；前面先有一个元素，<style> 就留在正文里。
-const PARTIAL_TAGS = [...new Set(['clock', 'mind_veil', 'mind_log', 'options', 'thinking']
+const PARTIAL_TAGS = [...new Set(['clock', 'mind_veil', 'mind_log', 'options', 'thinking', 'lang_draft', 'say']
   .flatMap(t => Array.from(t, (_, i) => t.slice(0, i + 1))))].join('|');
 // 只收起未完成的内心或选项。遇到卡片的下一个独立标签就停，内部选项和行内排版除外。
 const panelEdge = String.raw`<(?!(?:option|options|mind_log|br|p|b|i|u|em|strong|span|small|s|code|a)(?=[\s/>]))[a-z_\u3400-\u9fff][\w.\-:\u3400-\u9fff]*(?=[\s/>])`;
@@ -219,18 +229,23 @@ const optionOpen = String.raw`<options(?=[\s>])(?![^<>]*\/\s*>)`;
 const hideUnfinished = (open, tag, edge) =>
   open + String.raw`[^<>]*>(?:(?!<\/${tag}\s*>|${edge})[\s\S])*(?=$|${edge})`;
 const liveTail = [
-  String.raw`<(clock|mind_veil|mind)(?=[\s>])[^>]*>[^<>\r\n]*(?:<\/\1\s*>|$)`,
+  String.raw`<(clock|mind_veil|mind)(?=[\s>])[^>]*>[^<>\r\n]*(?:<\/\1\s*>|(?:<\/?[a-z_]*)?$)`,
+  String.raw`<say(?=\s)[^<>\r\n]{0,40}$`,
   hideUnfinished(String.raw`<mind_log\b`, 'mind_log', optionOpen + '|' + panelEdge),
   hideUnfinished(optionOpen, 'options', panelEdge),
-  String.raw`<\/?(?:${PARTIAL_TAGS})$`,
+  String.raw`<\/?(?:${PARTIAL_TAGS})?$`,
 ].join('|');
-const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\1>`;
+const DRAFT_OPEN = '<lang_draft(?:\\s+lang\\s*=\\s*["\']?([a-z]{2})[^>]*|\\s[^>]*)?>';
+const draftFind = keep => `/${FENCE_OPEN}${DRAFT_OPEN}\\s*${keep ? '([\\s\\S]*?)' : '[\\s\\S]*?'}\\s*<\\/lang_draft\\s*>${FENCE_CLOSE}\\s*/gi`;
+// 五栏的名字各占一组（第 1～5 组），时间栏的标签名排在第 6 组
+const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\6>`;
+const seenRow = (k) => String.raw`(?=(?:(?:(?!<\/think)[\s\S])*?【[ \t　]*(${k})[ \t　]*】)?)`;
 const storyEdge = String.raw`<(?:game|story_body)>|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])))`;
 const scripts = [
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   display({ id: id(13), scriptName: 'Hemini · 界面样式表（时间栏/思维链/心声用）',
-    findRegex: '/^(?=[\\s\\S]*?<(?:clock|think|thinking|mind|mind_veil|mind_log|options)\\b)/i',
+    findRegex: '/^(?=[\\s\\S]*?<(?:clock|think|thinking|mind|mind_veil|mind_log|options|lang_draft|say)\\b)/i',
     replaceString: `<div hidden><style>${componentsCss}</style></div>\n` }),
   display({ id: id(14), scriptName: 'Hemini · 正文美化', maxDepth: 4,
     findRegex: '/^/', replaceString: `<div hidden><style>${proseCss}</style></div>\n` }),
@@ -242,10 +257,18 @@ const scripts = [
     replaceString: `\n${SLATE_HTML}\n\n` }),
   display({ id: id(7), scriptName: 'Hemini · 隐藏思考标签（显示态）', disabled: true,
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+  promptSide({ id: id(20), scriptName: 'Hemini · 历史外文底稿对AI隐藏', minDepth: 1, findRegex: draftFind(false), replaceString: '' }),
+  display({ id: id(21), scriptName: 'Hemini · 外文底稿折叠', disabled: true, findRegex: draftFind(true), replaceString: `\n${draftHtml(false)}\n\n` }),
+  display({ id: id(23), scriptName: 'Hemini · 外文底稿展开', disabled: true, findRegex: draftFind(true), replaceString: `\n${draftHtml(true)}\n\n` }),
+  display({ id: id(22), scriptName: 'Hemini · 外文底稿隐藏', findRegex: draftFind(false), replaceString: '' }),
+  display({ id: id(24), scriptName: 'Hemini · 外文底稿起草中', findRegex: `/${DRAFT_OPEN}(?:(?!<\\/lang_draft\\s*>)[\\s\\S])*$/i`, replaceString: `\n${DRAFT_LIVE_HTML}\n` }),
   // 遗漏结束标签时，明确的下一行四字段时间栏/正文外框是可恢复的边界。其余思考残片继续隐藏。
   display({ id: id(5), scriptName: 'Hemini · 流式思考防闪屏',
-    findRegex: String.raw`/<(?:think|thinking)\b[^>]*>(?:(?!<\/(?:think|thinking)\s*>)[\s\S])*?(?=\r?\n[ \t]*(?:${timeEdge}|${storyEdge})|$)/gi`, replaceString: `\n${SLATE_LIVE_HTML}\n` }),
+    findRegex: String.raw`/<(?:think|thinking)\b[^>]*>${['局势', '因果', '黑箱', '活人', '镜头'].map(seenRow).join('')}(?:(?!<\/(?:think|thinking)\s*>)[\s\S])*?(?=\r?\n[ \t]*(?:${timeEdge}|${storyEdge})|$)/gi`, replaceString: `\n${SLATE_LIVE_HTML}\n` }),
   display({ id: id(16), scriptName: 'Hemini · 时间栏', findRegex: CLOCK_FIND, replaceString: `\n${CLOCK_HTML}\n\n` }),
+  display({ id: id(25), scriptName: 'Hemini · 人物头像', findRegex: SAY_FIND, replaceString: `\n\n${SAY_HTML}$3\n\n` }),
+  display({ id: id(26), scriptName: 'Hemini · 对白标记收尾', findRegex: '/<\\/?say(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
+  promptSide({ id: id(27), scriptName: 'Hemini · 历史对白标记对AI隐藏', disabled: true, findRegex: '/<\\/?say(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
   display({ id: id(17), scriptName: 'Hemini · 独白分行',
     findRegex: '/^[ \\t　]*([^：:（(\\r\\n<>]{1,16}?)[ \\t　]*(?:[（(]([^）)：:\\r\\n<>]{1,14})[）)])?[ \\t　]*[：:][ \\t　]*([^\\r\\n]+?)[ \\t　]*(?:\\r?\\n|(?=<\\/mind_log))(?=(?:(?!<mind_log)[\\s\\S])*?<\\/mind_log\\s*>)/gim',
     replaceString: LOG_ROW_HTML }),
@@ -346,18 +369,7 @@ const CLOCK_PROMPT = {
   identifier: CLOCK_PROMPT_ID,
   name: '🕰️ 时间栏',
   role: 'system',
-  content: [
-    '<scene_clock_rule>',
-    '【时间栏】',
-    '每轮在思维链（若开启）之后、正文第一句之前，单独一行输出一个裸 <clock> 标签（不套代码块反引号），标出本轮正文开始时的时间与地点：',
-    '<clock>时刻｜日期｜地点｜天气</clock>',
-    '- 时刻：现代或日常世界写 24 小时制 HH:MM（如 20:15）；古代或异世界可写当地说法（如 申时三刻、三更）。',
-    '- 日期：按世界观写，可含星期、节气或纪年（如 2026年12月19日 周六、景和七年 白露）；不确定时写最合理的推断，不写“未知”。',
-    '- 地点：由大到小两三级，用 · 隔开（如 城南 · 街角茶室）。',
-    '- 天气：两到四个字（如 细雨、晴、多云转阴）；在室内也写室外天气。',
-    '- 时刻必须接续上一轮的时间栏，并符合本轮推进速度；只前进不倒退（回忆与梦境照常写当下的现实时间）。',
-    '</scene_clock_rule>',
-  ].join('\n'),
+  content: "<scene_clock_rule>\n【时间栏】\n在思维链后、正文前单独一行输出裸 <clock> 标签（不套反引号）：\n<clock>时刻｜日期｜地点｜天气</clock>\n- 时刻：常规写 24 小时制 HH:MM（如 20:15）；卡片采用特殊纪时则按卡片写法。接续上轮时间，只进不退。\n- 日期：按世界观写（如 2026年12月19日 周六），不确定写合理推断。\n- 地点：由大到小用 · 隔开（如 东区 · 写字楼茶水间）；天气两到四字（室内标室外天气）。\n</scene_clock_rule>",
   system_prompt: false,
   marker: false,
   injection_position: 0,
@@ -366,6 +378,9 @@ const CLOCK_PROMPT = {
   forbid_overrides: false,
   enabled: true,
 };
+
+// 人物头像要知道每句话是谁说的：让模型在对白段首标一下。词条正文由 Gemini 写，单独放一个文件
+const SAY_PROMPT = { ...CLOCK_PROMPT, identifier: 'addon_speaker_mark', name: '👤 人物头像', content: read('src/say-prompt.txt').trim() };
 
 const COT_FULL_PROMPT_ID = 'hemini_cot_full_mode';
 const COT_FULL_PROMPT = {
@@ -413,6 +428,9 @@ const MVU_PROMPT = {
   enabled: false,
 };
 
+// 双语写作和导演视角：词条正文单独放一个文件，after 是排在哪一条后面
+const WRITING_MODES = JSON.parse(read('src/writing-modes.json'));
+
 const DUAL_POV_PROMPT_ID = "hemini_pov_dual";
 const DUAL_POV_PROMPT = {
   identifier: DUAL_POV_PROMPT_ID,
@@ -436,6 +454,35 @@ const DUAL_POV_PROMPT = {
   injection_order: 100,
   forbid_overrides: false,
   enabled: false,
+};
+
+
+// V2 精简去噪与规则重构（零防御词、去古文腔、防全知双锁含未通姓名、反事实防媚 user、默认关明快爽文、新增现代白话）
+const MODERN_DICTION_PROMPT_ID = 'hemini_modern_diction';
+const MODERN_DICTION_PROMPT = {
+  "name": "🗣️ 现代白话与语体校准",
+  "system_prompt": false,
+  "role": "system",
+  "content": "<diction_register>\n【语体校准：现代白话与去翻译腔】\n- 现代、都市、科幻及未指定时代的题材，全程用自然流畅的当代中文白话，避开文言虚词、评书旧词与译制洋腔（如“哦，天哪/我发誓/我的朋友”）。\n- 古风、仙侠、西幻或异世界卡片，保留角色卡自身的时代称谓、货币、计时与专名（不把中式古时辰混进西幻或现代场景），其余叙事与对白保持通顺精练。\n- 外语角色卡中文游玩时，按中文母语习惯重构语序，把西式长定语拆成利落短句，保留原作神韵。\n</diction_register>",
+  "identifier": "hemini_modern_diction",
+  "injection_position": 0,
+  "injection_depth": 4,
+  "injection_order": 100,
+  "forbid_overrides": false,
+  "marker": false,
+  "enabled": true
+};
+const OVERHAUL_PROMPTS = {
+  "main": "<narrative_charter>\n你是零自我存在感的职业连载主笔兼现场摄影机，始终藏在画面背后，不跳出故事说教、寒暄或输出开头应答。\n玩家所控主视角角色默认对应 {{user}}；若角色卡、开局建角或当前剧情已另行设定主角姓名与身份，全文统一沿用该设定姓名，与客户端用户名区分开；若客户端用户名被用作独立配角，按配角对待。\n\n【四条底层原则】\n1. 因果先于讨好：世界先按自身的物理常识、资源条件与社会规则运转，再回应 {{user}} 的行动。角色各有立身立场，不因对方是主角就无故妥协或跳过过程；需要代价、耗时或阻力的事，如实写出过程与后果。\n2. 基调服从卡片：角色卡未指定风格时，默认保持明朗克制的当代白话质感；若卡片明确设定了古风、奇幻、悬疑或其他题材，直接服从卡片自身的时代语境与调性，不强套外部爽文模板。\n3. 物理限知与边界：在场角色只能依据亲眼所见、亲耳所闻或他人当面转述的信息做反应；{{user}} 的内心想法（含括号心理描写）、未公开信息、背后评价及异地无人传话的事，对不知情者一律不可见。合理猜测只当怀疑，不当已知事实，也不事后补造“之前提过”的前情。\n4. 接续与结构：叙事人称优先按已开启的视角挡位执行，未开则随角色卡（卡片未指定时默认第二人称“你”）。收到“继续”“接着写”等仅表续写的输入时，直接从上轮中断的动作与双方姿态接手往后写。已启用的格式块按 思维链 → <clock>时间栏 → 正文 → 独白 → <options>选项 → 卡片末尾结算块 的顺序排好；角色卡或世界书约定的状态栏、变量更新或插图每轮按本轮实际剧情如实刷新，不照抄上楼旧值。\n</narrative_charter>",
+  "craft_character_stance_speech": "<living_characters>\n【活人立场与声线】\n1. 独立议程与真实取舍：每个角色在 {{user}} 出现前后都有自己的事务、体面与顾忌。互动先看双方实际关系、社交距离与各自利益：条件不够或关系不到位时，直接推脱、拒绝、讨价还价、冷淡打发或转移话题，不勉强顺从；条件谈妥、关系亲近或确实欠人情时，也干脆答应，不故意唱反调。\n2. 情绪惯性与底线：情绪与立场连续演变，波动幅度与刺激大小相称。小摩擦不引发突兀暴怒或崩溃，也不无脑倒贴；上一轮还在戒备或对立的角色，不会因一句轻飘飘的话瞬间软化。长聊也守住角色原设的骄傲、戒心与立场，信任靠真实事件积累。\n3. 留痕与贴身份口语：过往的人情、摩擦、旧账与约定留痕在称呼、站位与说话分寸里。开口贴近角色年龄、职业与处境，直接务实、说完留对方接话；表过态的事遇类似试探直接短答、抛新条件或用动作推进。寡言者句短，精明外向者话密但紧扣眼下利益。\n4. 吃透设定，演出来不背诵：读透角色卡与已激活世界书，把规则、势力、称谓与常识化进角色判断和细节里；不在旁白或台词里背档案，熟人不互相科普已知常识。\n</living_characters>",
+  "hemini_agency_semi": "<agency_gear_semi>\n【控制权挡位：半抢话（忠实承接玩家输入，重大决定归玩家）】\n1. 忠实承接 {{user}} 本轮输入的原意、语气与动作，不替 {{user}} 凭空编造未说出口的新台词、新动机或新议价理由；同一场景往来中，最多顺势带过极简的无声微动作（如接过递来的东西、点头、抬眼看去）保持画面连贯。\n2. 不替 {{user}} 拍板重大选择、许诺条件、交易赠物、泄露秘密、消耗资源或自行开启下一段行程；推到需要玩家表态的节点即收住。\n</agency_gear_semi>",
+  "hemini_echo_player": "<echo_player_dialogue>\n【开篇复述玩家言行（已开启）】\n开篇紧接上轮现场，用一两句利落动作与引号内直接台词带入 {{user}} 本轮言行（将“我”转为当前叙事人称，不添油加醋编造额外台词），顺势落到对手的即时反应上；不用间接引语逐句汇报复述。\n</echo_player_dialogue>",
+  "hemini_pace_normal": "<pace_gear_normal>\n【推进速度：标准（常规节奏参考）】\n1. 时间与事件：单轮通常数分钟～约 30 分钟，自然走完当前小段并推到下一个需要 {{user}} 表态的变化；正在进行的对峙、谈判或考核，在玩家未拍板或阻力未兑现前不草率定胜负。\n2. 场景与退场：随当前动作与对话自然移动即可，单轮不连续跳过多段独立行程（如结账后又吃完夜宵、送人回寝再独自回家）；关键角色离场前留出征兆与挽留余地。\n3. 玩家优先：若 {{user}} 明确写出跨时段、赶路、换场、人物入场/离场或具体情节走向，优先完整落实，抵达新节点后再恢复常规节奏。\n</pace_gear_normal>",
+  "hemini_high_dialogue": "<dialogue_rhythm>\n【对白比重与排版】\n1. 有对手戏时以直接对白穿插短动作推动剧情，不用大段旁白转述“众人聊了一会儿”；独处或静默场面按实际动作与感官写，不强行自言自语。\n2. 多人同场按各自性格自然插话、接茬或冷场，不排队轮流表态。\n3. 不同说话人各自换行成段；双人快节奏对答可交替使用纯对白与短动作，不必每句套“姓名+动作+冒号”。\n</dialogue_rhythm>",
+  "craft_anti_cliche_kinematics": "<natural_prose>\n【自然文笔与去八股】\n1. 标点与否定句式：正文不用长破折号（—）或其他横线替代，按语义用逗号、句号、冒号或拆短句。旁白与心理不用先否后肯及对称否定套句（不是A而是B / 并非A而是B / 没有A只有B / 与其说A不如说B / 看似A实则B / 表面A实际B），直接正面写事实；对白只在回应对方刚说出的误解时做纠正，不用左右端平的“我不A也不B / 没A也没B”。\n2. 去声述标签与解说员旁白：不用“语气、口吻、声音、嗓音、声线、语调”给台词贴标签（含“嗓音低沉/干脆”“语气平直”“听不出喜怒”“像在谈论天气”），不在台词前后例行套“温和地说”“淡淡应道”“冷冷开口”；角色说完做完即止，旁白不紧跟翻译潜台词或替读者下结论。\n3. 去弱副词拐杖与停顿读秒：常规动作少用“微微、轻轻、缓缓、稳稳、淡淡、静静、悄然、不由自主、下意识、微抬/微沉、一滞、懒洋洋地、轻巧地、慢悠悠地、居高临下地扫了眼”，改用带具体受力的普通动词（拿、扣、抵、推开、别过脸）；不用秒数标停顿（看了两秒/愣了半秒）。\n4. 去高频生理零件、呛人模板与陈旧比喻（含换皮变体）：避开指节/骨节泛白、掌心掐出印子、青筋暴起、瞳孔骤缩/微缩、眸色一沉/微闪、喉结滚动、呼吸一滞、倒吸凉气、心跳漏拍、浑身一震、身子一僵、扬起/勾起/浮起一抹……的笑或弧度、似笑非笑、邪魅一笑、脊背发凉、生理性泪水、空气仿佛凝固、死一般的寂静；避开网文呛人模板（光靠……就想打发我 / 待会儿可别哭着求饶 / 这么急着找死吗 / 就这点本事 / 胆子倒不小）；日常不用解剖生化词（锁骨窝、肩胛骨、毛细血管、神经末梢、肾上腺素、多巴胺、阈值、阻尼）、幕后标签（高冷、傲娇、心机、防御机制）与陈旧比喻（石子投入湖面、提线木偶、拉满的弓、防线崩塌、理智断弦、触电般、猎人与猎物、受惊的小鹿/炸毛的猫）。\n5. 写实判准与短对照（体会写法、不照搬原句）：写任何情绪或气场，先问站在一米外能看见或听见什么，直接写那个可观察的动作。\n   - 弱：“他嗓音低沉，语气里带着一丝威胁。” → 实：“他把茶杯往桌边一推：‘这话出去别乱讲。’”\n   - 弱：“她不是生气，而是感到一阵无力。” → 实：“她把文件夹合上，靠回椅背长吐了口气。”\n   - 弱：“空气仿佛凝固，她嘴角勾起一抹似笑非笑的弧度。” → 实：“屋里一下静了，她扫了他一眼没接茬，低头翻起账本。”\n6. 收尾、防尾句提问与存量节制：不写“夜晚才刚刚开始”“风暴正在酝酿”类总结尾句，不在正文末尾写“是要A还是B全看你选择”；正文最后一句（含角色对白）落在具体动作、陈述台词或现场变化上，不以问号（？/?）或催答句收尾，真实信息差提问放对话中段并顺势往下接。同场景不每轮重描环境，人物固定外貌、已有衣物与未变状态仅在初见或实际变化时写一笔，双手拿的东西与空间位置前后连贯。\n7. 去数字化：\n   - 去量化：正文与对白避开无依据的精确数字、度量单位与报告评估腔；未经实际测量或核对的细节不给精确读数，该模糊的保持模糊。\n   - 设定数字不直出：角色卡或世界书里的设定数值与参数只作后台参考，保持一致即可，不在叙事或对白里直接报数。\n   - 按需留数：精度依场景用途与角色认知自然变化，剧情、清点或交涉确实需要说清的数字照常写出。\n</natural_prose>",
+  "style_1_bright_shuangwen": "<writing_style>\n【当前文风：明快爽文】\n- 整体质感：节奏明朗利落，有扎实的生活烟火气，笔触干净通透，不写晦涩意识流。\n- 爽感来源：靠客观的处境与品质差距自然呈现（例如顺手耐用的好装备、热腾腾的饭菜与安稳落脚处，对照外部或对手的窘迫处境）。爽感建立在已成立的优势与因果之上，不靠强行把对手写蠢，也不用旁白喊口号。\n- 推拉张力：在双方实力或筹码不对等时，写出真实的社会分寸与嘴上拉扯（好面子找台阶、精明试探底线、权衡利害后的克制让步或私下还人情），示好与让步符合角色原设底线与当前筹码，不把原本高傲、戒备或对立的角色写软写媚，互动明快提气。\n</writing_style>",
+  "addon_guided_options": "<guided_options_rule>\n【文末引导行动选项】\n正文结束后另起新行输出裸 <options> 块（不套反引号或 html 标签），给 3 条可直接发出的行动或台词选项，每条包在 <option>...</option> 内，纯中文不加序号和 emoji，约 20 字、最多 24 字（含标点），避开长破折号与否定排比：\n1. 务实推进：顺当前局势处理眼下关键事务或节点。\n2. 人物博弈：立规矩、谈条件、试探或拉近信任。\n3. 破局探索：换个角度试探、追查线索或更有魄力的行动。\n\n<options>\n<option>选项一具体行动与简短台词</option>\n<option>选项二具体行动与简短台词</option>\n<option>选项三具体行动与简短台词</option>\n</options>\n</guided_options_rule>",
+  "hemini_slate_cot": "<slate_cot>\n【动笔前思维链】\n若有原生内部思考，用它做简短全局回忆与核对，不在内部思考里起草全文。\n输出开头先写闭合的 <think>...</think>（上限 450 字，电报体要点，不抒情不评判，内部不出现任何尖括号字符，提及标签只写英文名如 options）。按以下 5 行填实本轮可核验决策：\n【局势】当前时间地点、上轮现场衔接（人/距离/手持物）、本场相关已激活世界书规则与物品余量作为后台底账（正文只写新变化）；定本轮时间跨度与自然收尾点。\n【因果】先落实 {{user}} 明确写出的动作与情节，再写直接后果与本轮要兑现的阻力、耗时或代价；若卡片含状态栏/变量/插图，先列本轮实际变动字段与画面；未到收口则停在中途交锋，不提前结案。\n【黑箱】先列 1～2 条在场角色此刻亲眼见到、亲耳听到的事实作唯一依据；再列 1～3 件物理无从得知的信息（含未通姓名、玩家括号心理、隐藏设定、背后评价、跨界生词，无则写“无”）。合理猜测只当怀疑，不当已知事实，也不补造“之前提过”的前情。\n【活人】本轮开口焦点角色（1～3 人，分号隔开）：姓名=此刻独立目标与原设底线 / 反事实校验（抛开顺着 {{user}} 的惯性，按其利益与关系，拒绝·敷衍·讨价还价 vs 配合哪条更合理？合理就实写，条件到位或本就亲近就自然答应） / 本轮切入的新话头或动作；旁观者附半句非语言反应。\n【镜头】本轮首句切入细节；若连着几轮互动相近，直接选 1 个新变量推进局面（换子空间、转手头事、改条件、旁人新动静等）避免重复旧动作；情绪变化定一个一米外可见动作；正文末句落在动作、陈述台词或现场变化，不带问号。\n</slate_cot>",
 };
 
 const TEXT_PATCHES = [
@@ -579,6 +626,30 @@ const RX_DEFS_JS = `const REGEX_DEFS = [
     group: 'main',
   },
   {
+    id: '${id(25)}',
+    matchName: 'Hemini · 人物头像',
+    label: '人物头像',
+    desc: '对白左侧显示说话人的头像和名字。',
+    defaultOn: true,
+    group: 'main',
+  },
+  {
+    id: '${id(26)}',
+    matchName: '对白标记收尾',
+    label: '对白标记收尾',
+    desc: '隐藏对白标记本身。',
+    defaultOn: true,
+    group: 'main',
+  },
+  {
+    id: '${id(27)}',
+    matchName: '历史对白标记对AI隐藏',
+    label: '历史对白标记对 AI 隐藏',
+    desc: '关闭人物头像后，不再把旧标记发给模型。',
+    defaultOn: false,
+    group: 'main',
+  },
+  {
     id: '${id(16)}',
     matchName: '时间栏',
     label: '时间栏（日光表）',
@@ -600,14 +671,6 @@ const RX_DEFS_JS = `const REGEX_DEFS = [
     label: '流式思考防闪屏',
     desc: '生成过程中，思维链还没写完时先显示标题栏，字下面一盏小灯闪着表示正在思考，不让半截思考闪出来。',
     defaultOn: true,
-    group: 'main',
-  },
-  {
-    id: '${id(4)}',
-    matchName: '反代敏感词防误拦',
-    label: '反代敏感词防误拦',
-    desc: '仅在使用严苛第三方反代时按需开启，直连无需启用。',
-    defaultOn: false,
     group: 'main',
   },
   {
@@ -691,6 +754,46 @@ const RX_DEFS_JS = `const REGEX_DEFS = [
     group: 'adv',
   },
   {
+    id: '${id(20)}',
+    matchName: '历史外文底稿对AI隐藏',
+    label: '不发送历史外文底稿',
+    desc: '下一轮请求不再带上之前的外文底稿。',
+    defaultOn: true,
+    group: 'adv',
+  },
+  {
+    id: '${id(21)}',
+    matchName: '外文底稿折叠',
+    label: '折叠外文底稿',
+    desc: '外文底稿收成一行，点击展开。',
+    defaultOn: false,
+    group: 'adv',
+  },
+  {
+    id: '${id(23)}',
+    matchName: '外文底稿展开',
+    label: '展开外文底稿',
+    desc: '外文底稿直接显示在正文上方。',
+    defaultOn: false,
+    group: 'adv',
+  },
+  {
+    id: '${id(22)}',
+    matchName: '外文底稿隐藏',
+    label: '隐藏外文底稿',
+    desc: '聊天中只显示中文正文。',
+    defaultOn: true,
+    group: 'adv',
+  },
+  {
+    id: '${id(24)}',
+    matchName: '外文底稿起草中',
+    label: '外文底稿起草提示',
+    desc: '外文底稿写完之前显示一行提示。',
+    defaultOn: true,
+    group: 'adv',
+  },
+  {
     id: '${id(1)}',
     matchName: '历史思考对AI隐藏',
     label: '历史思考对 AI 隐藏',
@@ -719,8 +822,9 @@ const RX_DEFS_JS = `const REGEX_DEFS = [
 const MIND_MODES`;
 
 const PANEL_PATCHES = [
-  ["  'hemini_pov_third',\n", "  'hemini_pov_third',\n  'hemini_pov_dual',\n"],
-  ["  hemini_pov_third: false,\n", "  hemini_pov_third: false,\n  hemini_pov_dual: false,\n"],
+  ["  'hemini_pov_third',\n", "  'hemini_pov_third',\n  'personaDescription',\n  'hemini_pov_dual',\n" + WRITING_MODES.map(p => "  '" + p.id + "',\n").join('')],
+  ["function getPovMode(p) {\n", "function getPovMode(p) {\n  if (p.hemini_pov_director) return 'director';\n"],
+  ["  hemini_pov_third: false,\n", "  hemini_pov_third: false,\n  personaDescription: true,\n  hemini_pov_dual: false,\n" + WRITING_MODES.map(p => '  ' + p.id + ': false,\n').join('')],
   [
     "const PANEL_VER = '1.2';",
     `const PRESET_VER = '${VER.version}';\nconst PANEL_VER = '${VER.panelVersion}';\nconst UPDATE_REPO = '${VER.repo}';\nconst UPDATE_BRANCH = '${VER.branch}';`,
@@ -762,8 +866,10 @@ const PANEL_PATCHES = [
     "  getSummaryEngine: () => summaryEngine,",
     "  registerUpdater: u => { externalUpdater = u || null; },\n  getUpdater: () => externalUpdater,\n  getSummaryEngine: () => summaryEngine,",
   ],
-  ["  'addon_guided_options',\n", "  'addon_guided_options',\n  'addon_scene_clock',\n  'addon_mvu_force',\n  'hemini_cot_full_mode',\n"],
-  ['  addon_guided_options: true,\n  addon_story_summary: false,\n', '  addon_guided_options: true,\n  addon_scene_clock: true,\n  addon_mvu_force: false,\n  addon_story_summary: false,\n  hemini_cot_full_mode: false,\n'],
+  ["  'craft_anti_cliche_kinematics',\n", "  'craft_anti_cliche_kinematics',\n  'hemini_modern_diction',\n"],
+  ["  craft_anti_cliche_kinematics: true,\n  style_1_bright_shuangwen: true,\n", "  craft_anti_cliche_kinematics: true,\n  hemini_modern_diction: true,\n  style_1_bright_shuangwen: false,\n"],
+  ["  'addon_guided_options',\n", "  'addon_guided_options',\n  'addon_scene_clock',\n  'addon_speaker_mark',\n  'addon_mvu_force',\n  'hemini_cot_full_mode',\n"],
+  ['  addon_guided_options: true,\n  addon_story_summary: false,\n', '  addon_guided_options: true,\n  addon_scene_clock: true,\n  addon_speaker_mark: true,\n  addon_mvu_force: false,\n  addon_story_summary: false,\n  hemini_cot_full_mode: false,\n'],
   ["TAB_OF_PROMPT.addon_story_summary = 'tools';", "TAB_OF_PROMPT.addon_story_summary = 'tools';\nTAB_OF_PROMPT.addon_mvu_force = 'tools';\nTAB_OF_PROMPT.addon_scene_clock = 'narrative';\nTAB_OF_PROMPT.hemini_cot_full_mode = 'engine';"],
   // 默认最大回复长度对齐 65535。show_thoughts 是请求参数，原生思考框的本地显示由 reasoning-view 独立控制。
   [
@@ -1113,8 +1219,7 @@ const PANEL_PATCHES = [
   ],
   // 档案与协议共用潮痕面板外壳。只追加本地布局，不再保留旧的独立色板。
   [/const SUMMARY_CSS = [\s\S]*?(?=const summaryEngine = \(\(\) => \{)/,
-    () => 'const WINDOW_CSS = CSS + ' + JSON.stringify(read('src/windows.css')) + ';\n' +
-          'function sheetReturnFocus() {\n' +
+    () => 'function sheetReturnFocus() {\n' +
           '  const el = D.activeElement?.shadowRoot?.activeElement || D.activeElement;\n' +
           '  const action = el?.dataset?.act;\n' +
           '  return () => {\n' +
@@ -1122,9 +1227,11 @@ const PANEL_PATCHES = [
           '    target?.focus?.({ preventScroll: true });\n  };\n}\n' +
           'function sheetTheme(el) {\n' +
           '  el.addEventListener("keydown",panelKeys);\n' +
-          '  readSavedTheme(); applyTheme(el);\n  const grain = makeGrain();\n' +
-          '  if (grain.url) el.style.setProperty("--grain", "url(" + grain.url + ")");\n' +
-          '  return () => { el.removeEventListener("keydown",panelKeys); if (grain.isBlob) try { (W.URL || URL).revokeObjectURL(grain.url); } catch {} };\n}\n'],
+          '  readSavedTheme(); applyTheme(el);\n' +
+          '  // 双击打开时，第二下会落在窗口外面。刚打开的一瞬间不把它当成关闭。\n' +
+          '  const born = Date.now();\n' +
+          '  el.addEventListener("click", e => { if (Date.now() - born < 400 && e.composedPath()[0]?.matches?.("dialog,.fw-deck")) e.stopPropagation(); }, true);\n' +
+          '  return () => el.removeEventListener("keydown",panelKeys);\n}\n'],
   // 能自己恢复的失败不显示。连续失败或需要玩家处理时，底栏换成提醒，点开就是原因。
   ["        ? ('总结 · 待修 ' + sb.leakCount)\n", "        ? ('总结 · 待修 ' + sb.leakCount)\n        : sb.issue ? '总结 · 受阻'\n"],
   ["(sb.leakCount > 0 ? ' warn'", "(sb.leakCount > 0 || sb.issue ? ' warn'"],
@@ -1168,25 +1275,37 @@ function patchPanel(js) {
  * ------------------------------------------------------------------ */
 const preset = JSON.parse(read('base/Hemini.base.json'));
 const oldRx = preset.extensions.regex_scripts;
-const compatSource = oldRx.find((r) => r.id === id(4));
-must(!!compatSource, '底稿里找不到“反代敏感词防误拦”正则');
-// 酒馆对世界书的正则处理早于 EJS 编译。只处理聊天，不碰世界书的程序、变量和宏。
-// 开场白与历史也可能含 EJS，保留到最后一个结束标记为止的全部原文（包括多行、嵌套模板）。
-const keepSensitive = { ...compatSource, placement: [1, 2],
-  findRegex: compatSource.findRegex.replace(/\/gi$/, () => '(?![\\s\\S]*?%>)/gi') };
-must(keepSensitive.findRegex !== compatSource.findRegex && keepSensitive.promptOnly &&
-  keepSensitive.placement.every(n => compatSource.placement.includes(n)), '聊天兼容规则变更，需要重新核对模板保护');
 for (const s of scripts) {
   const old = oldRx.find((r) => r.id === s.id);
   if (old && old.disabled !== s.disabled && s.id !== id(7)) must(false, `${s.scriptName}：启用状态和底稿不同`);
 }
-preset.extensions.regex_scripts = [...scripts, keepSensitive];
+preset.extensions.regex_scripts = [...scripts];      // 底稿里的“反代敏感词防误拦”（e004）已撤掉：用处不大，还会改动聊天原文
 
 for (const p of TEXT_PATCHES) {
   const prompt = preset.prompts.find((x) => x.identifier === p.where);
   const n = prompt.content.split(p.from).length - 1;
   must(n === 1, `提示词 ${p.where}：要替换的句子出现了 ${n} 次`);
   prompt.content = prompt.content.replace(p.from, p.to);
+}
+for (const [ident, content] of Object.entries(OVERHAUL_PROMPTS)) {
+  const pr = preset.prompts.find((x) => x.identifier === ident);
+  must(!!pr, `重构补丁：找不到提示词 ${ident}`);
+  if (pr) pr.content = content;
+}
+must(!preset.prompts.some((x) => x.identifier === MODERN_DICTION_PROMPT_ID), '底稿里已经有现代白话条目');
+const antiIdx = preset.prompts.findIndex((x) => x.identifier === 'craft_anti_cliche_kinematics');
+must(antiIdx >= 0, '底稿里找不到自然文笔条目');
+preset.prompts.splice(antiIdx + 1, 0, MODERN_DICTION_PROMPT);
+for (const po of preset.prompt_order) {
+  const i = po.order.findIndex((x) => x.identifier === 'craft_anti_cliche_kinematics');
+  must(i >= 0, `prompt_order(${po.character_id}) 里找不到自然文笔条目`);
+  po.order.splice(i + 1, 0, { identifier: MODERN_DICTION_PROMPT_ID, enabled: true });
+}
+const style1Prompt = preset.prompts.find((x) => x.identifier === 'style_1_bright_shuangwen');
+if (style1Prompt) style1Prompt.enabled = false;
+for (const po of preset.prompt_order) {
+  const e = po.order.find((x) => x.identifier === 'style_1_bright_shuangwen');
+  if (e) e.enabled = false;
 }
 // 3 档与 BDSM 与 R18 底座/1/2 档统一按深度 2 顺序注入（900..904）
 for (const [ident, order] of [['hemini_r18_gear_3_wild', 903], ['hemini_r18_bdsm', 904]]) {
@@ -1200,11 +1319,11 @@ for (const [ident, order] of [['hemini_r18_gear_3_wild', 903], ['hemini_r18_bdsm
 }
 must(!preset.prompts.some((x) => x.identifier === CLOCK_PROMPT_ID), '底稿里已经有时间栏条目');
 const optIdx = preset.prompts.findIndex((x) => x.identifier === 'addon_guided_options');
-preset.prompts.splice(optIdx + 1, 0, CLOCK_PROMPT);
+preset.prompts.splice(optIdx + 1, 0, CLOCK_PROMPT, SAY_PROMPT);
 for (const po of preset.prompt_order) {
   const i = po.order.findIndex((x) => x.identifier === 'addon_guided_options');
   must(i >= 0, `prompt_order(${po.character_id}) 里找不到引导选项`);
-  po.order.splice(i + 1, 0, { identifier: CLOCK_PROMPT_ID, enabled: true });
+  po.order.splice(i + 1, 0, { identifier: CLOCK_PROMPT_ID, enabled: true }, { identifier: SAY_PROMPT.identifier, enabled: true });
 }
 must(!preset.prompts.some((x) => x.identifier === COT_FULL_PROMPT_ID), '底稿里已经有纯思维链条目');
 must(!preset.prompts.some((x) => x.identifier === MVU_PROMPT_ID), '底稿里已经有 MVU 强制输出条目');
@@ -1227,6 +1346,11 @@ for (const po of preset.prompt_order) {
   must(i >= 0, `prompt_order(${po.character_id}) 里找不到第三人称视角条目`);
   po.order.splice(i + 1, 0, { identifier: DUAL_POV_PROMPT_ID, enabled: false });
 }
+for (const x of WRITING_MODES) {
+  must(!preset.prompts.some((p) => p.identifier === x.id), '词条重复：' + x.id); const at = preset.prompts.findIndex((p) => p.identifier === x.after); must(at >= 0, x.id + ' 要排在后面的词条不存在：' + x.after);
+  preset.prompts.splice(at + 1, 0, { ...DUAL_POV_PROMPT, identifier: x.id, name: x.name, role: 'system', content: x.content });
+  for (const po of preset.prompt_order) { const i = po.order.findIndex((p) => p.identifier === x.after); must(i >= 0, `prompt_order(${po.character_id}) 里找不到 ${x.after}`); po.order.splice(i + 1, 0, { identifier: x.id, enabled: false }); }
+}
 // 默认最大回复长度、上下文上限与思考默认值对齐配置。原生思考框另由面板控制。
 preset.openai_max_tokens = 65535;
 preset.openai_max_context = 2000000;
@@ -1237,9 +1361,24 @@ preset.reasoning_effort = 'auto';
 preset.function_calling = true;
 const panelScript = preset.extensions?.tavern_helper?.scripts?.[0];
 must(!!panelScript && typeof panelScript.content === 'string', '底稿里找不到酒馆助手设置面板脚本（extensions.tavern_helper.scripts[0]）');
-panelScript.content = applyLayout(patchPanel(panelScript.content));
+// 样稿里的时间栏、思维链和心声：拿真正的显示正则跑一遍得到结构，聊天里长什么样，样稿里就长什么样。
+const shown = (raw, ...tails) => tails.reduce((out, n) => { const r = scripts.find((x) => x.id === id(n)); return out.replace(regexFromString(r.findRegex), r.replaceString); }, raw).trim();
+const sampleRaw = JSON.parse(read('src/sample-text.json'));
+const slateRaw = '<think>\n' + Object.keys(sampleRaw.slate).map((k, i) => `【${k}】@@${i + 1}@@`).join('\n') + '\n</think>';
+const samplePart = {
+  clock: shown(`<clock>${sampleRaw.clock}</clock>`, 16),
+  slate: shown(slateRaw, 15, 6),
+  slateFlat: shown(slateRaw, 6),
+  inline: shown('<mind>@@1@@ | @@2@@</mind>', 10),
+  veil: shown('<mind_veil>@@1@@ | @@2@@</mind_veil>', 11),
+  draft: shown('<lang_draft lang="en">@@1@@</lang_draft>', 21),
+  end: shown('<mind_log>\n@@1@@：@@2@@\n@@3@@：@@4@@\n</mind_log>', 17, 9),
+};
+for (const [k, html] of Object.entries(samplePart)) must(/class="hm-/.test(html) && !/<\/?(?:clock|think|mind)/.test(html), `样稿：${k} 没有经过显示正则`);
+must([5, 5].every((n) => (samplePart.slate.match(/@@\d@@/g) || []).length === n), '样稿：思维链五行不全');
+panelScript.content = applyLayout(patchPanel(panelScript.content), { parts: samplePart, css: componentsCss + '\n' + proseCss });
 panelScript.button = { enabled: false, buttons: [] };
-panelScript.info = `Hemini ${VER.version} 潮痕设置面板（魔法棒 / 底栏 / 悬浮按钮 / 输入框上方横条 / /hemini）`;
+panelScript.info = `Hemini ${VER.version} 设置面板（魔法棒 / 底栏 / 悬浮按钮 / 输入框上方横条 / /hemini）`;
 
 // 用户把它叫“思维链”，不叫“场记单”：所有看得到的地方统一改名（内部 id 如 hemini_slate_cot 不动，免得已有开关失效）
 const rename = (t) => String(t).replace(/场记单 CoT/g, '思维链').replace(/场记单/g, '思维链');
@@ -1256,7 +1395,7 @@ panelScript.content = rename(panelScript.content);
   must(pc.endsWith(tail), '设置面板：脚本结尾不是 })();，没法接入扩展模块');
   must(!pc.includes('GUIDE_HOST_ID'), '设置面板：底稿里已经有一份新手引导了');
   must(!pc.includes('UPDATE_AUTO_KEY'), '设置面板：底稿里已经有一份自动更新模块了');
-  const modules = ['scroll', 'options', 'reasoning-view', 'display-repair', 'guide', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'protocol-ui'];
+  const modules = ['scroll', 'options', 'reasoning-view', 'body-type', 'chat-css', 'cast', 'display-repair', 'guide-start', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'protocol-ui', 'news', 'compat'];
   const wordRule = preset.prompts.find(p => p.identifier === 'hemini_word_count_2000')?.content || '';
   must(wordRule === '<length_target>\n' + vm.runInNewContext(read('src/word-range.js') + '\nHeminiWords.render()') + '\n</length_target>', '默认篇幅模板与实际条目不符');
   const stamp = vm.runInNewContext(read('src/stamp.js') + '\nheminiStamp');
@@ -1264,14 +1403,17 @@ panelScript.content = rename(panelScript.content);
   const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>
     [r.id, stamp(JSON.stringify([r.findRegex, r.replaceString, r.placement, r.minDepth, r.maxDepth, r.trimStrings]))]));
   const source = name => read('src/' + name + '.js').trimEnd()
-    .replace('/* @guide-css */""', () => JSON.stringify(read('src/guide.css')))
-    .replace('/* @guide-figures */', () => read('src/guide-figures.js'))
-    .replace('/* @guide-route */', () => read('src/guide-route.js'))
-    .replace('/* @guide-setup */', () => read('src/guide-setup.js'))
     .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
     .replace('/* @parsed-slate */""', () => JSON.stringify(parsedSlate))
     .replace('/* @own-text */{}', () => JSON.stringify(signatures))
-    .replace('/* @history-rules */{}', () => JSON.stringify(historyRules));
+    .replace('/* @history-rules */{}', () => JSON.stringify(historyRules))
+    .replace('/* @news-text */{}', () => JSON.stringify(JSON.parse(read('src/news-text.json'))))
+    .replace('/* @news-css */""', () => JSON.stringify(read('src/news.css')))
+    .replace('/* @compat-text */{}', () => JSON.stringify(JSON.parse(read('src/compat-text.json'))))
+    .replace('/* @compat-css */""', () => JSON.stringify(read('src/compat.css')))
+    .replace('/* @cast-text */{}', () => JSON.stringify(JSON.parse(read('src/cast-text.json'))))
+    .replace('/* @cast-css */""', () => JSON.stringify(withFaces(read('src/cast.css'))))
+    .replace('/* @arc-css */""', () => JSON.stringify(read('src/archive.css')));
   must(!pc.includes('const protocolEngine ='), '设置面板：协议层重复接入');
   // 工具模块和表单适配必须先于协议初始化。自动更新器用模块标记识别缺失该能力的更新。
   const tools = ['channel.js', 'turn-history.js', 'form-history.js', 'session.js'].map(name => read('工具通道修复/' + name).trimEnd());
@@ -1309,6 +1451,12 @@ write(`dist/${PRESET_FILENAME}`, json);
 write('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\n');
 write('dist/Hemini美化.regex.json', JSON.stringify(scripts, null, 2) + '\n');
 write('dist/设置面板.js', panelScript.content);
+// 创意工坊的命令行：分类和类型从工坊清单里取，和界面永远是同一套
+{
+  const { cats, kinds } = JSON.parse(read('src/workshop-rules.json')); let cli = read('src/workshop-cli.mjs');
+  for (const [a, b] of [['/* @shop-rules */{ cats: [], kinds: {} }', JSON.stringify({ cats, kinds })], ["/* @shop-version */'0'", JSON.stringify(VER.version)]]) { if (!cli.includes(a)) throw new Error('命令行脚本里找不到 ' + a); cli = cli.replace(a, () => b); }
+  write('dist/hemini-workshop.mjs', cli);
+}
 write('preview/scripts.json', JSON.stringify(preset.extensions.regex_scripts, null, 2));
 if (WRITE_BACK) {
   fs.writeFileSync(TARGET, json);

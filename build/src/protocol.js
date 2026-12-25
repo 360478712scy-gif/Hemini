@@ -1,7 +1,7 @@
 // Hemini 原生请求协议。仅主动启用的语义检索可能短暂等待。缺少证据就把控制权交还酒馆。
 const protocolEngine = (() => {
   const KEY = 'hemini-protocol-cfg-v1';
-  const DEFAULT = { mode: 'full', memory: 'auto', scenes: false, clean: 'standard', isolate: true, context: true, budget: 2048, apologyRetry: true, formatRepair: true,
+  const DEFAULT = { mode: 'full', memory: 'auto', scenes: false, clean: 'standard', isolate: true, context: true, budget: 2048, apologyRetry: false, formatRepair: true,
     ...Object.fromEntries(Object.keys(HeminiAdvanced.switches).map(k => [k, false])), retrieval: true, keepState: true, deepWorld: true, hooks: true,
     ...(HeminiToolBody ? { toolBody: true, toolForms: true, toolContext: false, toolHistory: false, toolSession: true, forwardEffort: true } : {}) };
   const mainTypes = new Set(['normal', 'swipe', 'regenerate', 'continue']);
@@ -34,19 +34,17 @@ const protocolEngine = (() => {
     if (Number.isFinite(input.budget)) cfg.budget = clampNum(input.budget, 0, 8192, 1, 0);
     return cfg;
   }
-  // 1.1.5 起道歉自动重试换了做法。以前关掉的也打开一次，之后玩家自己再关就一直保留。
-  const RETRY_KEY = 'hemini-apology-retry-v2';
+  // 道歉自动重试从这一版起默认关闭。以前一直默认开着，所以用过旧版、又没自己关掉的人，照旧开着；头一次打开时记下来，以后就按记下的算
+  // 1.0.1 没有这个功能；它和 1.1.0～1.1.3 只留下 v1 的引导记号，分不开，就看旧面板更新完留的那张条子写着从哪一版来
+  function usedOld() { return ['hemini-apology-retry-v2', 'hemini-guide-seen-v2', 'hemini-guide-seen-v3', 'hemini-guide-seen-v4'].some(k => W.localStorage.getItem(k)) || /^1\.1\./.test(CAME_FROM); }
   function readConfig() {
     let saved, cfg;
     try { saved = JSON.parse(W.localStorage.getItem(KEY) || '{}') || {}; cfg = normalize(saved); }
     catch { return { ...DEFAULT }; }
     try {
-      if (!W.localStorage.getItem(RETRY_KEY)) {
-        W.localStorage.setItem(RETRY_KEY, '1');
-        if (!cfg.apologyRetry) {
-          cfg.apologyRetry = true;
-          W.localStorage.setItem(KEY, JSON.stringify({ ...saved, apologyRetry: true }));
-        }
+      if (typeof saved.apologyRetry !== 'boolean') {
+        cfg.apologyRetry = usedOld();
+        W.localStorage.setItem(KEY, JSON.stringify({ ...saved, apologyRetry: cfg.apologyRetry }));
       }
     } catch { /* 浏览器不让保存时，沿用读到的设置。 */ }
     return cfg;
@@ -168,14 +166,18 @@ const protocolEngine = (() => {
       remaining: waiting.length ? Math.min(waiting.length, stage.remaining) + 1 : 1,
       mixed: waiting.length > 0, at, worlds: waiting.length ? null : [] };
   }
+  const loreOf = payload => ['characterLore','chatLore','globalLore','personaLore'].flatMap(k=>Array.isArray(payload?.[k])?payload[k]:[]);
   function onWorldLoaded(payload) {
-    if (!config.deepWorld || config.mode!=='full' || !stage || stage.mixed || stage.readyCount ||
-        stage.scanned || stage.requests.length!==1 || stage.scope!==scope || Date.now()-stage.at>60000) return;
+    if (config.context && config.mode==='full') { const c=ctxNow(); AstraContext.warm(loreOf(payload), String(c?.name1||''), String(c?.name2||'')); }
+    if (config.mode!=='full' || !stage || stage.mixed || stage.readyCount ||
+        stage.requests.length!==1 || stage.scope!==scope || Date.now()-stage.at>60000) return;
     const req=stage.requests[0];
     if (req.automatic || req.ticket!==tick || req.ticket===stoppedTicket ||
         !['normal','regenerate','swipe'].includes(req.type)) return;
     const env=live();
     if (!env || env.scope!==stage?.scope || env.ctx.groupId!=null || env.ctx.mainApi!=='openai') return;
+    if (!stage.lorePool) stage.lorePool=loreOf(payload);
+    if (!config.deepWorld || stage.scanned) return;
     stage.scanned=true;
     stage.worldScan=HeminiTurnState.scan(payload);
   }
@@ -464,7 +466,7 @@ const protocolEngine = (() => {
         !packets.length && !schema && !report.hooks.length)
       rows = adv.prefix(rows, data, report);
     if (config.scenes && allowHistory && !stateful && !draft.mixed && !draft.automatic && !packets.length &&
-        !draft.worlds.length && floor > 1 && !ctx.chat.some(m => m?.variables || m?.extra?.variables)) {
+        floor > 1 && !ctx.chat.some(m => m?.variables || m?.extra?.variables)) {
       const scenes = HeminiScenes.condense(rows, config, settings, data);
       if (scenes) report.scenes = scenes;
     }
@@ -495,7 +497,9 @@ const protocolEngine = (() => {
       insert += pluginTail.length;
     }
     const addMemory = HeminiMemory.limitsFor(config) && summaryEngine.hasArchive();
-    if (addCards || addMemory) {
+    // draft.worlds 是空的（null）表示这一轮弄不清酒馆用了哪几条：不补，免得把已经在的又塞一遍
+    const addWorldRecall = config.context && config.budget > 0 && !stateful && !!draft.worlds && Array.isArray(draft.lorePool) && draft.lorePool.length > 0;
+    if (addCards || addMemory || addWorldRecall) {
       const chat = ctx.chat;
       const input = floor >= 0 ? chat[floor].mes : '';
       const recent = recentOf(chat, floor);
@@ -523,7 +527,7 @@ const protocolEngine = (() => {
       if (addMemory) {
         // 开场表单和单独传递世界书需要保留原有的 2048 余量。新召回不能把配对挤掉。
         if (config.toolBody && data.stream && data.chat_completion_source === 'custom' &&
-            /^pg-gemini-[\w.-]+$/i.test(data.model || '') && (config.toolContext ||
+            !!heminiPgBaseModel(data.model) && (config.toolContext ||
               (config.toolForms || config.toolSession) && HeminiSession.supported(data.model)) && rows.some(r => r.world)) available = Math.max(0, available - 2048);
         const recall = summaryEngine.recall(ctx, rows, { input, recent, available, existing, cfg: config, ranked: draft.ranked });
         if (recall) {
@@ -534,6 +538,18 @@ const protocolEngine = (() => {
       }
       if (separated) rows.splice(insert, 0, ...separated.groups);
       else if (cardText) rows.splice(insert, 0, { id: '@card', tail: true, msg: { role: 'system', content: cardText } });
+      if (addWorldRecall && available > 128) {
+        const wbPlan = AstraContext.fromWorldBook(draft.lorePool, draft.worlds, {
+          input, recent, existing, budget: Math.min(config.budget, available), limit: 3,
+          userName: String(ctx.name1 || ''), charName: String(ctx.name2 || ''),
+          who: String(ctx.characters?.[ctx.characterId]?.avatar || '').replace(/\.[^.]*$/, ''),
+        });
+        report.worldRecall = wbPlan.stats;
+        if (wbPlan.content && !existing.has(wbPlan.content)) {
+          rows.splice(insert++, 0, { id: '@astra_wb', tail: true, msg: { role: 'system', content: wbPlan.content } });
+          existing.add(wbPlan.content);
+        }
+      }
     }
     // 区分动态卡与一次性插件供稿。只有前者可能在 PG 返回纯提示、状态未变化时重新按原生候选生成。
     const stateOnly = stateful && !schema && !packets.length;
@@ -704,7 +720,7 @@ const protocolEngine = (() => {
     const stateKeys = HeminiTurnState.stateKeys(ctx, trusted ? draft.packets : []);
     const engineState = !!(HeminiTurnState.engineBits(chat[floor-1],stateKeys) || HeminiTurnState.engineBits(chat[floor],stateKeys));
     const guarded = draft.mixed || plan.restricted || engineState || map.addon_mvu_force === true;
-    const pg = data.chat_completion_source === 'custom' && /^pg-gemini-[\w.-]+$/i.test(data.model || '');
+    const pg = data.chat_completion_source === 'custom' && !!heminiPgBaseModel(data.model);
     current = { scope, stateKeys, report, result: report.result, type, at: time, ticket: draft.ticket, cycle, floor,
       pg, pgStream: data.stream === true && pg,
       // 普通插图和状态栏也能打开同步提示。只允许未写入聊天、无变量副作用的工具正文走静默处理。
@@ -977,7 +993,7 @@ const protocolEngine = (() => {
       for (const r of records) clearPreview(r);
       refresh();
     } else if (name === 'flag' && Object.hasOwn(config, arg) && typeof config[arg] === 'boolean') setConfig({ [arg]: !config[arg] });
-    else if (name === 'logSave') heminiErrorLog.save().then(done => { if (!runtimeDisposed) notifyPanelToast(done ? '已导出最近一份报错日志。' : '还没有可导出的报错日志。', !done); });
+    else if (name === 'logSave') heminiErrorLog.save().then(done => { if (!runtimeDisposed) notifyPanelToast(done ? '已导出最近一份错误日志。' : '暂无可导出的错误日志。', !done); });
     else if (name === 'summary') summaryEngine.openModal();
     else if (name === 'open') ui.open(arg);
   }
@@ -987,7 +1003,7 @@ const protocolEngine = (() => {
       connected: !!ctxNow()?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY }));
   }
   const api = { start, action, snapshot, setConfig, reanchor, offerContext, reportTransport, reportUsage,
-    getConfig: () => ({ ...config }), renderSection: ui.section,
+    getConfig: () => ({ ...config }), parts: ui.parts, brief: ui.brief,
     open: tab => ui.open(tab), close: () => ui.close() };
   ui.connect(api);
   cleanupFns.push(() => {

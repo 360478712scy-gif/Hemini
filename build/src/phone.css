@@ -1,0 +1,33 @@
+/* ══ 手机 ══ 竖着：最上面一条是正在玩的这张卡（投影、卡名、写作倾向），中间清单，圆钮在拇指底下，说明从底下升起来。
+   横着（高度不到 480）：圆钮、投影、清单、说明从左到右四列，一屏看全。
+   整屏的实时毛玻璃在手机上最吃显卡：装了酒馆主题就用它糊好的那张底图（--fort-frost），没装就用实一点的底色。 */
+@media (max-width: 760px), (max-height: 480px) {
+  .world, [data-plain] .world { -webkit-backdrop-filter: none; backdrop-filter: none; background: radial-gradient(120vw 60vh at 50% 0%, rgba(var(--aura), .34), transparent 72%), linear-gradient(rgba(7, 9, 12, .74), rgba(7, 9, 12, .84)), var(--fort-frost, none) 50%/cover, #0b0e11; }
+  :host(.light-ink) .world { background: radial-gradient(120vw 60vh at 50% 0%, rgba(var(--aura), .26), transparent 72%), linear-gradient(rgba(232, 240, 245, .70), rgba(226, 235, 241, .82)), var(--fort-frost, none) 50%/cover, #e2ebf1; }
+  .win { -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+@media (max-width: 760px) and (min-height: 680px) {
+  .win.self { display: grid; position: absolute; left: 10px; right: 10px; top: calc(env(safe-area-inset-top) + 58px); height: 138px; min-height: 0; padding: 0; grid-template: auto minmax(0, 1fr) / 116px minmax(0, 1fr); overflow: hidden; transform: perspective(900px) rotateX(calc(var(--my, 0) * -4deg)) rotateY(calc(var(--mx, 0) * 5deg)); transform-origin: 50% 50%; }
+  .win.self .holo { grid-row: 1 / 3; height: 138px; margin: 0; } .win.self .self-t { margin: 0; padding: 14px 16px 0; border: 0; } .win.self .self-t h3 { font-size: 18px; } .win.self .self-t p { gap: 0 12px; margin-top: 2px; }
+  .win.self .self-b { min-height: 0; padding: 8px 16px 0; border: 0; overflow: hidden; } .win.self .self-b h4 { display: none; } .win.self .dim { font-size: 12.5px; line-height: 1.55; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .win.self .slots { grid-template-columns: repeat(6, 1fr); gap: 5px; margin-top: 8px; } .win.self .slots span { padding: 9px 0; } .win.self .slots b { display: none; } .win.self .slots .glyph { width: 20px; height: 20px; } .win.self .gauge-t { margin-top: 5px; gap: 10px; font-size: 12px; line-height: 1.5; } .win.self .gauge-t b { font-size: 27px; } .win.self:has(.radar) { grid-template-columns: 116px minmax(0, 1fr) 138px; } .win.self:has(.radar) .self-t { padding-right: 0; } .win.self:has(.radar) .self-t h3 { font-size: 17px; letter-spacing: .02em; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } .win.self .self-b:has(.radar) { grid-column: 3; grid-row: 1 / 3; align-self: center; padding: 0 8px 0 0; } .win.self .radar svg { margin: 0; overflow: visible; } .win.self .radar text { font-size: 17px; }
+  .win.list { top: calc(env(safe-area-inset-top) + 204px); }
+}
+@media (max-height: 480px) {
+  dialog.hub { --hd: 46px; } dialog.hub .brand, dialog.hub .keys, dialog.hub .wires, dialog.hub .sheet-x, dialog.hub .sheet-dim, dialog.hub .peek { display: none !important; }
+  dialog.hub .deck { --h: calc(100dvh - 60px - env(safe-area-inset-bottom)); display: grid; zoom: 1; inset: 0; transform: none; perspective: 1500px; grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1.18fr); grid-template-rows: var(--h); align-content: start; align-items: stretch; column-gap: 9px; padding: 50px max(10px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left)); }
+  dialog.hub .win, dialog.hub .win.list, dialog.hub .win.card { position: relative; inset: auto; height: var(--h); max-height: none; min-height: 0; visibility: visible; padding-bottom: 0; transition: none; } dialog.hub .win.list { transform: none; } dialog.hub .win.card { transform: rotateY(-4deg); transform-origin: 0 50%; background: linear-gradient(180deg, var(--win2), transparent 42%), var(--win); display: block; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }
+  dialog.hub .win.list::before { display: none; } dialog.hub .win-hd { height: 46px; padding: 0 16px; } dialog.hub .win-hd h2 { font-size: 17px; line-height: 46px; } dialog.hub .list-in { margin: 0 -7px; padding: 2px 7px 10px; } dialog.hub .item, dialog.hub .cursor { height: 44px; } dialog.hub .item { padding: 0 16px; } dialog.hub .item-b { padding-left: 16px; } dialog.hub .item::after { left: 16px; right: 16px; }
+  dialog.hub .rail { position: relative; inset: auto; height: 100dvh; margin-top: -50px; padding: 0; display: grid; align-content: center; } dialog.hub .tabs { display: grid; justify-items: center; gap: 5px; } dialog.hub .orb { width: 62px; gap: 2px; } dialog.hub .orb::after { display: none; } dialog.hub .orb-i { width: 44px; height: 44px; } dialog.hub .orb-i .glyph { width: 20px; height: 20px; } dialog.hub .orb-t { font-size: 12px; line-height: 1.3; letter-spacing: .04em; }
+  dialog.hub .top-tools { left: auto; right: max(10px, env(safe-area-inset-right)); top: 5px; height: 40px; gap: 2px; justify-content: flex-end; } dialog.hub .tool { min-height: 40px; padding: 0 12px; } dialog.hub .tool span { font-size: 13.5px; } dialog.hub .close-btn { width: 38px; min-height: 38px; }
+  dialog.hub .detail { max-height: none; overflow: visible; padding: 0 20px 14px; } dialog.hub .detail .set-title, dialog.hub .cures-box h3 { height: 46px; margin: 0 -20px 10px; padding: 0 20px; } dialog.hub .detail .set-title b { font-size: 17px; } dialog.hub .side-top { position: static; padding: 9px 20px; } dialog.hub .side-body { overflow: visible; height: auto; max-height: none; padding: 14px 20px 24px; -webkit-mask: none; mask: none; }
+}
+/* 横着且够宽，把投影也摆上来 */
+@media (max-height: 480px) and (min-width: 780px) {
+  dialog.hub .deck { grid-template-columns: 62px 150px minmax(0, 1fr) minmax(0, 1.16fr); } dialog.hub .win.self { display: grid; grid-template-rows: minmax(0, 1fr) auto; padding: 0; transform: rotateY(5deg) translate3d(calc(var(--mx, 0) * -5px), 0, 0); transform-origin: 100% 50%; order: 0; } dialog.hub .win.self .holo { margin: 0; } dialog.hub .win.self .self-t { margin: 0; padding: 9px 13px 11px; } dialog.hub .win.self .self-t h3 { font-size: 15.5px; } dialog.hub .win.self .self-t p { gap: 0 10px; font-size: 12px; } dialog.hub .win.self .self-b { display: none; } dialog.hub .rail { order: -1; }
+}
+/* 横着又带着浏览器的地址栏：只剩三百来高，圆钮收小 */
+@media (max-height: 345px) { dialog.hub .tabs { gap: 3px; } dialog.hub .orb-i { width: 37px; height: 37px; } dialog.hub .orb-t { font-size: 11px; line-height: 1.15; } dialog.hub .deck { --h: calc(100dvh - 52px); padding-top: 45px; } dialog.hub .rail { margin-top: -45px; } dialog.hub .top-tools { top: 2px; } }
+@media (max-height: 280px) { dialog.hub .orb-t { display: none; } }
+/* 没选中的行，两个小箭头是藏着的，手指点到那里该算选中这一行，不能被它们接走 */
+@media (hover: none) { .item:not([data-at]) .nudge { pointer-events: none; } }

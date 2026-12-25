@@ -1,0 +1,25 @@
+{
+ "title": "角色卡自带美化",
+ "lead": "「{card}」自带以下内容，与 Hemini 的同类功能重复。建议关闭 Hemini 的对应项。",
+ "part": { "body": "正文美化", "clock": "时间栏", "options": "行动选项", "slate": "思维链", "mind": "角色心声" },
+ "why": {
+  "body.quote": "角色卡正则「{name}」会改变对白样式。",
+  "body.css": "角色卡正则「{name}」会改变正文样式。",
+  "body.wrap": "角色卡正则「{name}」会重新排版整段正文。",
+  "body.bubble": "角色卡正则「{name}」自带头像或对话框。",
+  "body.rule": "角色卡条目「{name}」规定了对白格式。",
+  "body.script": "角色卡脚本「{name}」会修改正文。",
+  "clock.regex": "角色卡正则「{name}」已显示时间信息。",
+  "clock.rule": "角色卡条目「{name}」要求在开头写明时间和地点。",
+  "options.regex": "角色卡正则「{name}」自带选项按钮。",
+  "options.rule": "角色卡条目「{name}」要求输出选项。",
+  "slate.regex": "角色卡正则「{name}」自带思考内容的样式。",
+  "slate.rule": "角色卡条目「{name}」规定了思考格式。",
+  "mind.regex": "角色卡正则「{name}」自带心声样式。"
+ },
+ "off": "关闭所选项",
+ "keep": "保持开启",
+ "note": "仅对当前角色卡生效，切换到其他角色卡后自动恢复。可在设置面板「显示」页修改。",
+ "done": "已为当前角色卡关闭：{parts}",
+ "failed": "设置保存失败，请在设置面板中手动关闭。"
+}

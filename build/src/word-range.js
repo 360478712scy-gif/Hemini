@@ -39,9 +39,9 @@ const HeminiWords = (() => {
     const step = min >= 1000 ? 100 : min >= 100 ? 10 : 1;
     const gap = Math.max(1,Math.round(min*0.4/step)*step);
     const suggestion = valid(min) && min < cap && !linked ? Math.min(min+gap,cap) : null;
-    const lowError = !valid(min) ? '下限请填正整数。' : min > cap ? '下限超过当前额度。' : '';
+    const lowError = !valid(min) ? '下限请填正整数。' : min > cap ? '下限最多可填 ' + cap + ' 字。' : '';
     const error = lowError || (!valid(max) ? '上限请填正整数。' : max > cap ? '上限最多可填 ' + cap + ' 字。' :
-      linked && max-min !== values.gap ? '要保持 ' + values.gap + ' 字的差值，请调整数字或断开连接。' :
+      linked && max-min !== values.gap ? '已锁定 ' + values.gap + ' 字差值，请调整数值或关闭「上下限联动」。' :
       max < min ? '上限不能小于下限。' : '');
     const target = '目标约 ' + targetFor(min,max) + ' 字';
     const hint = error || (linked ? target + '，已锁定 ' + values.gap + ' 字差值。' :
@@ -65,11 +65,10 @@ const HeminiWords = (() => {
   // 构建与发送共用一份模板。只对已核实、未经玩家改写的正文篇幅条目生效。
   function render(min=defaults.wordMin,max=defaults.wordMax,own=false) {
     const fmt = n => n.toLocaleString('en-US');
-    const target = targetFor(min,max), soft = Math.max(1, Math.floor(max * 82 / 100));
-    return `【单轮正文字数：区间与收笔规则】
-- 仅计正式小说正文（不含思维链、时间栏、选项、变量块与状态栏），目标 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，上限封顶于 ${fmt(max)} 字。
-- 信息密度与收笔刹车：篇幅用于写实新推进的动作过程、现场变化与有来有往的对白交锋，每段提供新信息；行文接近 ${fmt(soft)} 字开始收拢当拍，写到约 ${fmt(max)} 字前在自然交互节点停笔，未完交锋留给下一轮。
-- 宁短勿超、宁短勿水：信息有效度与上限边界优先于凑满字数。遇到玩家输入简短、连续几轮动作相近，或当前【推进速度 / 抢话】挡位只容纳较短一拍时，写清本拍新变化即可利落收笔，${own ? '篇幅可靠近下限' : '篇幅可自然低于下限'}。`;
+    const target = targetFor(min,max);
+    return `【单轮正文字数】
+- 仅计正式小说正文（不含思维链、时间栏、选项与卡片变量/状态块），目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，临近 ${fmt(max)} 字在自然交互节点收尾。
+- 宁短勿水、不凑字数：遇到简短输入、轻量交互或慢节奏场面，写清本轮新变化即可利落收尾，${own ? '篇幅可靠近下限' : '篇幅可自然低于下限'}。`;
   }
   // 普通正文仍可带可选工具。强制工具或结构化任务保留各自的输出协议。
   function acceptsText(data) {

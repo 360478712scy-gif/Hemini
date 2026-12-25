@@ -26,7 +26,7 @@ assert.equal(panel.split(read('session.js').trimEnd()).length, 2, '分层对话�
 function previousFile(from) {
   const repo = process.env.HEMINI_RELEASE_REPO || local('../..');
   const filename = 'Hemini-' + from + '.json';
-  if (['1.0.1', '1.1.3', '1.1.4'].includes(from)) return fs.readFileSync(path.join(repo, filename), 'utf8');
+  if (['1.0.1', '1.1.3', '1.1.4', '1.1.5'].includes(from)) return fs.readFileSync(path.join(repo, filename), 'utf8');
   const commit = from === '1.1.2' ? 'bc875efefcfe4883f210ef0d0f543910fc702de2' : '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f';
   return execFileSync('git', ['-C', repo, 'show', commit + ':' + filename],
     { encoding: 'utf8', maxBuffer: 2048 * 1024 });
@@ -54,23 +54,25 @@ try {
       assert(panel.includes(module.trimEnd()), '构建产物与源码不一致 ' + name);
       fs.writeFileSync(path.join(temp,'src',name),module);
     }
+    for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
     await import('./channel.mjs');
     run('tests/run-tests.mjs');
     for (const name of ['response','reply-guard','error-log']) fs.writeFileSync(path.join(temp,'src',name+'.js'),read('../src/'+name+'.js'));
     fs.copyFileSync(local('channel.js'),path.join(temp,'src/channel.js'));
     run('tests/reply-guard.mjs');
+    // 创意工坊命令行：在临时文件夹里仿一个酒馆，不碰真的
+    fs.copyFileSync(local('../dist/hemini-workshop.mjs'),path.join(dist,'hemini-workshop.mjs'));
+    run('tests/workshop-cli.mjs');
   }
   if (flags.includes('--host') || flags.includes('--all')) run('tests/host-fixture.mjs');
   if (flags.includes('--import') || flags.includes('--all')) {
     execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',
       env:{ ...process.env, HEMINI_IMPORT_TEST:'same-name' } });
   }
-  if (flags.includes('--guide') || flags.includes('--all')) {
-    for (const mode of ['import','desktop','mobile','sizes']) {
-      execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',
-        env:{ ...process.env, HEMINI_GUIDE_TEST:mode,
-          HEMINI_SHOTS:path.join(process.env.HEMINI_SHOTS || temp,'guide-'+mode) } });
-    }
+  // 面板与引导的真机自测，以及主题切换
+  if (flags.includes('--panel') || flags.includes('--all')) {
+    for (const mode of ['panel','look']) execFileSync(process.execPath,['tests/host-fixture.mjs'],{cwd:temp,stdio:'inherit',
+      env:{ ...process.env, HEMINI_PANEL_TEST:mode } });
   }
   if (flags.includes('--logs') || flags.includes('--all')) {
     execFileSync(process.execPath,['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit', env:{ ...process.env, HEMINI_LOG_TEST:'1' } });
@@ -108,6 +110,7 @@ preset.temperature=0.77;
 for(const group of preset.prompt_order) for(const item of group.order)
   if(['hemini_r18_base','hemini_r18_gear_2_conquest','hemini_r18_gear_3_wild','hemini_r18_bdsm'].includes(item.identifier))item.enabled=true;
 preset.function_calling=false;
+for(const r of preset.extensions.regex_scripts) if(r.id.endsWith('01a5b7d2e004'))r.disabled=false;
 preset.prompts.push({identifier:'hm_custom_upgrade',name:'自定义测试',enabled:true,content:'示例',role:'system'});
 preset.prompt_order.forEach(o=>o.order.push({identifier:'hm_custom_upgrade',enabled:true}));`)
       .replace('if (process.env.HEMINI_SWITCH_TEST) await page.waitForFunction','if (true) await page.waitForFunction')
@@ -127,12 +130,15 @@ import {sendTool} from './host-cases.mjs';
   await testUpgrade({page,data,root,seen,calls,generate,ver});
 } finally {await browser.close()}
 `);
+    // HEMINI_UPGRADE_ONLY=1.1.5 可以只测一个版本
     for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
       ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a'],
       ['1.1.1','e928627b4783b2c2a4b0130b1f6c84c272efcffbb3cedce24f92226b6d7e120f'],
       ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
       ['1.1.3','469262c4087f7a7d632f3eb169e85bee3027b5f1c585ec242bd4234f83f67ff6'],
-      ['1.1.4','498876df3596efbcaf32d572af04144cc81dfdacef18f5c3d6db9eefa5aed213']]) {
+      ['1.1.4','498876df3596efbcaf32d572af04144cc81dfdacef18f5c3d6db9eefa5aed213'],
+      ['1.1.5','2e7bf1601b349b38595030956a9b885f6b63e92ba77507b05b2be746d88673cd']]) {
+      if (process.env.HEMINI_UPGRADE_ONLY && process.env.HEMINI_UPGRADE_ONLY !== from) continue;
       const older=previousFile(from);
       assert.equal(hash(older),expected);
       fs.writeFileSync(path.join(temp,'previous.json'), older);

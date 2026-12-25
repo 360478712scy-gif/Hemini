@@ -65,14 +65,15 @@ const heminiGuard = (() => {
     if (value.length > HOLD) return false;
     let s = value.trimStart();
     for (;;) {
-      const next = s.replace(/^【reply】\s*/i, '').replace(/^<(think|thinking|reasoning)>[\s\S]*?<\/\1>\s*/i, wait ? '' : '$&')
+      const next = s.replace(/^【reply】\s*/i, '').replace(/^<(think|thinking|reasoning)>[\s\S]*?<\/\1>\s*/i, wait ? '' : '$&').replace(/^<lang_draft(?:\s[^>]*)?>[\s\S]*?<\/lang_draft>\s*/i, wait ? '' : '$&')
         .replace(/^<clock>[^<>]{0,200}<\/clock>\s*/i, '').replace(/^<(?:game|story_body|content)>\s*/i, '');
       if (next === s) break;
       s = next;
     }
     if (!s || '【reply】'.startsWith(s.toLowerCase())) return true;
     if (s[0] === '<') {
-      if (/^<(?:think|thinking|reasoning)>/i.test(s)) return wait;
+      // 思考里已经写到五栏，就是正经回复，不用再扣着：思维链这才能边写边亮
+      if (/^<(?:think|thinking|reasoning)>|^<lang_draft(?:\s[^>]*)?>/i.test(s)) return wait && !/^<(?:think|thinking|reasoning)>\s*【局势】/i.test(s);
       return /^<[a-z_]{0,16}$/i.test(s) || /^<clock>[^<>]{0,200}(?:<\/?[a-z]{0,6})?$/i.test(s);
     }
     const tag = s.indexOf('<'), head = tag < 0 ? s : s.slice(0, tag);

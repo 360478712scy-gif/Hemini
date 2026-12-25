@@ -732,13 +732,14 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const realNow = TestClock.now, wall = Date.now();
   TestClock.now = () => wall + virtualNow;
   try {
-    await testRetry({ ctx, win, api, reset, run, ai, fire, advance, latest, state, check,
+    const fresh = () => { reset(); api.setConfig({ apologyRetry: true }); }; fresh();      // 默认是关的，这一组专测打开以后
+    await testRetry({ ctx, win, api, reset: fresh, run, ai, fire, advance, latest, state, check,
       elapse: ms => { virtualNow += ms; } });
   } finally { TestClock.now = realNow; }
   await testStream({ ctx, win, api, reset, run, ai, fire, advance, latest, state, check });
   // 前移对照用出厂次序。原消息对象、历史顺序、末尾标记和写入的预设都必须保持原样。
   const fixed = ['hemini_word_count_2000', 'hemini_agency_semi', 'hemini_echo_player', 'hemini_pace_normal',
-    'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'style_1_bright_shuangwen',
+    'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'hemini_modern_diction',
     'addon_guided_options', 'addon_scene_clock', 'hemini_slate_cot'];
   const pg = { chat_completion_source: 'custom', model: 'pg-gemini-4-neon', stream: true, max_tokens: 8192 };
   const sequence = () => [builtin('main'), builtin('craft_character_stance_speech'), src('charDescription', '门前有棵槐树。'),
@@ -836,7 +837,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     const rule = prompt(fixed[0]), original = rule.content;
     const base = run(sequence(), {params:pg});
     check(base.messages.some(m=>m.content===original) && !latest().words, '原有玩家默认沿用 1700～2400 的完整原文');
-    check(original.includes('1,968 字') && !original.includes('弹性区间'),'默认 2400 字在 1968 字收笔提醒');
+    check(original.includes('目标约 2,000 字') && original.includes('临近 2,400 字') && !original.includes('1,968') && !original.includes('弹性区间'),'默认 2400 字保留目标约 2000 字与临近 2400 字自然收尾');
     api.setConfig({wordMin:600,wordMax:1000});
     const short=run(sequence(),{params:pg});
     const ruleText=short.messages.find(m=>m.content?.includes('<length_target>')).content;
@@ -875,9 +876,9 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     } finally {
       if(squash===undefined) delete oai.squash_system_messages; else oai.squash_system_messages=squash;
     }
-    check(ruleText.includes('600～1,000 字') && ruleText.includes('820 字') &&
+    check(ruleText.includes('600～1,000 字') && ruleText.includes('临近 1,000 字') &&
       !/弹性区间|2,400|2,000/.test(ruleText) && ruleText.endsWith('</length_target>') &&
-      short.max_tokens===pg.max_tokens,'短篇区间保留标签和输出额度，按上限提前提醒');
+      short.max_tokens===pg.max_tokens,'短篇区间保留标签和输出额度，按上限自然收尾');
     api.setConfig({wordMin:3500,wordMax:4500});
     const config = api.getConfig();
     check(config.wordMin===3500 && config.wordMax===4500 && storage.get('hemini-protocol-cfg-v1')?.includes('4500'),
@@ -886,7 +887,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       const req = prepare(sequence(), {type,params:pg});
       const data = req.send(), changed=data.messages.filter((m,i)=>m!==req.before[i]);
       check(changed.length===1 && changed[0].role==='system' && changed[0].content.includes('3,500～4,500') &&
-        changed[0].content.includes('写到约 4,500 字') && !/2,400|2,000|三四千/.test(changed[0].content) &&
+        changed[0].content.includes('临近 4,500 字') && !/2,400|2,000|三四千/.test(changed[0].content) &&
         data.max_tokens===pg.max_tokens && rule.content===original && latest().words?.target===4000,
         type+' 只调整本次请求里的篇幅规则，保留其余消息、原始规则和 Token 配额');
     }
@@ -1222,6 +1223,13 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   rt = startup(); fire('CHAT_CHANGED');
   check(styles() === 0, '用户选择显示后重新加载会沿用这一选择');
   rt.dispose('test');
+  // 拒答自动重试：新用户默认关；旧版里一直默认开着，用过旧版又没自己关掉的照旧开着。看完引导再打开一次，结果不能变
+  const retryFor = seed => { storage.clear(); for (const [k, v] of Object.entries(seed)) storage.set(k, v); return [0, 1].map(() => { const r = startup(), on = r.getProtocol().getConfig().apologyRetry; r.dispose('test'); for (const v of ['v1', 'v2', 'v4', 'v5']) storage.set('hemini-guide-seen-' + v, '1'); return on; }).join(); };
+  for (const [who, want, seed] of [['新用户默认关闭', false, {}], ['1.1.5 没动过设置的保持开启', true, { 'hemini-apology-retry-v2': '1' }], ['1.1.4 没动过设置的保持开启', true, { 'hemini-guide-seen-v4': '1' }],
+    ['从 1.1.2 更新上来的保持开启', true, { 'hemini-guide-seen-v1': '1', 'hemini-just-updated-v1': '{"from":"1.1.2","to":"1.2.0"}' }], ['从 1.0.1 上来的没用过这个功能，关闭', false, { 'hemini-guide-seen-v1': '1', 'hemini-just-updated-v1': '{"from":"1.0.1","to":"1.2.0"}' }],
+    ['自己关掉的保持关闭', false, { 'hemini-apology-retry-v2': '1', 'hemini-protocol-cfg-v1': '{"apologyRetry":false}' }], ['自己打开的保持开启', true, { 'hemini-protocol-cfg-v1': '{"apologyRetry":true}' }], ['设置损坏按默认关闭', false, { 'hemini-protocol-cfg-v1': '{' }]])
+    { const got = retryFor(seed); check(got === [want, want].join(), '拒答自动重试：' + who + '（' + got + '）'); }
+  storage.clear();
   head.appendChild = addStyle;
   check([...listeners.values()].every(set => set.size === 0), '清理所有协议与总结事件监听');
 }
