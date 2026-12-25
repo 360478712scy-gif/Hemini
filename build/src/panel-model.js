@@ -168,7 +168,7 @@ const finderGroups = {
   reader: 'clock slate slateShow mind options faces faceList rx014 bodyFont bodyLine compat native rx016 rx003 rx018 rx013 rx015 rx005 rx019 rx017 rx009 rx010 rx011',
   memory: 'manual auto side batch keep long clean scenes semantic brief rx001 rx012 rx002',
   engine: 'effort slateOnly limit retry formatRepair reconnect errorLog receipt temp topP startCue protocol toolBody toolForms toolSession toolContext forwardEffort toolHistory mvu context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState prefix stableCache depth isolate protocolReset',
-  wake: 'theme tavernLook sound nav bar wand float top account autoUpdate updates guide guideBar handbook restore',
+  wake: 'theme tavernLook sound nav bar wand float top account autoUpdate updates packUpdate guide guideBar handbook restore',
 };
 // 从“哪里不对劲”直接找到该改哪一项。
 const FIXES = [

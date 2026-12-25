@@ -117,7 +117,8 @@ const heminiEntrances = (() => {
       if (was.moved) { ignoreClick = W.performance.now() + 550; save(); }
       place();
     };
-    const end = e => { if (drag && drag.id === e.pointerId) finish(); };
+    // 鼠标还按着就收到“取消”，多半是别的扩展或系统插了一手：先不松，接着跟；真松开了，下一次移动会发现
+    const end = e => { if (drag && drag.id === e.pointerId && !(e.type === 'pointercancel' && e.pointerType === 'mouse')) finish(); };
     letGo = finish;
     btn.addEventListener('keydown', e => {
       const go = { ArrowLeft: [-.06, 0], ArrowRight: [.06, 0], ArrowUp: [0, -.06], ArrowDown: [0, .06] }[e.key];
@@ -142,6 +143,8 @@ const heminiEntrances = (() => {
     floatHost.style.setProperty('--hm-left', Math.round(left + w * state.x) + 'px');
     floatHost.style.setProperty('--hm-top', Math.round(top + h * state.y) + 'px');
   }
+  // 酒馆或浮城换了昼夜，浮着的这两样跟着换
+  function retone() { for (const n of [floatHost, topHost]) if (n) applyTheme(n); }
   function resize() {
     if (!frame && floatHost) frame = W.requestAnimationFrame(() => { frame = 0; place(); });
   }
@@ -218,6 +221,7 @@ const heminiEntrances = (() => {
     const windows = [W, W.visualViewport].filter(Boolean);
     for (const view of windows) view.addEventListener('resize', resize);
     // 魔法棒菜单是酒馆晚一点才造出来的
+    cleanupFns.push(heminiTone.watch(retone));
     let tries = 0; const late = W.setInterval(() => { if (disposed || ++tries > 40 || D.getElementById(SHOP_ITEM)) return W.clearInterval(late); dressWand(); }, 500);
     cleanupFns.push(() => {
       disposed = true; letGo?.(); W.clearInterval(late); navWatch?.disconnect();

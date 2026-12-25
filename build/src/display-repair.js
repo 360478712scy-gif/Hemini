@@ -6,6 +6,95 @@ const HeminiDisplay = (() => {
   const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|mind_log|action|think|thinking)>|<\/?lang_draft\b/i;
   const unsafe = /<%|%>|{{|<\s*(?:!doctype|html|script|iframe|svg|style|pre|code|object|embed|textarea|details)\b|<!--|\x60{3}|~{3}/i;
 
+  // ── 把写歪的标记掰正 ── 不同模型写同一个标记，总有几样写法：全角尖括号、带属性、写在段落中间、忘了外框……
+  // 显示规则只认标准写法，差一点就整块丢样式。显示之前先换成标准写法；只影响画出来的样子，存着的原文、发给模型的内容都不动。
+  // skip 里的标签是角色卡或全局正则自己在用的，一概不碰
+  const LOOSE = /(?:[<＜〈]|&lt;)\s*[\/／]?\s*(?:say|speak|clock|think|option|mind)/i, FOREIGN = /<%|<\s*(?:!doctype|html|head|body|script|iframe|textarea)\b/i;
+  const TAG = /(?:<|＜|〈|&lt;)[ \t]*([\/／]?)[ \t]*(mind_log|mind_veil|mind|thinking|think|options|option|clock|speaker|speak|say)(?![\w-])((?:(?!&gt;)[^<>＜＞〈〉\r\n]){0,120}?)(?:>|＞|〉|&gt;)/gi;
+  const SEX = { 男: '男', 男性: '男', 男生: '男', male: '男', man: '男', boy: '男', m: '男', '♂': '男', 女: '女', 女性: '女', 女生: '女', female: '女', woman: '女', girl: '女', f: '女', '♀': '女', 其他: '其他', 其它: '其他', 未知: '其他', 不明: '其他', 无: '其他', other: '其他', others: '其他', unknown: '其他', none: '其他', neutral: '其他' };
+  function sayTag(attr) {
+    let name = '', sex = '';
+    const rest = attr.replace(/([A-Za-z]+|名字|姓名|角色|性别)\s*[=＝：:]\s*(?:"([^"]*)"|'([^']*)'|[“‘]([^”’]*)[”’]|([^\s"'“”‘’/／,，]+))/g, (_, k, a, b, c, d) => {
+      const v = (a ?? b ?? c ?? d ?? '').trim();
+      if (/^(?:sex|gender|性别)$/i.test(k)) sex ||= SEX[v.toLowerCase()] || ''; else if (/^(?:name|who|speaker|char|character|role|名字|姓名|角色)$/i.test(k)) name ||= v;
+      return ' ';
+    }).replace(/["'“”‘’「」『』*`]/g, ' ').replace(/[=＝]/g, ' ');
+    const words = rest.split(/[\s,，、|｜/／:：]+/).filter(Boolean);
+    if (words.length > (name ? 0 : 1) && SEX[words.at(-1).toLowerCase()]) sex ||= SEX[words.pop().toLowerCase()];
+    name = (name || words.join(' ')).replace(/["'“”‘’<>|｜]/g, '').trim(); name = (name.replace(/\s*[（(［[][^）)］\]]*[）)］\]]\s*$/, '') || name).slice(0, 24).trim();
+    return name ? '<say ' + name + (sex ? ' ' + sex : '') + '/>' : '';
+  }
+  // 对白标记要在段首：写在句子中间、引号里、加粗或引用里的，挪到这一段最前面；一段里换了人，就从换人的地方另起一段
+  function sayLine(line) {
+    const at = line.search(/<say /); if (at < 0) return line;
+    if (line.indexOf('<say ', at + 5) > 0) { const l = line.split(/(?=<say )/); if (!l[0].startsWith('<say ')) l.splice(0, 2, l[0] + l[1]); return l.length > 24 ? line : l.map(x => sayLine(x.trimEnd())).join('\n\n'); }
+    let before = line.slice(0, at), tag = /^<say [^<>]*>/.exec(line.slice(at))?.[0], after = line.slice(at + (tag?.length || 0)); if (!tag) return line;
+    if (!before.trim()) return line;
+    const wrap = /(\*\*|__|`)\s*$/.exec(before); if (wrap && after.startsWith(wrap[1])) { before = before.slice(0, wrap.index); after = after.slice(wrap[1].length); }
+    before = before.replace(/^\s*(?:>\s*)+/, '');
+    if (/[“「『"][^”」』"]+[”」』"]/.test(before)) return before.trimEnd() + '\n\n' + tag + after;
+    return tag + before.replace(/^\s+/, '') + after;
+  }
+  function clockText(inner) {
+    const s = inner.replace(/<br\s*\/?>/gi, '\n').trim(); let f = s.split(/[|｜\n]+/);
+    if (f.length < 3) { const by = s.split(/\s*[，,；;]\s*/); if (by.length >= 3) f = by; }
+    f = f.map(x => x.trim().replace(/["“”]/g, '').replace(/^(?:时刻|时间|日期|地点|位置|天气)\s*[：:]\s*/, '')).filter(Boolean); if (f.length < 2) return inner;
+    f[0] = f[0].replace(/^(\d{1,2}[:：]\d{2})[:：]\d{2}(?!\d)/, '$1');
+    return [...f.slice(0, 3), f.slice(3).join(' ')].filter(Boolean).join('｜');
+  }
+  const CANON_CLOCK = /^[^|｜<>"\r\n]+(?:[|｜][^|｜<>"\r\n]*){3}$/, LIST = /^(?:[-•·*]|\d{1,2}\s*[.、)）:：]|[A-Da-d]\s*[.、)）:：]|[一二三四五六]\s*[.、)）:：]|选项[一二三四五六\d]\s*[.、)）:：]?)\s*/;
+  function optionsBlock(inner) {
+    if (/^\s*(?:<option>[^<>{}]+<\/option>\s*)+$/.test(inner)) return null;
+    let items = /<option>/.test(inner) ? inner.split(/<option>/).slice(1).map(x => x.split('</option>')[0]) : inner.split(/\n+/);
+    items = items.map(x => x.replace(/<br\s*\/?>/gi, ' ').replace(/<(\/?[^<>\n]*)>/g, (m, t) => /^\/?[a-z]/i.test(t) ? '' : t).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim().replace(LIST, '')).filter(Boolean);
+    return items.length >= 2 && items.length <= 12 && items.every(x => x.length <= 200) ? '\n' + items.map(x => '<option>' + x + '</option>').join('\n') + '\n' : null;
+  }
+  function tidy(raw, skip = () => false) {
+    if (typeof raw !== 'string' || !raw || raw.length > 96000 || !LOOSE.test(raw)) return raw;
+    // 代码块里的不动；只有整页代码写在外面时，整层都不碰
+    const parts = raw.replace(/\r\n?/g, '\n').split(/(\x60{3}[\s\S]*?(?:\x60{3}|$))/); if (parts.some((s, i) => !(i % 2) && FOREIGN.test(s))) return raw;
+    const no = { say: skip('say'), clock: skip('clock'), option: skip('option') || /<(?:select|datalist|optgroup)\b/i.test(raw) };
+    let text = parts.map((s, i) => i % 2 ? s : s.replace(TAG, (m, end, name, attr) => {
+      name = name.toLowerCase(); if (name.startsWith('speak')) { if (!end && !SEX[attr.replace(/[\/／]\s*$/, '').trim().split(/[\s,，"'=]+/).filter(Boolean).at(-1)?.toLowerCase()]) return m; name = 'say'; }
+      if (no.say && name === 'say' || no.clock && name === 'clock' || no.option && name.startsWith('option')) return m;
+      if (end) return '</' + name + '>'; if (name === 'say') { if (!/^[\s:：=＝]/.test(attr)) return m; const open = !/[\/／]\s*$/.test(attr), t = sayTag(attr.replace(/[\/／]\s*$/, '').replace(/^[\s:：=＝]+/, '')); return open ? t.replace(/\/>$/, '>') : t; }
+      return name.startsWith('mind') ? m : '<' + name + '>';
+    })).join('');
+
+    // 思维链：只剩结尾的补上开头；里面提到的标签去掉尖括号，不然后面的时间栏、对白、选项会跟着一起乱掉
+    let head = '', body = text; const shut = /<\/think(?:ing)?>/.exec(text), start = /<think(?:ing)?>/.exec(text);
+    if (shut && (!start || start.index > shut.index)) {
+      const was = text.slice(0, shut.index), rest = text.slice(shut.index + shut[0].length);
+      if (!was.trim()) text = rest; else if (was.length < 24000 && (/【(?:局势|因果|黑箱|活人|镜头)】/.test(was) || rest.trim().length > 120 && !/<(?:clock|say|options)\b/.test(was))) text = '<think>\n' + text;
+    }
+    const o = /<think(?:ing)?>/.exec(text), z = o && /<\/think(?:ing)?>/.exec(text.slice(o.index + o[0].length));
+    if (z) {
+      const from = o.index + o[0].length, to = from + z.index; let inner = text.slice(from, to), out = text.slice(to + z[0].length), took = '';
+      if (!no.clock && !/<clock>/.test(out)) inner = inner.replace(/<clock>([^<>]{3,300})<\/clock>/, (m, t) => { if (t.split(/[|｜\n]/).length < 3) return m; took = '\n' + m; return ''; });
+      inner = inner.replace(/<\/?([a-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)[^<>\n]{0,120}>/gi, '$1').replace(/\*\*(【[^】\n]{1,6}】)\*\*/g, '$1');
+      head = text.slice(0, from) + inner + '</think' + (o[0].length > 7 ? 'ing' : '') + '>' + took; body = out;
+    } else body = text;
+
+    const seg = body.split(/(\x60{3}[\s\S]*?(?:\x60{3}|$))/); body = seg.map((s, i) => {
+      if (i % 2) return s;
+      if (!no.clock) { if (!/<\/clock>/.test(s)) s = s.replace(/^([ \t]*<clock>[^<>\n]*(?:[|｜][^<>\n|｜]+){2,4})[ \t]*$/m, '$1</clock>'); s = s.replace(/(\*\*|__)?<clock>([^<>]{1,400}(?:<br\s*\/?>[^<>]{1,200}){0,4})<\/clock>(\*\*|__)?/g, (m, a, t) => CANON_CLOCK.test(t.trim()) && !/^\d{1,2}[:：]\d{2}[:：]\d/.test(t.trim()) ? '<clock>' + t.trim() + '</clock>' : '<clock>' + clockText(t) + '</clock>'); }
+      if (!no.say && s.includes('<say ')) s = s.split('\n').map(sayLine).join('\n');
+      if (!no.option && /<option/.test(s)) {
+        s = s.replace(/<option>\s*((?:<option>[^<>]*<\/option>\s*){2,})<\/option>/, '<options>\n$1</options>');
+        if (!/<\/?options>/.test(s)) s = s.replace(/(?:^|\n)[ \t]*((?:<option>[^<>\n]+<\/option>\s*){2,12})/, (m, t) => '\n<options>\n' + t.trimEnd() + '\n</options>\n');
+        s = s.replace(/<options>([\s\S]*?)<\/options>/g, (m, t) => { const n = optionsBlock(t); return n ? '<options>' + n + '</options>' : m; });
+        const last = s.lastIndexOf('<options>'); if (last >= 0 && !s.slice(last).includes('</options>') && i === seg.length - 1) { const t = s.slice(last + 9), n = /<(?!\/?option>)/.test(t) ? null : /^\s*(?:<option>[^<>]+(?:<\/option>)?\s*){2,12}$/.test(t) ? optionsBlock(t) ?? t.trimEnd() + '\n' : null; if (n) s = s.slice(0, last) + '<options>' + n + '</options>'; }
+      }
+      return s;
+    }).join('');
+    return head + body;
+  }
+  // 哪些标签是角色卡、全局正则自己在用的
+  function ownTags(live) {
+    const ext = live?.extensionSettings, card = live?.characters?.[live.characterId], list = [...(Array.isArray(ext?.regex) ? ext.regex : []), ...(ext?.character_allowed_regex?.includes(card?.avatar) && card?.data?.extensions?.regex_scripts || [])].filter(r => r && !r.disabled && r.enabled !== false && !r.promptOnly).map(r => String(r.findRegex || ''));
+    return tag => list.some(s => new RegExp('<[^>]{0,12}' + tag, 'i').test(s));
+  }
+
   // 双语写作：外文底稿忘了收尾，后面整段中文会跟着一起被收起来。找到第一段中文正文，在它前面补上。
   // 一段中文都没有的，把开头的标签去掉，让人看得到写了什么
   function closeDraft(text) {
@@ -173,18 +262,20 @@ const HeminiDisplay = (() => {
       fmt.addHook((text, meta) => bridge.current?.(text,meta) ?? text, {stage});
       W[key] = slot = bridge;
     }
-    function display(text, meta = {}) {
+    function display(raw, meta = {}) {
+      let text = raw;
       if (!enabled() || runtimeDisposed || meta.isReasoning || meta.isSystem || meta.isUser ||
-          typeof text !== 'string' || text.length>96000 || !marker.test(text)) return text;
+          typeof text !== 'string' || text.length>96000 || !marker.test(text) && !LOOSE.test(text)) return text;
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id], sp = live?.streamingProcessor;
-      if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system || msg.mes !== text ||
-          msg.extra?.display_text || msg.extra?.tool_invocations || msg.extra?.media?.length ||
+      if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system ||
           (sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished) || live?.mainApi!=='openai') return text;
       const prompts = live.chatCompletionSettings?.prompts;
       if (!Array.isArray(prompts) || !CORE_SIGNATURE_IDS.every(k=>prompts.some(p=>p?.identifier===k))) return text;
       const card = live.characters?.[live.characterId], ext = live.extensionSettings;
       if (ext?.disabledExtensions?.includes('regex') ||
           !ext?.preset_allowed_regex?.openai?.includes(live.chatCompletionSettings.preset_settings_openai)) return text;
+      try { text = tidy(raw, ownTags(live)); } catch (err) { console.warn('Hemini 显示整理', err); text = raw; }
+      if (msg.mes !== raw || msg.extra?.display_text || msg.extra?.tool_invocations || msg.extra?.media?.length || !marker.test(text)) return text;
       const scripts = ext.character_allowed_regex?.includes(card?.avatar) && card?.data?.extensions?.regex_scripts;
       const wrap = Array.isArray(scripts) && scripts.some(r=>r?.markdownOnly && !r.disabled && r.enabled!==false &&
         Array.isArray(r.placement) && r.placement.includes(2) && typeof r.findRegex==='string' && r.findRegex.includes('<now_plot>'));
@@ -194,13 +285,13 @@ const HeminiDisplay = (() => {
         if (last && !last[1] && /^(options|mind_log)$/i.test(last[2]) &&
             !/<\/(?:options|mind_log)>/i.test(result.slice(last.index))) {
           const suffix = text.slice(last.index + last[0].length).trim();
-          if (suffix && !/<(?!\/?option>)/i.test(suffix)) offerOriginal(id,msg,text,enabled,suffix);
+          if (suffix && !/<(?!\/?option>)/i.test(suffix)) offerOriginal(id,msg,raw,enabled,suffix);
         }
       }
       if (result===text && head.test(text) && !/<\/think(?:ing)?>/i.test(text) && !unsafe.test(text)) {
         // 把首个换行只找一次，避免连续空行时反复扫描剩余全文。
         const line = text.indexOf('\n');
-        if (line>=0 && /\S/.test(text.slice(line+1))) offerOriginal(id,msg,text,enabled);
+        if (line>=0 && /\S/.test(text.slice(line+1))) offerOriginal(id,msg,raw,enabled);
       }
       return result;
     }
@@ -224,5 +315,7 @@ const HeminiDisplay = (() => {
     if (options) before=before.replace(/<\/options>(?=\s*$)/i,'').trimEnd();
     return before===raw.trimEnd() || before===raw ? fixed : raw;
   }
-  return { repair, boundaries, install };
+  // 选项面板读的是原文，也要照同样的写法认
+  const view = raw => { try { return tidy(raw, ownTags(adapter.getST())); } catch { return raw; } };
+  return { repair, boundaries, install, tidy, view };
 })();

@@ -1,9 +1,9 @@
 // 酒馆换了深浅，聊天里挂着的选项、底栏跟着换
 const heminiTone = (() => {
-  const ears = new Set(); let light = detectHostLight(), timer = 0;
-  const look = () => { const now = detectHostLight(); if (runtimeDisposed || now === light) return; light = now; for (const f of [...ears]) f(now); }, soon = () => { W.clearTimeout(timer); timer = W.setTimeout(look, 150); };
-  try { const c = adapter.getST(), es = c?.eventSource, ev = c?.eventTypes; for (const n of ['SETTINGS_UPDATED', 'CHAT_CHANGED', 'APP_READY']) if (ev?.[n]) { es.on(ev[n], soon); cleanupFns.push(() => (es.removeListener || es.off)?.call(es, ev[n], soon)); } D.addEventListener('fort-theme-change', soon); cleanupFns.push(() => { W.clearTimeout(timer); D.removeEventListener('fort-theme-change', soon); ears.clear(); }); } catch { }
-  return { get light() { return light = detectHostLight(); }, watch(f) { ears.add(f); return () => ears.delete(f); } };
+  const ears = new Set(); let light = detectHostLight(), timer = 0, again = 0;
+  const look = () => { const now = detectHostLight(); if (runtimeDisposed || now === light) return; light = now; for (const f of [...ears]) f(now); }, soon = () => { W.clearTimeout(timer); W.clearTimeout(again); timer = W.setTimeout(look, 150); again = W.setTimeout(look, 900); };      // 文字颜色有的主题是渐变过去的，过一会儿再看一眼
+  try { const c = adapter.getST(), es = c?.eventSource, ev = c?.eventTypes; for (const n of ['SETTINGS_UPDATED', 'CHAT_CHANGED', 'APP_READY']) if (ev?.[n]) { es.on(ev[n], soon); cleanupFns.push(() => (es.removeListener || es.off)?.call(es, ev[n], soon)); } D.addEventListener('fort-theme-change', soon); cleanupFns.push(() => { W.clearTimeout(timer); W.clearTimeout(again); D.removeEventListener('fort-theme-change', soon); ears.clear(); }); } catch { }
+  return { get light() { return detectHostLight(); }, watch(f) { ears.add(f); return () => ears.delete(f); } };
 })();
 const QUICKBAR_CSS = /* @quick-bar-css */"";
 // 底栏与新手引导共用的线描小图标（描边跟随文字颜色）
@@ -256,7 +256,7 @@ const quickBar = (() => {
         }
       }
     } catch { }
-    cleanupFns.push(heminiKits.onChange(scheduleSync));
+    cleanupFns.push(heminiKits.onChange(scheduleSync), heminiTone.watch(light => qbHost?.classList.toggle('light-ink', light)));      // 换昼夜时当场跟着换
     cleanupFns.push(() => {
       if (qbMsgTimer) { try { clearTimeout(qbMsgTimer); } catch { } qbMsgTimer = null; }
       unmount();

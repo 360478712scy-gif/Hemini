@@ -338,11 +338,14 @@ const heminiStage = (() => {
   // 把一张画布交给画面线程
   function give(m, c) { const p = port(); if (page) return p({ ...m, canvas: c }); const o = c.transferControlToOffscreen(); p({ ...m, canvas: o }, [o]); }
   // 铺满整屏、盖在最上层、不挡操作的画布
-  function sheet(t) { const c = D.createElement('canvas'); c.width = c.height = 1; c.setAttribute('aria-hidden', 'true'); c.setAttribute('popover', 'manual'); c.style.cssText = 'position:fixed;inset:0;z-index:2147483646;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;overflow:hidden;pointer-events:none'; heminiLayer().append(c); give({ t }, c); return { c, age }; }
+  const sheets = new Set(), byes = new WeakMap();
+  function sheet(t) { const c = D.createElement('canvas'); sheets.add(c); c.dataset.hmSheet = ''; c.width = c.height = 1; c.setAttribute('aria-hidden', 'true'); c.setAttribute('popover', 'manual'); c.style.cssText = 'position:fixed;inset:0;z-index:2147483646;width:100vw;height:100vh;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;overflow:hidden;pointer-events:none'; heminiLayer().append(c); give({ t }, c); return { c, age }; }
   // 老内核没有弹层，藏不住画布，所以连 display 一起关
-  const show = c => { c.style.display = ''; try { if (c.matches(':popover-open')) c.hidePopover(); c.showPopover(); } catch { } }, hide = c => { try { if (c.matches(':popover-open')) c.hidePopover(); } catch { } c.style.display = 'none'; };
-  return { give, sheet, show, hide, stall, tell: (m, x) => port()(m, x), listen(f) { ears.add(f); return () => ears.delete(f); }, id: () => ++seq, get age() { return age; }, get inPage() { return page; },
+  // 到点自己淡掉，由浏览器计时：面板脚本半路被重新加载、后台线程停住、主线程卡死，画面都不会留在屏幕上
+  const unbye = c => { byes.get(c)?.cancel(); byes.delete(c); }, expire = (c, ms) => { unbye(c); try { byes.set(c, c.animate([{ opacity: 1 }, { opacity: 1, offset: Math.max(0, 1 - 260 / ms) }, { opacity: 0 }], { duration: ms, fill: 'forwards' })); } catch { } };
+  const show = c => { unbye(c); c.style.display = ''; try { if (c.matches(':popover-open')) c.hidePopover(); c.showPopover(); } catch { } }, hide = c => { try { if (c.matches(':popover-open')) c.hidePopover(); } catch { } c.style.display = 'none'; unbye(c); };
+  return { give, sheet, show, hide, expire, stall, tell: (m, x) => port()(m, x), listen(f) { ears.add(f); return () => ears.delete(f); }, id: () => ++seq, get age() { return age; }, get inPage() { return page; },
     // 等第一笔画上去；画面线程偶尔慢了也不干等
     lit: n => new Promise(r => { waits.set(n, r); setTimeout(() => { waits.delete(n); r(); }, 60); }),
-    end() { clearTimeout(mark); mark = null; try { worker?.terminate(); } catch { } worker = send = null; age++; waits.clear(); } };
+    end() { clearTimeout(mark); mark = null; try { worker?.terminate(); } catch { } worker = send = null; age++; waits.clear(); for (const c of sheets) c.remove(); sheets.clear(); } };
 })();

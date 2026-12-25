@@ -12,19 +12,20 @@ const heminiForm = (() => {
   let warmed = false, top = null, live = null, broken = false, standing = false, stood = 0, lifted = 0; heminiStage.listen(m => { if (m.t === 'formed' && live?.n === m.n) live.end(); if (m.t === 'noform') { broken = true; console.warn('Hemini 开窗动画', m.msg); } if (m.t === 'again') broken = false; });
   const canvas = () => { if (!top || top.age !== heminiStage.age || !top.c.isConnected) { top?.c.remove(); top = heminiStage.sheet('formcanvas'); } return top.c; };
   // 一直等不到“拼好了”，就自己收走，不能让晶片盖在窗上
-  const guard = n => { W.setTimeout(() => { if (live?.n !== n) return; live.end(true); heminiStage.stall('开窗动画停住了'); }, 5000); };
+  // at：约好的开始时刻。正常不到两秒就拼完，三秒多还没好就先淡掉；慢手机会画得久一点，所以再等一阵才算停住了
+  const guard = (n, c, at = 0) => { const ms = 3400 + Math.max(0, Math.min(6000, at ? at - W.performance.timeOrigin - W.performance.now() : 0)); heminiStage.expire(c, ms); W.setTimeout(() => { if (live?.n !== n) return; live.end(true); heminiStage.stall('开窗动画停住了'); }, ms + 1600); };
   // 按下时铺好的画布压在刚打开的窗底下，重新升到最上面；开机时铺的本来就在最上面
   // panes：每扇窗的四个角；thread：圆钮那一列的位置；space：要不要让整个屏幕跟着荡一圈
   // 画布铺在最上层，不受窗口边界限制，晶片才能从窗外飞进来
   function play({ panes, from, thread, light, hoop = [240, 176, 83], space = true, cell = 66, pace = 1, at = 0, done }) {
     const joins = space && live?.spark ? live.n : 0; if (joins) live = null; else live?.end(true); if (broken || !panes.length) { done?.(); return null; } const c = canvas(), n = heminiStage.id(); if (standing !== 'top' && !(W.performance.now() - lifted < 1500)) heminiStage.show(c); standing = false; lifted = 0; heminiStage.tell({ t: 'form', n, joins, panes, from: { x: from.x, y: from.y }, thread: thread || null, light: !!light, hoop, space, cell, pace, at, w: W.innerWidth, h: W.innerHeight, dpr: W.devicePixelRatio || 1 });
-    live = { n, end(cut) { if (live?.n !== n) return; live = null; if (cut) heminiStage.tell({ t: 'unform' }); heminiStage.hide(c); done?.(); } }; guard(n); return () => live?.n === n && live.end(true);
+    live = { n, end(cut) { if (live?.n !== n) return; live = null; if (cut) heminiStage.tell({ t: 'unform' }); heminiStage.hide(c); done?.(); } }; guard(n, c, at); return () => live?.n === n && live.end(true);
   }
   // 点下去的那一刻，先让光从点的地方走出去。窗还在搭，主线程会停一两百毫秒（慢电脑上能到一秒）；光在后台线程里画，照走不误。窗搭好以后 play 接着这圈光往下拼
   function spark({ from, light, hoop = [240, 176, 83] }) {
     // 画布要先铺好、至少露过一帧，光才能马上看见；没铺好就算了，等窗搭好再一起走
     if (broken || live || !standing || W.performance.now() - stood < 14 || heminiFx.calm()) return false; const n = heminiStage.id(), c = canvas(); standing = false; heminiStage.tell({ t: 'form', n, spark: true, panes: [], from: { x: from.x, y: from.y }, thread: null, light: !!light, hoop, space: true, cell: 66, pace: 1, at: 0, w: W.innerWidth, h: W.innerHeight, dpr: W.devicePixelRatio || 1 });
-    live = { n, spark: true, end(cut) { if (live?.n !== n) return; live = null; if (cut) heminiStage.tell({ t: 'unform' }); heminiStage.hide(c); } }; guard(n); return true;
+    live = { n, spark: true, end(cut) { if (live?.n !== n) return; live = null; if (cut) heminiStage.tell({ t: 'unform' }); heminiStage.hide(c); } }; guard(n, c); return true;
   }
   // 窗什么时候真的开始淡入，晶片就从什么时候起飞：窗的动画要等主线程忙完这一阵才会开始，谁也不抢跑。lead 是窗上正在走的那个动画。
   // 慢电脑上，等到这里动画可能已经走了一截，直接接上就会跳过开头。所以把 d（一个或几个元素）里还没开始的那些一起往后挪，从头拼起；已经开始的（窗后面变暗）照走
@@ -84,6 +85,8 @@ const heminiForm = (() => {
     // 手指刚按下、还没松开的这几十毫秒，把画布铺好：等点击算数时，光立刻就能走
     const tap = e => { const path = e.composedPath?.() || [], a = D.activeElement; lastTap = { x: e.clientX, y: e.clientY, at: Date.now(), path, seat: e.pointerType === 'mouse' ? led(a) ? lastTap.seat : a : null }; heminiSound.wake(); if (path.some(q => gate ? q.matches?.(gate) : /^hemini-/.test(q.id || ''))) { stand(); W.setTimeout(() => { if (standing && !live) { standing = false; heminiStage.hide(canvas()); } }, 1500); } if (first) { first = false; idle(sound, 2500); } }, near = e => { if (gate ? !e.target?.closest?.(gate) : !/^hemini-/.test(e.target?.id || '')) return; D.removeEventListener('pointerover', near, true); W.setTimeout(sound, 0); W.setTimeout(() => { if (!runtimeDisposed) warm(); }, 30); if (ready) W.setTimeout(more, 260); };
     D.addEventListener('pointerdown', tap, { capture: true, passive: true }); D.addEventListener('pointerover', near, { capture: true, passive: true }); const later = W.setTimeout(() => { if (!runtimeDisposed && W.matchMedia?.('(hover: hover)').matches) idle(() => { warm(); more(); }, 8000); }, 3000);
+    // 从旧版升级上来：旧脚本没来得及收的画布（没有记号）过一会儿还亮着，就替它收走
+    W.setTimeout(() => { for (const c of D.querySelectorAll('#hemini-layer>canvas[popover]:not([data-hm-sheet])')) c.remove(); }, 2600);
     return () => { D.removeEventListener('pointerdown', tap, true); D.removeEventListener('pointerover', near, true); W.clearTimeout(later); live?.end(true); heminiStage.end(); top?.c.remove(); top = null; warmed = false; };
   }
   function warm() { if (warmed || live || heminiFx.calm()) return; warmed = true; canvas(); heminiStage.tell({ t: 'warm' }); }

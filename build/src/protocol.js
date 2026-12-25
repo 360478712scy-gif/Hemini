@@ -667,6 +667,18 @@ const protocolEngine = (() => {
     }).finally(() => signal?.removeEventListener?.('abort', stop));
   }
 
+  // 关掉选项时，别的条目里顺带提到的“选项”也不发，免得模型照着写。只改这一次发出去的，存着的条目不动
+  const OPTION_WORDS = [[' → <options>选项 → ', ' → '], ['、选项与卡片变量/状态块）', '与卡片变量/状态块）'], ['、<options>、变量与状态栏', '、变量与状态栏'], ['提及标签只写英文名如 options）', '提及标签只写英文名）'],
+    ['（在引导选项与角色卡末尾结算标签之前）', '（在角色卡末尾结算标签之前）'], [' → <options> → 卡片末尾变量/状态栏', ' → 卡片末尾变量/状态栏'], ['<clock>、<options> 顺次共存，正文与 <options> 结束后', '<clock> 顺次共存，正文结束后'],
+    [/2\. 行动选项（若开 <options>）：[^\n]*\n3\. /, '2. ']];
+  function hushOptions(rows, map) {
+    if (map.addon_guided_options === true) return;
+    for (const r of rows) {
+      const was = r.msg.content; if (r.msg.role !== 'system' && !r.owner || typeof was !== 'string' || !was.includes('选项') && !was.includes('options')) continue;
+      const now = OPTION_WORDS.reduce((t, [a, b]) => t.replace(a, b), was); if (now !== was) r.msg = { ...r.msg, content: now };
+    }
+  }
+
   function finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor }) {
     const { ctx } = env, chat = ctx.chat;
     const report = { id: ++serial, type, floor, notes: [], cleaned: 0, saved: 0, moved: 0, hooks: [],
@@ -689,6 +701,7 @@ const protocolEngine = (() => {
     const merged = !trusted && rows.some(r => r.wordPart);
     if ((trusted || merged) && !draft.mixed && HeminiWords.acceptsText(data))
       HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data));
+    if (!draft.mixed) hushOptions(rows, map);
     const plan = trusted ? enrich(rows, draft, env, report, data, floor, baseline.previous) : { rows, restricted: true };
     const mergedPage = draft.mergedPage && env.settings.squash_system_messages;
     if ((trusted || merged || mergedPage) && !draft.mixed && !draft.ambiguous && !draft.automatic &&

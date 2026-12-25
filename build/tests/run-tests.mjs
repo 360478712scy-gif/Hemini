@@ -780,6 +780,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     '手动更新：手动触发更新应额外刷新 TavernHelper 预设正则渲染');
 
   rt.dispose('test');
+  (await import('./tidy.mjs')).testTidy(check);
   const { testSemantic } = await import('./semantic.mjs');
   await testSemantic(check);
   const { testProtocol } = await import('./protocol.mjs');

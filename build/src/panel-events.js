@@ -178,6 +178,8 @@ function handleAction(act, el) {
   if (cmd === 'entry') { if (heminiEntrances.isLocked(arg)) return; remember(); heminiEntrances.toggle(arg); return changed(); }
   if (cmd === 'toggleAutoUpdate') { remember(); externalUpdater?.setAutoUpdate(!externalUpdater.readAutoUpdate()); return changed(); }
   if (cmd === 'checkUpdate') { externalUpdater?.checkNow(); return; }
+  if (cmd === 'packUpdate') { heminiTheme.pack.check(); return; }
+  if (cmd === 'packReload') { heminiTheme.pack.reload(); return; }
   if (isLocked()) return;
   if (cmd === 'applyUpdate') { flush().then(() => externalUpdater?.applyNow()); return; }
   // ── 预设方案 ──

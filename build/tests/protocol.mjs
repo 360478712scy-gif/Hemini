@@ -51,7 +51,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   // 仅在测试沙箱里引出检索实例。正式脚本不公开连接和密钥。
   const observeModel = model => { semantic = model; };
   panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
-  panelCode = panelCode.replace('return { repair, boundaries, install };', 'observeRepair(repair); $&');
+  panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view };', 'observeRepair(repair); $&');
   const observeRepair = fn => { repair = fn; };
   const startup = () => {
     vm.runInNewContext(panelCode, { ...win, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });

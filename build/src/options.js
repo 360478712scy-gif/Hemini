@@ -139,6 +139,28 @@ function mountHeminiOptions(source, raw, live) {
   } catch { restore(); }
 }
 
+// ── 关掉选项以后 ── 以前写的那些跟着收起来，再打开就回来；只管显示，聊天记录不动。
+// 关掉之后才写出来的、开场白里带的、角色卡自己要求写的，都不是预设的选项，照常显示
+const heminiOptionVeil = (() => {
+  const KEY = 'hemini_options_off', MARK = 'data-hm-no-options'; let sheet = null;
+  const clear = () => { for (const m of D.querySelectorAll('#chat .mes[' + MARK + ']')) m.removeAttribute(MARK); };
+  // 记下是什么时候关的，跟着酒馆设置走，换一台设备也认得
+  function since(ctx) {
+    const ext = ctx.extensionSettings, on = adapter.readPromptMapFromOai(ctx.chatCompletionSettings, ctx.characterId).addon_guided_options === true, was = ext[KEY] || 0;
+    if (on === !was) return was;
+    ext[KEY] = on ? 0 : Date.now(); ctx.saveSettingsDebounced?.(); return ext[KEY];
+  }
+  function sync(ctx, ours) {
+    const at = ours ? since(ctx) : 0; if (!at || heminiCompat.state().hits?.includes('options')) return clear();
+    if (!sheet?.isConnected) { sheet = D.createElement('style'); sheet.id = 'hemini-options-off-css'; sheet.textContent = '#chat .mes[' + MARK + '] :is(.custom-hm-options,.custom-hm-past,[data-hemini-deck]){display:none!important}'; D.head.append(sheet); }
+    for (const el of D.querySelectorAll('#chat .mes[mesid]')) {
+      const id = Number(el.getAttribute('mesid')), m = ctx.chat?.[id];
+      el.toggleAttribute(MARK, id > 0 && !!m && !m.is_user && /<options?[\s>]/i.test(m.mes || '') && !(new Date(m.gen_started || m.send_date).getTime() >= at));
+    }
+  }
+  return { sync, drop() { clear(); sheet?.remove(); sheet = null; } };
+})();
+
 (() => {
   let mounted, pending, observer;
   // 发出下一条以后，这一层就成了旧楼层。酒馆不会重画它，这里照旧楼层的样子把选项收成一行；删掉后面的消息、又回到最后时再展开
@@ -285,14 +307,15 @@ function mountHeminiOptions(source, raw, live) {
   }
   function update() {
     pending = null;
+    try { const c = adapter.getST(); if (c) heminiOptionVeil.sync(c, available(c)); } catch { }
     try {
       const ctx = adapter.getST(), chat = ctx?.chat, id = chat?.length - 1, m = chat?.[id];
       if (available(ctx) && m && !m.is_user && !m.is_system && typeof m.mes === 'string' &&
           /<StatusBar>/i.test(m.mes)) {
         recoverCard(D.querySelector('#chat > .mes[mesid="' + id + '"] > .mes_block > .mes_text'));
       }
-      if (!available(ctx) || !m || m.is_user || m.is_system || typeof m.mes !== 'string' || m.mes.length > 256000 ||
-          !/<options(?=[\s>])/i.test(m.mes)) return release();
+      if (!available(ctx) || !m || m.is_user || m.is_system || typeof m.mes !== 'string' || m.mes.length > 256000) return release();
+      const mend = !!externalProtocol?.getConfig?.().formatRepair, neat = mend ? HeminiDisplay.view(m.mes) : m.mes; if (!/<options(?=[\s>])/i.test(neat)) return release();
       const raw = m.mes, choice = m.swipe_id;
       const body = D.querySelector('#chat .mes[mesid="' + id + '"] > .mes_block > .mes_text');
       const sources = body?.querySelectorAll(optionSelector);
@@ -311,7 +334,7 @@ function mountHeminiOptions(source, raw, live) {
           raw === m.mes && choice === m.swipe_id && original.isConnected && source.isConnected &&
           source.closest('.mes')?.getAttribute('mesid') === String(id);
       };
-      const parsed = externalProtocol?.getConfig?.().formatRepair ? HeminiDisplay.boundaries(raw) : raw;
+      const parsed = mend ? HeminiDisplay.boundaries(neat) : raw;
       const view = mountHeminiOptions(source, parsed, live);
       if (view) mounted = { ...view, source, live };
     } catch { release(); }
@@ -323,7 +346,7 @@ function mountHeminiOptions(source, raw, live) {
   if (es?.on && (es.removeListener || es.off)) {
     for (const name of ['APP_READY','CHAT_CHANGED','MORE_MESSAGES_LOADED','CHAT_LOADED','MAIN_API_CHANGED',
       'OAI_PRESET_CHANGED_AFTER','CHARACTER_MESSAGE_RENDERED','USER_MESSAGE_RENDERED','MESSAGE_UPDATED',
-      'MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED','GENERATION_STOPPED','GENERATION_ENDED']) {
+      'MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED','GENERATION_STOPPED','GENERATION_ENDED','SETTINGS_UPDATED']) {
       const event = ctx.eventTypes?.[name];
       if (!event) continue;
       const handler = name === 'CHAT_CHANGED' ? () => { cancelRepairs(); schedule(); } : schedule;
@@ -353,6 +376,8 @@ function mountHeminiOptions(source, raw, live) {
     });
     observer.observe(chat, { childList: true, subtree: true });
   }
-  cleanupFns.push(() => { clearTimeout(pending); cancelRepairs(); observer?.disconnect(); release(); });
+  cleanupFns.push(() => { clearTimeout(pending); cancelRepairs(); observer?.disconnect(); release(); heminiOptionVeil.drop(); });
+  // 认出“这张卡自己要写选项”比进聊天晚一点，认出来以后再看一遍
+  setTimeout(() => { if (!runtimeDisposed) cleanupFns.push(heminiCompat.onChange(schedule)); }, 0);
   schedule();
 })();
