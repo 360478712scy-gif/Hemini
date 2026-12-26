@@ -61,7 +61,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     };
   }
   panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
-  panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view };', 'observeRepair(repair); $&');
+  panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view, planPattern };', 'observeRepair(repair); $&');
   const observeRepair = fn => { repair = fn; };
   const startup = (legacy = false) => {
     // 旧宿主只有安装了发包包装才补认重建请求。保留原绑定器和旧接口，用独立实例测这条旧契约。
@@ -224,6 +224,44 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const cleaned = run(stRows, { packet: packet([], { stateSnapshot: true, stateText: '已确认的当前状态' }) });
   check(!cleaned.messages[4].content.includes('<UpdateVariable>') && !cleaned.messages[4].content.includes('<StatusPlaceHolderImpl'), '仅在状态已在本轮原生消息中时裁旧补丁');
   const testOld = content => { const list = oldRows(); list[3].content = content; return run(list).messages[3].content; };
+  {
+    const page='<html><head><style>.train{color:red}</style></head><body><details class="train"><summary>车速</summary>' +
+      '<b>八十</b>公里</details><script>window.train=1</script></body></html>';
+    const panel='\x60\x60\x60html\n'+page+'\n\x60\x60\x60';
+    const patch='<UpdateVariable><Analysis>计算过程</Analysis><JSONPatch>[{"op":"replace","path":"/train","value":80}]</JSONPatch></UpdateVariable><StatusPlaceHolderImpl/>';
+    const block='<game>站长在招手。</game>\n'+clock+'\n'+patch+'\n'+panel;
+    const story=testOld(block);
+    check(story.includes('站长在招手') && story.includes('车速') && story.includes('八十公里') && story.includes('JSONPatch') &&
+      !/计算过程|StatusPlaceHolderImpl|window\.train|color:red|<clock>/.test(story), '旧面板只留可见文字，缺当前快照时保留原始变量操作');
+    const snapshot='<status_current_variables>{"train":80}</status_current_variables>';
+    const withState=value=>{
+      const list=oldRows();
+      list[3].content=block;list[4].content=block;list[5].content=block;
+      list.splice(3,0,src('live_state',value));
+      return run(list).messages;
+    };
+    const ms=withState(snapshot);
+    check(ms[3].content===snapshot && ms[4].content.includes('八十公里') &&
+      !/train|UpdateVariable|JSONPatch|StatusPlaceHolderImpl|计算过程/.test(ms[4].content) && ms[5].content===block && ms[6].content===block,
+      '状态已注入时不反复发送旧更新，玩家输入及最新记录原封不动');
+    for (const fake of [snapshot.replace('80',''),'<pre>'+snapshot+'</pre>',snapshot+snapshot,snapshot.replace('{"train":80}','{}')])
+      check(withState(fake)[4].content.includes('JSONPatch'),'无效或示例快照保留旧操作 '+fake.length);
+    check(testOld('<game>信件</game>\n<div><style>div{color:red}</style><b>约在桥下</b></div>')==='<game>信件</game>\n约在桥下\n',
+      '裸网页面板保留折叠内容');
+    for (const untouched of ['\x60\x60\x60js\n'+page+'\n\x60\x60\x60',panel.slice(0,-1),'<pre>'+page+'</pre>',
+      '\x60\x60\x60html\n<div><script>半截</div>\n\x60\x60\x60','\x60\x60\x60html\n<div>普通代码</div>\n\x60\x60\x60'])
+      check(testOld(untouched)===untouched, '不改写普通代码、未闭合页面和其他语言围栏 '+untouched.length);
+    const archive=se.storyText(block);
+    check(archive.includes('八十公里') && archive.includes('站长在招手') && archive.includes('12:00') &&
+      !/脚本|train|变量|计算过程|JSONPatch|<style|<script|StatusPlaceHolderImpl/.test(archive),
+      '归档、召回查询和证据用同一份剧情副本，保留时间地点');
+    check(se.storyText(panel,true)===panel, '不把用户输入里的网页当作状态栏');
+    for (const clean of ['light','off']) {
+      api.setConfig({clean});
+      check(testOld(block)===block, '尊重玩家的旧楼清理档位 '+clean);
+    }
+    api.setConfig({clean:'standard'});
+  }
   check(testOld('留下正文<think>示例 <clock> 或 <options>，不是真的标签。</think><UpdateVariable>保留</UpdateVariable>') ===
     '留下正文<UpdateVariable>保留</UpdateVariable>', '已闭合的旧思考可以举标签例子，仍保留外部状态');
   for (const s of ['<think>只有思考</think>', '<think>未闭合\n正文', '<think>甲<options>保留</options></think>', '<story_body><mind>甲｜乙</mind></story_body>', '<events>事件</events>']) {
@@ -694,6 +732,17 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   reset();
   run(); answer('正文仍在。<clock>' + '｜'.repeat(64000) + '末尾');
   check(latest().result.bodyPresent && latest().result.malformed.includes('clock'), '大量重复分隔符且缺少结束标记也不会卡住回复或吞掉已有正文');
+  reset(); run(); answer('正文已到。');
+  check(latest().result.slateMissing && latest().result.bodyPresent, '开着五栏且规则已发送，缺栏只提示、保留正文');
+  reset(); run(); answer('<think>【局势】甲\n【因果】乙\n【黑箱】丙\n【活人】丁\n【镜头】戊</think>正文已到。');
+  check(!latest().result.slateMissing, '完整的五栏不提示缺栏');
+  reset(); run(); answer('<think>【局势】甲</think>正文已到。【因果】【黑箱】【活人】【镜头】');
+  check(latest().result.slateMissing, '正文中提及栏目不算真实五栏');
+  reset(); run(def().filter(m=>m.identifier!=='hemini_slate_cot')); answer('正文已到。');
+  check(!latest().result.slateMissing,'没有发送规则不报五栏缺失');
+  reset(); activate('hemini_slate_cot',false); run(); answer('正文已到。');
+  check(!latest().result.slateMissing, '关着五栏时不报缺栏'); activate('hemini_slate_cot');
+  reset();
   const normalReply = clock + '\n茶端来了。\n<options>喝茶</options>';
   const signal = async (reason, expected, body = normalReply, extra = {}) => {
     ctx.chat.push(user());
@@ -1064,12 +1113,31 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     const small=run(sequence(),{params:{...pg,max_tokens:2048}});
     check(small.max_tokens===2048 && latest().notes.some(s=>s.includes('3500～4500')) && !latest().notes.some(s=>s.includes('2000 字')),
       '低额度诊断使用实际自选范围，不代改输出额度');
-    check(latest().words.max === 1365 && api.getConfig().wordMax===4500 && small.max_tokens===2048,
-      '额度较低时只临时缩小本轮目标，保留玩家偏好');
+    check(latest().words.max === 4500 && api.getConfig().wordMax===4500 && small.max_tokens===2048 &&
+      text(small).includes('3,500～4,500'),'额度较低时原样发送自选范围，不代改额度');
     api.setConfig({wordMin:7000,wordMax:8000,wordLinked:true});
     const lowCap=run(sequence(),{params:pg});
-    check(latest().words.max===5461 && latest().words.min===4461 && api.getConfig().wordMin===7000 &&
-      text(lowCap).includes('4,461～5,461'),'输出额度临时降低时尽量保留已锁差值');
+    check(latest().words.max===8000 && latest().words.min===7000 && api.getConfig().wordMin===7000 &&
+      text(lowCap).includes('7,000～8,000') && latest().notes.some(n=>n.includes('8192 Token')) &&
+      lowCap.max_tokens===8192,'低额度只作提示，保留已锁的范围和最大输出值');
+    api.setConfig({wordMin:7000,wordMax:10000,wordLinked:false});
+    for(const pace of ['hemini_pace_slow','hemini_pace_very_slow']) {
+      const enabled=oai.prompt_order.map(o=>o.order.find(x=>x.identifier===pace)?.enabled);
+      const source=prompt(pace).content;
+      try {
+        activate(pace);
+        const slow=()=>sequence().map(r=>r.identifier==='hemini_pace_normal'?builtin(pace):r);
+        const req=run(slow(),{params:{...pg,max_tokens:65535}});
+        check(text(req).includes('7,000～10,000 字') && text(req).includes('写满 7,000 字') &&
+          text(req).includes('在本轮篇幅范围内写透当前一拍') && !text(req).includes('低于 2000 字') &&
+          prompt(pace).content===source,pace+' 和自选长篇使用同一字数下限，仅修改发包副本');
+        prompt(pace).content=source+'自定义节奏';
+        check(text(run(slow(),{params:pg})).includes('低于 2000 字'),pace+' 手改规则保持原文');
+      } finally {
+        prompt(pace).content=source;
+        oai.prompt_order.forEach((o,i)=>{const r=o.order.find(x=>x.identifier===pace); if(r) r.enabled=enabled[i];});
+      }
+    }
     api.setConfig({wordMin:8000,wordMax:8000,wordLinked:true});
     check(text(run(sequence(),{params:{...pg,max_tokens:65535}})).includes('8,000～8,000') &&
       latest().words.target===8000,'相同上下限得出单一目标');

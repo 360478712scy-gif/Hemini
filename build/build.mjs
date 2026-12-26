@@ -245,7 +245,10 @@ const draftFind = keep => `/${FENCE_OPEN}${DRAFT_OPEN}\\s*${keep ? '([\\s\\S]*?)
 const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\6>`;
 const seenRow = (k) => String.raw`(?=(?:(?:(?!<\/think)[\s\S])*?【[ \t　]*(${k})[ \t　]*】)?)`;
 const storyEdge = String.raw`<(?:game|story_body|content|maintext|StatusBar|UpdateVariable)\b[^>]*>|\[(?:场景|对白)[|｜]|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|StatusBar|lust_panel|events|update|summary|status)(?=[\s/>])))`;
+const planPattern = vm.runInNewContext(read('src/display-repair.js') + '\nHeminiDisplay.planPattern.source');
 const scripts = [
+  display({ id: id(28), scriptName: 'Hemini · 清理重复格式说明', promptOnly: true,
+    findRegex: `/${planPattern}/i`, replaceString: '' }),
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   display({ id: id(13), scriptName: 'Hemini · 界面样式表（时间栏/思维链/心声用）',

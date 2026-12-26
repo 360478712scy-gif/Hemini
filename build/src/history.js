@@ -5,19 +5,88 @@ const HeminiHistory = (() => {
   const clocks = /<clock>\s*[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}\s*<\/clock>/i;
   const textParts = msg => Array.isArray(msg.content) ? msg.content.filter(p => p?.type === 'text').map(p => p.text) : [msg.content];
 
-  function cleanText(original, removeClock, enabled, deep, safeState) {
+  // 只读出完整网页面板的可见内容，不创建 DOM、不运行卡片代码。普通代码示例保持原样。
+  const webPart = /<(style|script|template|svg)\b[^<>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi;
+  const layout = /<\/?(?:html|head|body|title|meta|link|base|div|span|main|nav|section|article|footer|header|aside|details|summary|b|i|strong|em|small|label|a|button|ol|ul|li|dl|dt|dd|p|br|hr|time|h[1-6]|table|thead|tbody|tr|th|td|figure|figcaption|form|input|textarea|select|option|output|progress|canvas)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  function visiblePage(page, fallback) {
+    if (!/<(?:style|script|html|body)\b/i.test(page) || /<%|<pre\b|<code\b/i.test(page)) return fallback;
+    const body = page.replace(webPart, '\n');
+    if (/<\/?(?:style|script|template|svg)\b/i.test(body) || !/<(?:html|body|div|section|details|article|table|p|main|span|button|figure)\b/i.test(body)) return fallback;
+    const text = body.replace(/<!doctype\s+html\s*>|<head\b[^<>]*>[\s\S]*?<\/head\s*>/gi, '\n')
+      .replace(layout, tag => /^<\/?(?:span|b|i|strong|em|small|a)\b/i.test(tag) ? '' : '\n')
+      .replace(/\r?\n(?:[ \t]*\r?\n)*[ \t]*/g, '\n').trim();
+    return '\n' + text + '\n';
+  }
+  function panels(text) {
+    if (typeof text !== 'string' || !/<(?:script|style|html|body)\b/i.test(text) || /<%/.test(text)) return text;
+    // 按行配对围栏，不能跨过其他语言的代码块。也接受没有围栏的独立网页。
+    const fence = /^[ \t]{0,3}(\x60{3,}|~{3,})([^\r\n]*)/gm;
+    let open, last=0, result='';
+    for (const m of text.matchAll(fence)) {
+      if (!open) { open=m; continue; }
+      if (m[1][0]!==open[1][0] || m[1].length<open[1].length || m[2].trim()) continue;
+      if (/^(?:html5?)?$/i.test(open[2].trim())) {
+        const end=m.index+m[0].length;
+        result+=text.slice(last,open.index)+visiblePage(text.slice(open.index+open[0].length,m.index),text.slice(open.index,end));
+        last=end;
+      }
+      open=null;
+    }
+    if (!last && !open && !/\x60{3}|~~~|<(?:pre|code)\b/i.test(text)) {
+      result=text.replace(/(?:<!doctype\s+html\s*>\s*)?<html\b[^<>]*>[\s\S]*?<\/html\s*>/gi, page=>visiblePage(page,page));
+      if (result===text && /<\/(?:game|story_body)>/i.test(text)) {
+        // 部分状态栏直接附在正文之后，没有 html 外壳。
+        const end=/<\/(?:game|story_body)>/i.exec(text);
+        const at=end.index+end[0].length, tail=text.slice(at);
+        if (/^\s*<(?:style|div|section|details|article|body)\b/i.test(tail) && /<(?:script|style)\b/i.test(tail))
+          result=text.slice(0,at)+visiblePage(tail,tail);
+      }
+      last=text.length;
+    }
+    result+=text.slice(last);
+    return result.trim() && result.length<text.length ? result : text;
+  }
+  function hasSnapshot(rows, ctx) {
+    return rows.some(({msg:m}) => {
+      if (m?.role!=='system' || typeof m.content!=='string') return false;
+      if (!m.content.includes('<status_current_variables>')) return false;
+      const complete=s=>/^\s*<status_current_variables>\s*(\{[\s\S]*\})\s*<\/status_current_variables>\s*$/.exec(s);
+      let block=complete(m.content);
+      // 酒馆合并了系统消息时，只接受当前插件登记、且原样出现在本次请求中的快照。
+      if (!block && ctx) for (const p of Object.values(ctx.extensionPrompts || {})) {
+        if (+p?.role!==0 || typeof p.value!=='string' || !(block=complete(p.value))) continue;
+        if (m.content.includes(p.value.trim())) break;
+        block=null;
+      }
+      if (!block) return false;
+      try { return Object.keys(JSON.parse(block[1])).length>0; } catch { return false; }
+    });
+  }
+  // 没有当前快照时仍保留变量补丁本身，只去掉已完成结算的推演。
+  function pastState(block, snapshot) {
+    const parts=/^<UpdateVariable>\s*(?:<Analysis>[\s\S]*?<\/Analysis>\s*)?(<JSONPatch>\s*(\[[\s\S]*\])\s*<\/JSONPatch>)\s*<\/UpdateVariable>$/i.exec(block);
+    if (!parts) return block;
+    try {
+      const ops=JSON.parse(parts[2]);
+      if (!ops.every(op=>typeof op?.op==='string' && typeof op.path==='string')) return block;
+    } catch { return block; }
+    return snapshot ? '' : '<UpdateVariable>'+parts[1]+'</UpdateVariable>';
+  }
+
+  function cleanText(original, removeClock, enabled, deep, safeState, standard=false, snapshot=false) {
     if (typeof original !== 'string' || original.length > 96000 || !original.includes('<') ||
         /<%|\x60\x60\x60|<script\b|<pre\b|<code\b/i.test(original)) return original;
     // 同名嵌套、跨段、缺尾、标签互相交错都放过。一次扫描，以免残缺标签造成大量回溯。
     // 单词边界也会命中 options-menu、mind地图 等卡片自定义名称。只认完整的标签名。
     const re = /<(\/?)(think(?:ing)?|options|mind(?:_veil|_log)?|clock|UpdateVariable|summary|comment|events|game|story_body|tool_call|tool_result|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     const stack = [], remove = [];
+    let structured=false;
     for (const match of original.matchAll(re)) {
       const name = match[2].toLowerCase();
       const outer = stack.at(-1)?.name;
       if ((outer === 'think' || outer === 'thinking') && name !== outer) continue;
       if (/\/\s*>$/.test(match[0])) {
-        if (!stack.length && safeState && name === 'statusplaceholderimpl') remove.push([match.index, match.index + match[0].length]);
+        if (!stack.length && (safeState || snapshot || structured) && name === 'statusplaceholderimpl') remove.push([match.index, match.index + match[0].length]);
         continue;
       }
       if (!match[1]) {
@@ -34,17 +103,58 @@ const HeminiHistory = (() => {
         (name === 'clock' && removeClock && clocks.test(original.slice(open.start, right))) ||
         (name === 'updatevariable' && safeState) || (deep && (name === 'summary' || name === 'comment'));
       if (eligible) remove.push([open.start, right]);
+      else if (standard && name==='updatevariable') {
+        const raw=original.slice(open.start,right), compact=pastState(raw,snapshot);
+        if (compact.length<raw.length) { structured=true; remove.push([open.start,right,compact]); }
+      }
     }
     if (stack.length) return original;
     let start = 0, value = '';
-    for (const [l, r] of remove) { value += original.slice(start, l); start = r; }
+    for (const [l, r, replacement=''] of remove) { value += original.slice(start, l)+replacement; start = r; }
     value += original.slice(start);
     if (deep) value = value.replace(/<!--\s*-->/g, '').replace(/\n{4,}/g, '\n\n');
     // 不能清空消息，也不在历史中补写占位台词。
     return value.trim() && value.length < original.length ? value : original;
   }
 
-  function clean(rows, cfg, settings, report, stateReady, extensions, draft) {
+  // 插件、深度助手注入或系统合并会丢失来源标记。只认得与本聊天旧回复逐字对上的内容。
+  // 对比时允许酒馆先去掉开头的思考和单独的选项，实际修改仍作用于最终请求副本。
+  function verifiedHistory(rows,ctx,draft,settings) {
+    const candidate=s=>typeof s==='string' && /<(?:html|style|script|UpdateVariable)\b/i.test(s);
+    const key=s=>s.replace(HeminiDisplay.planPattern,'')
+      .replace(/^\s*<think(?:ing)?>[\s\S]*?<\/think(?:ing)?\s*>/i,'')
+      .replace(/<options>[\s\S]*?<\/options\s*>/gi,'').replace(/\r?\n(?:[ \t]*\r?\n)+/g,'\n').trim();
+    const pool=new Map(), protectedText=new Set();
+    const protect=s=>{ if (candidate(s)) protectedText.add(key(s)); };
+    for (const p of settings.prompts || []) if (p?.role==='assistant') protect(p.content);
+    for (const p of Object.values(ctx.extensionPrompts || {})) if (+p?.role===2) protect(p.value);
+    for (const p of draft?.worlds || []) if (+p?.role===2) protect(p.content);
+    for (const r of rows) {
+      const m=r.msg;
+      if (m.role!=='assistant' || r.owner || r.world || r.tail || !candidate(m.content)) continue;
+      const k=key(m.content);
+      if (!k || protectedText.has(k)) continue;
+      if (!pool.has(k)) pool.set(k,[]);
+      pool.get(k).push(r);
+    }
+    if (!pool.size) return [];
+    const verified=new Set(), chat=ctx.chat || [];
+    for (let i=chat.length-1;i>=0 && pool.size;i--) {
+      const m=chat[i];
+      if (!m || m.is_user || m.is_system || !m.mes || m.mes==='...') continue;
+      if (candidate(m.mes)) {
+        const k=key(m.mes), matches=pool.get(k);
+        if (matches?.length) {
+          const r=matches.pop();
+          verified.add(r);
+          if (!matches.length) pool.delete(k);
+        }
+      }
+    }
+    return rows.filter(r=>verified.has(r));
+  }
+
+  function clean(rows, cfg, settings, report, stateReady, extensions, draft, verify) {
     if (cfg.clean === 'off') return;
     const allowed = extensions?.preset_allowed_regex, name = settings.preset_settings_openai;
     if (extensions?.disabledExtensions?.includes('regex') ||
@@ -62,11 +172,14 @@ const HeminiHistory = (() => {
     const standard = cfg.clean === 'standard' || cfg.clean === 'deep';
     const deep = cfg.mode === 'full' && cfg.clean === 'deep';
     if (!standard) enabled.delete('012');
-    const history = rows.filter(r => HeminiDiagnostics.isHistory(r) && r.msg.role === 'assistant');
+    if (verify && !standard) return;
+    const history = verify ? verifiedHistory(rows,verify,draft,settings) :
+      rows.filter(r => HeminiDiagnostics.isHistory(r) && r.msg.role === 'assistant');
+    const snapshot=standard && hasSnapshot(rows,verify);
     let hasClock = false;
     for (let i = history.length - 1; i >= 0; --i) {
       const r = history[i], m = r.msg;
-      if (m.tool_calls || m.tool_call_id || m.signature || m.reasoning || m.extra || m.function_call) continue;
+      if (m.tool_calls || m.tool_call_id || m.signature || m.thoughtSignature || m.thought_signature || m.reasoning || m.extra || m.function_call) continue;
       const hasCurrent = textParts(m).some(s => typeof s === 'string' && clocks.test(s));
       const oldClock = hasClock;
       if (hasCurrent) hasClock = true;
@@ -75,10 +188,10 @@ const HeminiHistory = (() => {
       const clean = s => {
         const fixed=cfg.formatRepair && !Array.isArray(m.content) ? HeminiDisplay.boundaries(s) : s;
         repaired ||= fixed!==s;
-        if (latest && !repaired) return s;
+        if (latest && (verify || !repaired)) return s;
         // 最新楼仅在补全后处理原本授权清理的思考和选项。状态、时间和其他结构不动。
         return latest ? cleanText(fixed,false,new Set([...enabled].filter(k=>k==='001'||k==='002')),false,false)
-          : cleanText(fixed,standard && oldClock,enabled,deep,standard && stateReady);
+          : cleanText(standard ? panels(fixed) : fixed,standard && oldClock,enabled,deep,standard && stateReady,standard,snapshot);
       };
       const parts = Array.isArray(m.content);
       let saved = 0;
@@ -99,7 +212,7 @@ const HeminiHistory = (() => {
         report.saved += Math.max(0,saved); report.cleaned++;
       }
     }
-    return true;
+    return !verify;
   }
   // 仅精简展开后的当前变量快照。JSON.parse 只验证，不能重新序列化：
   // 大整数、重复键、数字写法、字符串转义和空格都要保留原样。
@@ -131,5 +244,5 @@ const HeminiHistory = (() => {
       report.notes.push('本轮变量快照省去 ' + saved + ' 个排版空白，保留字段和值。');
     }
   }
-  return { clean, compactState };
+  return { clean, compactState, panels };
 })();

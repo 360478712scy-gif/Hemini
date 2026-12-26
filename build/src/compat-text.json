@@ -1,6 +1,6 @@
 {
  "title": "角色卡自带美化",
- "lead": "「{card}」自带以下内容，与 Hemini 的同类功能重复。建议关闭 Hemini 的对应项。",
+ "lead": "「{card}」有自己的显示或输出格式。勾选要为这张卡关闭的 Hemini 功能。",
  "part": { "body": "正文美化", "clock": "时间栏", "options": "行动选项", "slate": "思维链", "mind": "角色心声" },
  "why": {
   "body.quote": "角色卡正则「{name}」会改变对白样式。",
@@ -13,8 +13,7 @@
   "clock.rule": "角色卡条目「{name}」要求在开头写明时间和地点。",
   "options.regex": "角色卡正则「{name}」自带选项按钮。",
   "options.rule": "角色卡条目「{name}」要求输出选项。",
-  "slate.regex": "角色卡正则「{name}」自带思考内容的样式。",
-  "slate.rule": "角色卡条目「{name}」规定了思考格式。",
+  "slate.rule": "「{name}」有自己的思考格式。勾选后，Hemini 将不再生成五栏。",
   "mind.regex": "角色卡正则「{name}」自带心声样式。"
  },
  "off": "关闭所选项",

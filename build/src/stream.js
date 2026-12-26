@@ -26,11 +26,11 @@ function createStreamRecovery(ctxNow, current) {
     node.setAttribute('role', 'status');
     node.style.cssText = 'display:flex;flex-wrap:wrap;align-items:baseline;gap:.3em 1em;margin:.5em 0 1em;padding:.7em 1em;border-inline-start:2px solid color-mix(in srgb,currentColor 36%,transparent);font-size:.92em;line-height:1.55;color:inherit;background:color-mix(in srgb,currentColor 4%,transparent);pointer-events:none';
     title.style.fontWeight = '600';
-    title.textContent = '正在接收工具正文';
+    title.textContent = '等待正文';
     count.style.cssText = 'font-variant-numeric:tabular-nums;opacity:.8';
     count.setAttribute('aria-live', 'off');
     hint.style.cssText = 'flex-basis:100%;opacity:.78;font-size:.9em';
-    hint.textContent = '部分连接会在完成后一次显示全文。';
+    hint.textContent = '已连接，暂时还没有正文。';
     node.append(title, count, hint);
     anchor.before(node);
     const state = waiting = { node, turn: t, signal: s.abortController?.signal, abort: () => clearWait(t) };
@@ -41,7 +41,14 @@ function createStreamRecovery(ctxNow, current) {
           t.result.firstTextMs != null || s.isStopped || s.isFinished || state.signal?.aborted) return clearWait(t);
       const seconds = Math.max(0, Math.floor((Date.now() - t.at) / 1000));
       const pad = n => String(n).padStart(2, '0');
-      count.textContent = '收到 ' + status.frames + ' 次回传 · ' + pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
+      const retry = t.report.retry === 'running' && t.report.retryAttempt;
+      const label = retry ? '正在重试（第 ' + retry + ' 次）' : '等待正文';
+      const detail = status.waitingFor === 'body' ? '正在接收工具参数，正文还没开始。' :
+        status.waitingFor === 'reasoning' ? '已收到模型的思考数据，正文还没开始。' : '已连接，暂时还没有正文。';
+      const clock = pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
+      if (title.textContent !== label) title.textContent = label;
+      if (hint.textContent !== detail) hint.textContent = detail;
+      if (count.textContent !== clock) count.textContent = clock;
       if (!state.timer) state.timer = setTimeout(() => { state.timer = null; state.tick(); }, 1000);
     };
     state.tick();

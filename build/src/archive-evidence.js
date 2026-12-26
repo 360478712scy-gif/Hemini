@@ -10,7 +10,7 @@ const HeminiEvidence = (() => {
     const raw = m.mes;
     if (!raw || typeof raw !== 'string' || raw.length > 80000) return;
     let complete = true;
-    const text = strip(raw)
+    const text = strip(raw,m.is_user)
       .replace(/\x60{3}[\s\S]*?\x60{3}|<!--[\s\S]*?-->|<(style|script|details|pre|svg|status\w*|events|choices|options)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, (block, tag) => {
         // 信件、折叠剧情等可能也被清掉。余下的句子可作摘录，不能冒充完整一卷。
         if (!/^(?:style|script|svg)$/i.test(tag || '') && !block.startsWith('<!--')) complete = false;

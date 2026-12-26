@@ -73,6 +73,29 @@ const protocolEngine = (() => {
       return Number.isInteger(value) && value >= 0 && value <= 7 ? value : 0;
     } catch { return 0; }
   }
+  // 上一轮正常空回或等到超时还没出字，手动重抽同一轮时临时换一次排版。
+  // 不发起请求、不改保存的排版、模型或连接。后续普通对话恢复原有缓存前缀。
+  let lastLayout;
+  function selectLayout(ctx, data, turn, draft, on) {
+    const last=lastLayout;
+    lastLayout=null;
+    if (!on) return 0;
+    const key=routeKey(ctx), base=routeLayout(key) || 0;
+    if (!key || !turn.pg || draft.mixed || draft.ambiguous || !ctx.chat[turn.floor]?.is_user) return base;
+    const connection=heminiStamp(JSON.stringify([data.custom_url, data.model, data.custom_prompt_post_processing]));
+    const prior=records[1], timedOut=prior?.result?.waitTimeout==='first';
+    const next=lastLayout={key,connection,base,layout:base,id:turn.report.id,stamp:turn.stamp,floor:turn.floor};
+    if (last && last.id===prior?.id && prior.channel?.sent && prior.channel.layered && !prior.result?.stopped &&
+        !turn.automatic && ['swipe','regenerate'].includes(turn.type) && last.key===key && last.connection===connection &&
+        last.stamp===turn.stamp && last.floor===turn.floor && last.base===base &&
+        (timedOut || typeof heminiErrorLog!=='undefined' && heminiErrorLog.stats?.(prior.id)?.row?.emptyStop)) {
+      next.layout=last.layout%7+1;
+      if (next.layout===base) next.layout=next.layout%7+1;
+      const reason=timedOut ? '上次等待正文超时' : '上次接口正常结束但没有正文';
+      turn.report.notes.push(reason+'，本次重抽临时使用排版 '+next.layout+'。');
+    }
+    return next.layout;
+  }
   function changeRoute(which) {
     const ctx = ctxNow(), key = routeKey(ctx);
     if (!key || !HeminiToolBody) return;
@@ -524,7 +547,11 @@ const protocolEngine = (() => {
     const recent=[];
     for (let i=Math.max(0,floor-4);i<floor;i++) {
       const m=chat[i];
-      if (m && !m.is_system && !response.failedHistory(chat,i)) recent.push(String(m.mes || '').slice(-1200));
+      if (m && !m.is_system && !response.failedHistory(chat,i)) {
+        const raw=String(m.mes || '');
+        const text=m.is_user ? raw : (summaryEngine.storyText?.(raw) ?? raw);
+        if (text) recent.push(text.slice(-1200));
+      }
     }
     return recent.join('\n');
   }
@@ -543,12 +570,12 @@ const protocolEngine = (() => {
     if (restricted) report.notes.push('群聊、续写、工具、预填或格式限制，本轮保留原消息顺序。');
     if (stateful) report.notes.push('检测到动态卡或插件，保留原生注入位置。');
     // 酒馆给深度注入也分配 chatHistory-N，组包后没有 injected 标志。
-    // 同一轮含助手角色注入时，无法从历史中逐条分辨，留给酒馆处理。
+    // 混有助手角色注入时，仅按聊天原文核对旧网页面板，不能按编号猜测来源。
     const ambiguous = !draft.worlds || settings.prompts.some(p => p?.role === 'assistant' && +p.injection_position === 1 && p.content) ||
       Object.values(ctx.extensionPrompts || {}).some(p => p && +p.position === 1 && +p.role === 2 && p.value) ||
       draft.worlds.some(w => w && +w.position === 4 && +w.role === 2);
-    if (ambiguous && config.clean !== 'off') report.notes.push('助手消息可能混有深度资料，本轮保留全部旧楼。');
-    const allowHistory = !format && !ambiguous && HeminiHistory.clean(rows, config, settings, report, allowState, ctx.extensionSettings, draft);
+    if (ambiguous && config.clean !== 'off') report.notes.push('助手消息可能混有深度资料，仅精简与历史记录相符的旧面板。');
+    const allowHistory = !format && HeminiHistory.clean(rows, config, settings, report, allowState, ctx.extensionSettings, draft, ambiguous ? ctx : null);
     if (!full) return { rows, restricted: true };
 
     const slot = list => list.findLastIndex(r => diag.isHistory(r) && ['user', 'assistant'].includes(r.msg.role)) + 1;
@@ -793,7 +820,7 @@ const protocolEngine = (() => {
       last?.role === 'user' && typeof sentText==='string' && sentText.trim()===chat[floor]?.mes?.trim?.() &&
       type!=='continue' && !data.json_schema && !data.response_format && !data.responseSchema && !data.responseMimeType &&
       rows.some(r=>r.archive) && !!summaryEngine.getMemoryPlan(ctx,rows);
-    const finish = () => finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor, mergedMemory });
+    const finish = () => finishMain({ env, data, draft, baseline, rows, map, known, time, type, trusted, floor, mergedMemory });
     const model = semantic.state();
     const processor = ctx.streamingProcessor;
     const aborted = () => processor?.abortController?.signal?.aborted || processor?.isStopped || processor?.isFinished;
@@ -845,7 +872,7 @@ const protocolEngine = (() => {
     }
   }
 
-  function finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor, mergedMemory }) {
+  function finishMain({ env, data, draft, baseline, rows, map, known, time, type, trusted, floor, mergedMemory }) {
     const { ctx } = env, chat = ctx.chat;
     const report = { id: ++serial, type, floor, notes: [], cleaned: 0, saved: 0, moved: 0, hooks: [],
       result: response.outcome(), trusted, mode: config.mode };
@@ -867,9 +894,13 @@ const protocolEngine = (() => {
     else if (draft.mixed || draft.sideOverlap) report.notes.push(draft.ambiguous ? '同类请求同时开始，本轮只观察。' : '多轮同时开始，世界书留在原位。');
     const merged = !trusted && rows.some(r => r.wordPart);
     if ((trusted || merged) && !draft.mixed && HeminiWords.acceptsText(data))
-      HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data));
+      HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data), known);
     if (!draft.mixed) hushOptions(rows, map);
     const plan = trusted ? enrich(rows, draft, env, report, data, floor, baseline.previous) : { rows, restricted: true };
+    // 有插件工具或酒馆已合并系统消息时，工具和资料原样保留。只核对旧回复，不参与重排。
+    if ((!trusted || adv.hasFormat(data)) && !draft.mixed && !draft.ambiguous && config.mode==='full' &&
+        mainTypes.has(type) && !data.json_schema && !data.response_format && !data.responseSchema && !data.responseMimeType)
+      HeminiHistory.clean(rows,config,env.settings,report,false,ctx.extensionSettings,draft,ctx);
     if (mergedMemory && config.mode === 'full' && !report.memory) {
       const measured = rows.map(r=>r.msg.tool_calls ?
         {msg:{role:r.msg.role,content:(r.msg.content || '') + JSON.stringify(r.msg.tool_calls)}} : r);
@@ -926,7 +957,10 @@ const protocolEngine = (() => {
       pgStateOnly: pg && !engineState && plan.stateOnly && !draft.mixed && map.addon_mvu_force !== true,
       stamp: userStamp(chat[floor]), dynamic: snap.dynamic, automatic: draft.automatic,
       restricted: guarded || plan.staticCard, allowSwipe: !guarded, chatLen: chat.length,
-      expected: { pg, formatRepair:config.formatRepair, options: !!map.addon_guided_options, clock: !!map.addon_scene_clock } };
+      expected: { pg, formatRepair:config.formatRepair,
+        slate: !!(map.hemini_slate_cot || map.hemini_cot_full_mode) && data.messages.some(m =>
+          m.role === 'system' && typeof m.content === 'string' && /<(?:slate_cot|cot_full_mode)\b/i.test(m.content)),
+        options: !!map.addon_guided_options, clock: !!map.addon_scene_clock } };
     receipts.set(data, current);
     if (!draft.ambiguous && !draft.mixed && draft.ticket === lastMainTicket)
       try { heminiErrorLog.claim(current, data, ctx.streamingProcessor); } catch { }
@@ -934,9 +968,10 @@ const protocolEngine = (() => {
     if (HeminiToolBody) {
       const lightRoute = config.toolBody && config.lightRoute;
       const channelConfig = { ...config, requireBody: config.mode === 'full' && config.toolBody && mainTypes.has(type), stableCache: config.stableCache && !!plan.layers, lightRoute,
-        routeLayout: lightRoute ? routeLayout(routeKey(ctx)) || 0 : 0 };
+        routeLayout: selectLayout(ctx,data,current,draft,lightRoute) };
       try { HeminiToolBody.configure(ctx, data, current, draft, channelConfig, snap, stream.clearWait); }
       catch { report.channel.reason = '工具配置未完成'; }
+      if (report.channel.layered && lightRoute) report.channel.routeLayout=channelConfig.routeLayout;
       if (snap.toolForm || snap.toolHistory) report.streak = streak = 0;
       if (report.lcp && !report.lcp.providerChanged) {
         // 只有分层对话记录排版编号。0 是默认排版，与没有编号的直发分开判断。
@@ -1040,6 +1075,7 @@ const protocolEngine = (() => {
     t.result.streamChars = value.length;
     if (t.result.firstFrameMs == null) t.result.firstFrameMs = Math.max(0, Date.now() - t.at);
     if (t.result.firstTextMs == null && /\S/.test(value)) t.result.firstTextMs = Math.max(0, Date.now() - t.at);
+    heminiWire.progress?.(t, value);
     retry.progress(t, value);
     if (t.report.channel.path === 'pending') {
       if (t.result.firstTextMs == null) stream.wait(t, ctxNow());

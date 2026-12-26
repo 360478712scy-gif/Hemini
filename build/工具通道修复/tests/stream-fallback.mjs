@@ -101,3 +101,26 @@ const end=oai({tool_calls:[fn('好🌸！"}')]});
  assert.equal(broken.s.incomplete,true);assert.equal(broken.items.at(-1).delta.text,'甲');
 }
 console.log('SSE fallback synthetic 17/17');
+
+// 流式请求只收到一次性回包时，正文、工具、来源、用量均要保留。
+const repair=Function('W',part('function streamEnvelope(', 'async function finish(')+';return streamEnvelope;')(globalThis);
+const whole={model:'demo',provider:'fixture',usage:{total_tokens:83},choices:[{message:{content:null,
+ tool_calls:[fn('{"game_content":"到站🌸"}',true),{...fn('{}',true,1),function:{name:'weather',arguments:'{}'}}]},finish_reason:'tool_calls'}]};
+const normalized={...whole,choices:[{index:0,delta:whole.choices[0].message,finish_reason:'tool_calls'}]};
+function pieces(raw,step) {
+ const input=enc.encode(raw);
+ return new Response(new ReadableStream({start(c){for(let i=0;i<input.length;i+=step)c.enqueue(input.subarray(i,i+step));c.close();}}));
+}
+for(const kind of ['message','json']) for(const size of [1,3,19,65536]){
+ const prefix=kind==='json'?'':': ping\r\n\r\n'+sse(oai({role:'assistant'}));
+ const raw=kind==='json'?' \n'+JSON.stringify(whole,null,2):prefix+sse(whole)+sse('[DONE]');
+ const status={}, data=await repair(pieces(raw,size),status).text();
+ assert.equal(status.envelope,kind); assert.ok(data.startsWith(prefix));
+ assert.deepEqual(JSON.parse(data.slice(prefix.length).split('\n')[0].slice(5)),normalized);
+ assert.equal((data.match(/\[DONE\]/g)||[]).length,1);
+}
+const ordinary=sse(oai({content:'列车'}))+sse(oai({content:'🌸站台'},'stop'))+sse('[DONE]');
+for (const msg of [ordinary,sse(start)+sse(end)+sse('[DONE]'),sse({error:{message:'bad'}}),sse(oai({},'stop'))+sse('[DONE]'),sse(oai({},'content_filter'))+sse('[DONE]')]) {
+ for(const size of [1,7,61,65536]) assert.equal(await repair(pieces(msg,size),{}).text(),msg);
+}
+console.log('整包回复转流式及普通增量原样转交 28/28');

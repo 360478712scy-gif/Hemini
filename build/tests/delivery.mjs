@@ -151,3 +151,41 @@ for (const [raw, expected, options] of [
   t=begin();feed(raw,options);assert.equal((await end(t)).row?.first,expected);
 }
 console.log('回执统计通过，覆盖单次、补发、同楼重抽、异常、无正文、取消、隐私、切换聊天及最近 30 轮。');
+
+for (const [packet,empty] of [
+ [plain('stop',''),true],[plain('stop',' '),true],[plain('stop','内容'),false],
+ [plain('length',''),false],[plain('content_filter',''),false],[reply('weather','{}'),false],
+ [{choices:[{message:{content:'',images:['img']},finish_reason:'stop'}]},false],
+ [{choices:[{message:{content:null},finish_reason:'stop',native_finish_reason:'SAFETY'}]},false],
+]) {
+ t=begin();feed(packet);assert.equal((await end(t)).row.emptyStop,empty);
+}
+
+// 防路由只在本次同楼空回后的手动重抽换排版，不改变模型、下一轮或手动选择。
+{
+ const js=load('src/protocol.js'), records=[], opts={base:0,empty:true};
+ const layout=vm.runInNewContext(js.slice(js.indexOf('let lastLayout;'),js.indexOf('function changeRoute('))+';selectLayout',{
+   records,routeKey:x=>x.id,routeLayout:()=>opts.base,heminiStamp:x=>x,
+   heminiErrorLog:{stats:()=>({row:{emptyStop:opts.empty}})}
+ });
+ const next=({type='regenerate',id=1,model='test',stamp='a',on=true,automatic=false}={})=>{
+   const report={id:records.length,channel:{layered:true,sent:true},result:{},notes:[]};
+   records.unshift(report);
+   return layout({id,chat:[{is_user:true}]},{model},{type,floor:0,stamp,report,pg:true,automatic},{},on);
+ };
+ assert.equal(next({type:'normal'}),0);
+ assert.equal(next(),1);assert.equal(next({type:'swipe'}),2);
+ opts.empty=false;assert.equal(next(),0);
+ records[0].result.waitTimeout='first';
+ assert.equal(next(),1);assert.match(records[0].notes[0],/等待正文超时/);
+ records[0].result.waitTimeout='idle';assert.equal(next(),0);
+ for (const data of [{model:'changed'},{stamp:'b'},{id:2},{type:'normal'},{automatic:true},{on:false}]) {
+   next({type:'normal'});records[0].result.waitTimeout='first';assert.equal(next(data),0);
+ }
+ opts.empty=true;
+ for (const data of [{model:'changed'},{stamp:'b'},{id:2},{type:'normal'},{automatic:true},{on:false}]) {
+   next({type:'normal'}); assert.equal(next(data),0);
+ }
+ opts.base=4;assert.equal(next(),4);assert.equal(next(),5);
+ records[0].result.stopped=true;assert.equal(next(),4);
+}

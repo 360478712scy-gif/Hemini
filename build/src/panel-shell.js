@@ -221,7 +221,11 @@ function pending() {
 function flush(quiet = false) {
   if (writeTimer) { clearTimeout(writeTimer); writeTimer = 0; }
   if (writing) return writing;
-  if (!pending()) return Promise.resolve(true);
+  if (!pending()) {
+    // 自动保存开始前改回原值，仍要清掉“正在保存”。
+    if (!quiet && !disposed) renderState();
+    return Promise.resolve(true);
+  }
   writing = (async () => {
     // 先让一步：有的改动不用写预设，一口气就做完了，不让这一步，下面清掉的“正在保存”会被外面这句赋值又盖回去
     await null;

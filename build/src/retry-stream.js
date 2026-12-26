@@ -47,10 +47,12 @@ function createRetryStream() {
       '非常抱歉','十分抱歉','实在抱歉','我非常抱歉','我十分抱歉','我实在抱歉','我没有办法'].some(k=>lower.startsWith(k)||k.startsWith(lower));
   }
   // 仅解析 PG 的单候选 OpenAI 事件流。其他工具、附件或未知响应不进入自动调用。
-  async function* receive(ctx, request, toolName, signal, usage) {
+  async function* receive(ctx, request, toolName, signal, usage, turn) {
     const url = new W.URL('/api/backends/chat-completions/generate', W.location.origin);
-    const response = await W.fetch(url.href, { method:'POST', headers:ctx.getRequestHeaders(),
-      body:request, signal, mode:'same-origin', credentials:'same-origin', redirect:'error' });
+    const init={ method:'POST', headers:ctx.getRequestHeaders(),
+      body:request, signal, mode:'same-origin', credentials:'same-origin', redirect:'error' };
+    const send=opts=>W.fetch(url.href,opts);
+    const response=await (turn && heminiWire.hook?.timed ? heminiWire.hook.timed(send,init,turn) : send(init));
     // 部分酒馆版本转发流时只复制状态码和响应体。按实际事件边界解析，不能要求存在 Content-Type。
     if (!response.ok || !response.body?.getReader) {
       await response.body?.cancel?.();

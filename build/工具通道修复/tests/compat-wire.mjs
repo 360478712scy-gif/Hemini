@@ -197,6 +197,24 @@ for(const stream of [true,false]) for(const chat_completion_source of ['custom',
     assert.equal(ctx.chatCompletionSettings.function_calling,false);
   }
 }
+// 空帧只省酒馆的重复刷新，正文、元数据和中断信号均按原顺序交付。
+{
+  const {proc,c,send}=fixture(true);
+  await send();
+  const fields=[{state:{reasoning:'未显示的合成数据'}},{state:{signature:'sig'}},{logprobs:{n:1}},
+    {state:{images:['img']}},{swipes:['alt']},{state:{toolSignatures:{a:'b'}}},{state:{extra:1}},{extra:2}];
+  proc.generator=async function*(){
+    for(let i=0;i<204;i++)yield {text:'',toolCalls:[],state:{reasoning:'',images:[],signature:'',toolSignatures:{}},swipes:[],logprobs:null};
+    for(const value of fields)yield {text:'',toolCalls:[],...value};
+    yield {text:'',toolCalls:[reply.tool_calls]};
+  };
+  const last=await proc.generate();
+  assert.equal(last.text,'到站');
+  assert.equal(c.frames,205+fields.length);
+  assert(c.coalesced>=200 && c.coalesced<=202);
+  assert.equal(c.updates,1);
+  assert.equal(c.path,'tool');
+}
 for(const stream of [true,false]){
   W.fetch=raw;
   const {c,turn,send,proc}=fixture(stream);

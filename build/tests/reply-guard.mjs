@@ -227,8 +227,16 @@ test('首次报错、断流和空回复照常交给酒馆，不重发', async ()
   w = world([() => stream(say('抱歉，我'), { fail: true })]); w.turn(); await assert.rejects(async () => (await w.W.fetch(URL_GEN, { body: w.body() })).text(), /network error/); same(w.sent.length, 1, '断流不重发');
   w = world([() => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]'))]); w.turn(); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 1, '空回复不重发');
 });
-test('重试没有回应会到时取消，空回复和坏数据接着试', async () => {
-  const empty = () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]')), hang = init => stream('', { gap: 100000, signal: init.signal }), broken = () => stream('data: {"choices":[\n\n');
+test('首包等待计入同一轮，重试无回包也不会再开启下一组计时', async () => {
+  const stuck=()=>new Promise(()=>{});
+  const w=world([()=>stream(say(no)),stuck,()=>stream(say(story))],{clock:quick}),t=w.turn();
+  t.replyDeadline=Date.now()+1200;
+  const raw=await (await w.W.fetch(URL_GEN,{body:w.body()})).text();
+  same([text(raw),w.sent.length,t.report.retry,t.result.waitTimeout],[no,2,'budget','first'],'耗完预算交还最后可用回复');
+  ok(w.sent[1].init.signal.aborted,'中止无回应的重试');
+});
+test('预算内的空回复、连接错误和坏数据接着试', async () => {
+  const empty = () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]')), hang = () => { throw new DOMException('网关超时', 'TimeoutError'); }, broken = () => stream('data: {"choices":[\n\n');
   const w = world([() => stream(say(no)), empty, broken, () => stream(sse({ error: { message: 'x' } })), hang, () => stream(say(story))], { clock: quick }), t = w.turn();
   same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '最后拿到正文');
   same(t.report.attempts.map(x => x.reason), ['explanation', 'empty', 'connection', 'connection', 'connection', 'received'], '每次原因');

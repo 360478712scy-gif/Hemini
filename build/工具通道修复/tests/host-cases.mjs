@@ -320,8 +320,8 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   const batch=await batchJob;
   const progress=await page.evaluate(()=>({frames:window.__bodyProbe.wait,first:window.__bodyProbe.firstText}));
   assert.equal(batch.channel.path,'tool');assert.equal(batch.channel.updates,1);
-  assert(progress.frames.length>=3 && progress.frames[0]!==progress.frames[1] && progress.frames[1]!==progress.frames[2],
-    '应显示真实帧数与秒表 '+JSON.stringify(progress));
+  assert(progress.frames.length>=3 && progress.frames.every(x=>x.includes('等待正文') && !x.includes('次回传')) && progress.frames[1]!==progress.frames[2],
+    '应显示等待状态与秒表 '+JSON.stringify(progress));
   assert.equal(progress.first,'已移除');
   assert.equal(await page.locator('[data-hemini-wait]').count(),0);
   assert(!/正在接收工具正文|次回传|hemini-wait/.test(JSON.stringify(saved())));

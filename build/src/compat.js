@@ -1,7 +1,7 @@
 // ── 角色卡自带美化的检查 ── 打开一张卡，先看它自己带了什么；和 Hemini 的哪一项撞了，就建议关哪一项，别的不动。
 // 只认有凭据的：真的会改对白样式的正则、真的会输出选项的格式要求……拿不准就不提。单纯的状态栏、立绘、变量更新不冲突。
 // 纯函数，方便单独测。card 是角色卡的 data，opt.regex 表示这张卡的正则有没有获准运行，opt.world 是它绑定的世界书条目
-function heminiCardCheck(card, { regex = true, world = [] } = {}) {
+function heminiCardCheck(card, { regex = true, world = [], evidence } = {}) {
   const out = { body: [], clock: [], options: [], slate: [], mind: [] }, add = (k, why, from) => { if (!out[k].some(x => x.why === why)) out[k].push({ why, from: String(from || '').replace(/\s+/g, ' ').trim().slice(0, 24) }); };
   if (!card || typeof card !== 'object') return out; const ext = card.extensions || {}, paint = s => /<(?:span|div|p|font|b|i|em|strong|section|article|table|details|style|html|body|img|mark|ruby|blockquote|h\d)[\s>]/i.test(s);
   const PLACE = /地点|位置|场所|location|place/i, TIME = /时间|时刻|日期|星期|time|date/i, SKY = /天气|气温|weather/i, labels = s => [TIME, PLACE, SKY].filter(r => r.test(s)).length;
@@ -19,12 +19,13 @@ function heminiCardCheck(card, { regex = true, world = [] } = {}) {
     if (drawn && kept && /(?:avatar|portrait|bubble|dialog(?:ue)?|speaker|chat-?box|头像|气泡|对话框)/i.test(rep) && !/StatusBar|status|状态/i.test(find + name)) add('body', 'bubble', name);
     if (/<\\?\/?\(?(?:options?|choices?|choose|branch(?:es)?|actions?|选项|分支|行动选项)\b|选项|分支|choice/i.test(find) && (drawn || /onclick|triggerSlash|send_textarea/i.test(rep))) add('options', 'regex', name);
     if (drawn && !/status|状态|StatusPlaceHolder/i.test(find) && (/<\\?\/?\(?(?:clock|time(?:bar)?|date(?:time)?|时间|日期|scene_?(?:time|info)|当前时间)\b/i.test(find) || labels(find) >= 2)) add('clock', 'regex', name);
-    if (drawn && /think|思维链|思考|\bcot\b/i.test(find)) add('slate', 'regex', name);
+    // 美化正则只会改变已生成内容的显示，不能据此关掉五栏。仅用于识别旧版误关。
+    if (evidence && drawn && /think|思维链|思考|\bcot\b/i.test(find)) evidence.slateStyle = true;
     if (drawn && /内心|心声|心理活动|inner_?(?:thought|voice)|<\\?\/?\(?os\b/i.test(find)) add('mind', 'regex', name);
   }
 
   // 二、输出要求：世界书和卡里写给模型的格式。要同时看到“要输出”和“格式长什么样”才算
-  const book = (Array.isArray(card.character_book?.entries) ? card.character_book.entries : []).filter(e => e && e.enabled !== false && !e.disable).concat(world.filter(e => e && !e.disable));
+  const book = (Array.isArray(card.character_book?.entries) ? card.character_book.entries : []).filter(e => e && e.enabled !== false && !e.disable).concat(world.filter(e => e && e.enabled !== false && !e.disable));
   const notes = [...book.map(e => [e.comment || e.name || e.keys?.[0] || '世界书条目', String(e.content || '')]), ['角色卡设定', [card.system_prompt, card.post_history_instructions, ext.depth_prompt?.prompt].filter(Boolean).join('\n')]];
   for (const [name, text] of notes) {
     if (!text || text.length > 60000) continue; const ask = /输出|格式|模板|必须|每次|每轮|每条|回复(?:的)?(?:末尾|开头|最后|结尾)|format|output|always/i.test(text); if (!ask) continue;
@@ -65,23 +66,49 @@ const heminiCompat = (() => {
     if (Object.keys(p).length || Object.keys(r).length) await adapter.save(env, p, {}, r); after(); return true;
   }
   async function restore(only) {
-    const h = heldOf(); if (!h) return; const env = await adapter.load(); if (!env?.isHemini || !env.canWritePrompts) return; const p = {}, r = {}, mine = only && new Set(only.flatMap(k => [...PARTS[k].prompts, ...Object.keys(PARTS[k].rx).map(rxOf)]));
-    for (const [id, v] of Object.entries(h.prompts)) if (!mine || mine.has(id)) { if (!!env.prompts[id] !== v) p[id] = v; delete h.prompts[id]; }
-    for (const [id, v] of Object.entries(h.rx)) if (!mine || mine.has(id)) { if (env.canWriteRegex && !!env.regexes[id] !== v) r[id] = v; delete h.rx[id]; }
-    hold(only ? h : null); if (Object.keys(p).length || Object.keys(r).length) await adapter.save(env, p, {}, r); after();
+    const h = heldOf(), preset = slot(), key = keyOf();
+    if (!h) return true;
+    const env = await adapter.load();
+    if (!env?.isHemini || !env.canWritePrompts || runtimeDisposed || slot() !== preset || keyOf() !== key || heldOf() !== h) return false;
+    const p = {}, r = {}, mine = only && new Set(only.flatMap(k => [...PARTS[k].prompts, ...Object.keys(PARTS[k].rx).map(rxOf)]));
+    const left = clone(h);
+    for (const [id, v] of Object.entries(h.prompts)) if (!mine || mine.has(id)) { if (!!env.prompts[id] !== v) p[id] = v; delete left.prompts[id]; }
+    for (const [id, v] of Object.entries(h.rx)) if (!mine || mine.has(id)) { if (env.canWriteRegex && !!env.regexes[id] !== v) r[id] = v; delete left.rx[id]; }
+    // 写入失败时仍能找回原先的设置。
+    if (Object.keys(p).length || Object.keys(r).length) await adapter.save(env, p, {}, r);
+    if (runtimeDisposed || slot() !== preset || heldOf() !== h) return false;
+    hold(only ? left : null); after(); return true;
   }
   const after = () => { keep(); for (const f of [() => nativeReasoningView.sync(), () => heminiChatCss.sync(), () => heminiCast.sync(), () => quickBar.sync()]) try { f(); } catch { } };
 
   // ── 看这张卡 ──
-  async function look() {
+  async function look(evidence) {
     const c = cardOf(); if (!c) return null; const data = c.data || c, ctx = st(); let world = []; const name = data.extensions?.world;
-    if (name && typeof ctx.loadWorldInfo === 'function') try { world = Object.values((await ctx.loadWorldInfo(name))?.entries || {}); } catch { }
-    return heminiCardCheck(data, { regex: !!ctx.extensionSettings?.character_allowed_regex?.includes(c.avatar), world });
+    evidence.bookKnown = !name;
+    if (name && typeof ctx.loadWorldInfo === 'function') try {
+      const book = await ctx.loadWorldInfo(name);
+      if (book?.entries && typeof book.entries === 'object') { world = Object.values(book.entries); evidence.bookKnown = true; }
+    } catch { }
+    return heminiCardCheck(data, { evidence, regex: !!ctx.extensionSettings?.character_allowed_regex?.includes(c.avatar), world });
   }
   async function visit() {
-    const key = keyOf(), b = box(), mine = heldOf(); if (mine && mine.key !== key) await restore(); found = null; if (!key || runtimeDisposed) return keep();
-    const env = await adapter.load(); if (!env?.isHemini || !env.canWritePrompts) return; const rec = b.cards[key]; if (rec?.off?.length && !heldOf()) await apply(rec.off.filter(k => PARTS[k]));
-    const seen = await look(); if (!seen || keyOf() !== key) return; found = seen; keep();
+    const key = keyOf(), b = box(), mine = heldOf(); if (mine && mine.key !== key && !(await restore())) return; found = null; if (!key || runtimeDisposed) return keep();
+    const preset = slot(), env = await adapter.load();
+    if (!env?.isHemini || !env.canWritePrompts || keyOf() !== key || slot() !== preset || runtimeDisposed) return;
+    const rec = b.cards[key], evidence = {};
+    const seen = await look(evidence);
+    if (!seen || keyOf() !== key || slot() !== preset || runtimeDisposed) return;
+    // 旧版会把只有样式的卡记成永久暂停五栏。只撤回兼容检查代管的开关，不强开玩家的原设置。
+    if (rec?.off?.includes('slate') && !rec.slateChosen && evidence.slateStyle && evidence.bookKnown && !seen.slate.length) {
+      if (heldOf()?.key === key && !(await restore(['slate']))) return;
+      rec.off = rec.off.filter(k => k !== 'slate');
+      rec.asked = (rec.asked || []).filter(k => k !== 'slate');
+      keep();
+    }
+    if (keyOf() !== key || slot() !== preset || runtimeDisposed) return;
+    if (rec?.off?.length && !heldOf()) await apply(rec.off.filter(k => PARTS[k]));
+    if (keyOf() !== key || slot() !== preset || runtimeDisposed) return;
+    found = seen; keep();
     const parts = ORDER.filter(k => seen[k].length && !(rec?.asked || []).includes(k) && isOn(k, env)); if (parts.length) wait(key, parts);
   }
   const go = () => { busy = (busy || Promise.resolve()).then(visit).catch(err => console.warn('Hemini 兼容检查', err)); return busy; };
@@ -100,12 +127,14 @@ const heminiCompat = (() => {
     dlg = D.createElement('dialog'); dlg.className = 'confirm-dlg compat'; dlg.setAttribute('aria-labelledby', 'hm-compat');
     const why = k => { const x = found?.[k]?.[0]; return x ? T.why[k + '.' + x.why].replace('{name}', x.from) : ''; };
     dlg.innerHTML = '<div class="dialogue"><header><h2 id="hm-compat">' + esc(T.title) + '</h2><p class="confirm-copy">' + esc(T.lead.replace('{card}', who)) + '</p></header><div class="detail">' +
-      parts.map(k => '<button type="button" class="cp-r" role="checkbox" aria-checked="true" data-k="' + k + '"><i aria-hidden="true"></i><b>' + esc(T.part[k]) + '</b><span>' + esc(why(k)) + '</span></button>').join('') + '</div>' +
+      parts.map(k => '<button type="button" class="cp-r" role="checkbox" aria-checked="' + (k !== 'slate') + '" data-k="' + k + '"><i aria-hidden="true"></i><b>' + esc(T.part[k]) + '</b><span>' + esc(why(k)) + '</span></button>').join('') + '</div>' +
       '<footer class="modal-foot"><button type="button" class="verdict yes" data-a="off"><i></i>' + esc(T.off) + '</button><button type="button" class="verdict no" data-a="keep"><i></i>' + esc(T.keep) + '</button></footer><p class="cp-n">' + esc(T.note) + '</p></div>';
     root.append(css, dlg); heminiLayer().append(host); const picked = () => [...dlg.querySelectorAll('.cp-r[aria-checked=true]')].map(b => b.dataset.k);
-    const done = async off => { if (!dlg) return; const list = off ? picked() : [], h = host, d = dlg; host = dlg = null; if (d.open) { heminiForm.unsheet(d); d.close(); } h.remove(); const b = box(), rec = b.cards[key] ||= { off: [], asked: [] }; rec.asked = [...new Set([...rec.asked, ...parts])]; rec.off = [...new Set([...rec.off, ...list])]; rec.at = Date.now(); keep(); if (list.length && keyOf() === key) { try { await apply(list); W.toastr?.success(T.done.replace('{parts}', list.map(k => T.part[k]).join('、')), 'Hemini'); } catch (err) { console.warn('Hemini 兼容检查', err); W.toastr?.warning(T.failed, 'Hemini'); } } };
+    const done = async off => { if (!dlg) return; const list = off ? picked() : [], h = host, d = dlg; host = dlg = null; if (d.open) { heminiForm.unsheet(d); d.close(); } h.remove(); const b = box(), rec = b.cards[key] ||= { off: [], asked: [] }; rec.asked = [...new Set([...rec.asked, ...parts])]; rec.off = [...new Set([...rec.off, ...list])]; if (list.includes('slate')) rec.slateChosen = true; rec.at = Date.now(); keep(); if (list.length && keyOf() === key) { try { await apply(list); W.toastr?.success(T.done.replace('{parts}', list.map(k => T.part[k]).join('、')), 'Hemini'); } catch (err) { console.warn('Hemini 兼容检查', err); W.toastr?.warning(T.failed, 'Hemini'); } } };
     dlg.addEventListener('cancel', e => { e.preventDefault(); done(false); }); dlg.addEventListener('click', e => { const r = e.target.closest('.cp-r'), a = e.target.closest('[data-a]'); if (r) { r.setAttribute('aria-checked', String(r.getAttribute('aria-checked') !== 'true')); heminiSound.play('pick'); const n = picked().length; dlg.querySelector('[data-a=off]').disabled = !n; } else if (a) done(a.dataset.a === 'off'); });
-    heminiSound.play('window'); heminiForm.sheet(dlg); dlg.querySelector('.yes').focus({ preventScroll: true });
+    const any = !!picked().length;
+    dlg.querySelector('[data-a=off]').disabled = !any;
+    heminiSound.play('window'); heminiForm.sheet(dlg); dlg.querySelector(any ? '.yes' : '.no').focus({ preventScroll: true });
   }
 
   // 面板里手动改过的，以玩家为准：以后打开这张卡不再替他关
@@ -122,7 +151,7 @@ const heminiCompat = (() => {
   // 比对“用的是哪份方案”时，把替这张卡关掉的那几项还原再比，免得显示成“已修改”
   function plain(s) { const h = heldOf(); return h ? { ...s, prompts: { ...s.prompts, ...h.prompts }, regexes: { ...s.regexes, ...h.rx } } : s; }
   // 面板里撤销一步时，连同“替这张卡关了什么”一起退回去
-  const save = () => { const key = keyOf(), h = heldOf(), rec = box().cards[key]; return clone({ slot: slot(), key, held: h?.key === key ? h : null, rec: rec ? { off: rec.off || [], asked: rec.asked || [] } : null }); };
+  const save = () => { const key = keyOf(), h = heldOf(), rec = box().cards[key]; return clone({ slot: slot(), key, held: h?.key === key ? h : null, rec: rec ? { off: rec.off || [], asked: rec.asked || [], slateChosen: !!rec.slateChosen } : null }); };
   function load(v) { if (!v || v.slot !== slot() || v.key !== keyOf() || !v.key) return; const b = box(), h = heldOf(); if (v.held || h?.key === v.key) hold(v.held && clone(v.held)); if (v.rec) b.cards[v.key] = { ...b.cards[v.key], ...clone(v.rec) }; keep(); }
   const state = () => { const key = keyOf(), off = box().cards[key]?.off || [], now = found; return { card: cardOf()?.name || '', off: [...off], hits: now ? ORDER.filter(k => now[k].length) : null }; };
   async function recheck() { const key = keyOf(); if (!key) return null; const rec = box().cards[key]; if (rec) rec.asked = [...(rec.off || [])]; await go(); return state(); }

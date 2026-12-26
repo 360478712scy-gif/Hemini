@@ -57,24 +57,36 @@ const HeminiToolBody = (() => {
     },
   });
 
-  // ST 1.19 对自定义渠道只给白名单模型透传顶层 reasoning_effort。
-  // 只把 PG Gemini 的手选档位写到本轮空白的自定义请求体。已有配置、自动档和其余模型保持原样。
-  function forwardEffort(settings, data, report) {
+  // ST 的自定义接口只给部分模型透传顶层强度。PG 手选档位放进本轮的参数副本。
+  function forwardEffort(settings, data, report, merge = false) {
     if (data.chat_completion_source !== 'custom' || !heminiPgBaseModel(data.model)) return;
     const selected = settings.reasoning_effort;
     if (!['min', 'low', 'medium', 'high', 'max'].includes(selected)) return;
     const resolved = selected === 'min' ? 'minimal' : selected === 'max' ? 'high' : selected;
     if (data.reasoning_effort !== (selected === 'min' ? 'low' : resolved) ||
-        String(data.custom_include_body ?? '').trim() || String(data.custom_exclude_body ?? '').trim() ||
         !Object.getOwnPropertyDescriptor(data, 'custom_include_body')?.writable) return;
     try {
-      data.custom_include_body = 'reasoning_effort: ' + resolved;
+      const inc = String(data.custom_include_body ?? '').trim(), exc = String(data.custom_exclude_body ?? '').trim();
+      if (!merge && (inc || exc)) return;
+      const parse = W.SillyTavern?.libs?.yaml?.parse || JSON.parse;
+      const effortKey = k => /^(?:reasoning(?:_effort|Effort)?|thinking(?:Config|_config|_budget|_level)?|generationConfig|generation_config)$/i.test(k);
+      if (exc) {
+        const value = parse(exc);
+        const fields = Array.isArray(value) ? value : typeof value === 'string' ? [value] : Object.keys(value);
+        if (fields.some(effortKey)) return;
+      }
+      if (inc) {
+        const value = parse(inc);
+        const parts = Array.isArray(value) ? value : [value];
+        if (parts.some(v => !v || typeof v !== 'object' || Array.isArray(v) || Object.keys(v).some(effortKey))) return;
+        const field = {reasoning_effort:resolved};
+        data.custom_include_body = JSON.stringify(Array.isArray(value) ? [...value,field] : {...value,...field});
+      } else data.custom_include_body = 'reasoning_effort: ' + resolved;
       report.effort = resolved;
       report.notes.push('已附上思考强度：' + resolved + '。实际用量由渠道决定。');
-    } catch { /* 自定义参数只读时保留酒馆设置，不妨碍正文。 */ }
+    } catch { /* 自定义参数无法解析或只读时保留原设置。 */ }
   }
 
-  // ST 已合并同一次工具调用的增量。只扫描新增字符，不猜测不完整的转义。
   // 只读取根对象的字符串 game_content。别的字段、字符串中的同名键和嵌套对象不显示。
   function reader(start = 0, segmented = false) {
     let cut = -1;
@@ -382,6 +394,9 @@ const HeminiToolBody = (() => {
               }
             }
             // 用量可单独出现在最后一帧。与原生解析器返回的同一工具数组配对后再交给本轮。
+            // 仅记本段有没有思考数据，不保存内容。
+            frame.reasoning = !!(c?.delta?.reasoning_content || c?.delta?.reasoning ||
+              parsed?.delta?.thinking || candidate?.content?.parts?.some?.(p=>p?.thought));
             ends.set(toolCalls, frame);
             frame.usage = parsed?.usage || parsed?.usageMetadata;
           }
@@ -416,6 +431,16 @@ const HeminiToolBody = (() => {
   async function* convert(source, turn, otherNames, signal, clearWait, manager, data) {
     const status = turn.report.channel;
     const foreignSlots = new Map(), pendingCalls = new Map();
+    // 仍逐段解码。只有酒馆拿到的结果连续为空时，合并重复的界面通知。
+    let emptyTicks = 0, lastTick = 0;
+    function emptyTick(frame) {
+      if (frame.logprobs != null || frame.swipes?.length || frame.toolCalls?.length > 1 ||
+          Object.keys(frame).some(k => !['text','state','swipes','toolCalls','logprobs'].includes(k))) return false;
+      const s = frame.state;
+      return !s || (!s.reasoning && !s.images?.length && !s.signature &&
+        !Object.keys(s.toolSignatures || {}).length &&
+        Object.keys(s).every(k => ['reasoning','images','signature','toolSignatures'].includes(k)));
+    }
     function collect(deltas) {
       for (const [i,d] of deltas.entries()) {
         const f=d?.function, index=Number.isInteger(d?.index) && d.index>=0 ? d.index : i;
@@ -510,6 +535,19 @@ const HeminiToolBody = (() => {
         story = nextStory;
         const text = !story ? plain : !plain.trim() || story.startsWith(plain) ? story
           : plain.startsWith(story) ? plain : plain + '\n' + story;
+        if (text && typeof heminiWire!=='undefined') heminiWire.progress?.(turn,text);
+        if (status.compat && !text && !status.updates && !external && !unexpected) {
+          if (states.length) status.waitingFor = 'body';
+          else if (parsed?.reasoning || frame.state?.reasoning) status.waitingFor = 'reasoning';
+          if (!parsed?.reason && !parsed?.usage && emptyTick(frame)) {
+            const now = Date.now();
+            if (++emptyTicks > 2 && now - lastTick < 500) {
+              status.coalesced = (status.coalesced || 0) + 1;
+              continue;
+            }
+            lastTick = now;
+          } else emptyTicks = 0;
+        } else emptyTicks = 0;
         yield { ...frame, text, toolCalls: others.length ? [others] : [] };
       }
       if (signal.aborted || turn.result.stopped) { status.path = 'stopped'; return; }
@@ -522,7 +560,10 @@ const HeminiToolBody = (() => {
         turn.report.notes.push('正文中的引号、换行或转义格式有误，已按原字符读取。');
       }
       const complete = hasSlots && resolved(states.map(s=>({body:s.body,complete:s.dec.complete})));
-      if ((hasSlots && !complete) || (!hasSlots && !external && !plain.trim())) {
+      if (!hasSlots && !external && !unexpected && !plain.trim() && turn.result.upstream==='stop') {
+        status.emptyStop=true;
+        turn.result.bodyPresent=false;
+      } else if ((hasSlots && !complete) || (!hasSlots && !external && !plain.trim())) {
         status.incomplete = true;
         turn.result.failed = true;
         turn.report.notes.push(story || plain.trim() ? '工具回包不完整，已保留收到的文字。' : '没有收到可用的工具正文。');
@@ -733,11 +774,21 @@ const HeminiToolBody = (() => {
       .trim();
   }
 
-  function extractFormatChecklist(systemText, hasCardContent) {
+  // 卡片前端的模板可能有几千字，或位于历史之前。末尾只提示执行本轮触发的规则。
+  function wantsInterface(text) {
+    if (!text.includes('智能前端')) return false;
+    const clauses = text.match(/[^。！？；\n]{0,64}智能前端[^。！？；\n]{0,64}/g) || [];
+    return clauses.some(s => /输出|生成|展示|渲染|附上|插入|附带|追加|制作|显示/.test(s) &&
+      !/禁止|不得|不必|无需|不再|不需要|不要|请勿|不(?:输出|生成|显示|渲染)|禁用|关闭|停用/.test(s));
+  }
+
+  function extractFormatChecklist(systemText, hasCardContent, cardInterface) {
     const items = [];
     if (/<(?:slate_cot|cot_full_mode)\b/i.test(systemText)) {
-      items.push('game_content 开头仍须完整写出闭合的 <think>...</think> 五栏思维链（think_nya 仅用于工具通道内部，不替代正文内的 <think>）');
+      items.push('game_content 开头用 <think> 分行写【局势】【因果】【黑箱】【活人】【镜头】五栏，以 </think> 闭合，再接正文');
     }
+    const words = typeof HeminiWords !== 'undefined' && HeminiWords.reminder?.(systemText);
+    if (words) items.push(words);
     if (/<bilingual_\w+\b/i.test(systemText)) items.push('<lang_draft lang="...">...</lang_draft>');
     if (/<scene_clock_rule\b/i.test(systemText)) items.push('<clock>时刻｜日期｜地点｜天气</clock>');
     if (/<speaker_mark\b/i.test(systemText)) items.push('对白段首 <say 角色名 性别/>');
@@ -746,6 +797,7 @@ const HeminiToolBody = (() => {
     if (/<inner_mind_inline\b/i.test(systemText)) items.push('<mind>角色名 | 内容</mind>');
     if (/<guided_options_rule\b/i.test(systemText)) items.push('<options><option>...</option></options>');
     if (/<mvu_force_output\b/i.test(systemText)) items.push('角色卡变量更新与状态栏同步块');
+    if (cardInterface) items.push('按角色卡的触发条件、位置和模板完成本轮智能前端');
     if (hasCardContent) {
       items.push('角色卡与世界书约定的结构标签按原文标签名与位置输出；原文未要求或明确排除的标签不额外添加');
     }
@@ -904,7 +956,7 @@ const HeminiToolBody = (() => {
     const sysItems = [];
     const userItems = [];
     let echoGuard = '';
-    let hasCardContent = false;
+    let hasCardContent = false, cardInterface = false;
     for (let i = 0; i < raw.length; i++) {
       const m = raw[i];
       if (!m || m.role !== 'system') continue;
@@ -916,6 +968,7 @@ const HeminiToolBody = (() => {
       }
       const cleaned = stripHeminiBlocks(t);
       if (cleaned) hasCardContent = true;
+      if (!cardInterface && cleaned && wantsInterface(cleaned)) cardInterface = true;
       if (includeSystemTail && playerAnchor >= 0 && i > playerAnchor && cleaned) {
         for (const part of splitDirectiveChunks(cleaned)) {
           if (isEligibleFormatChunk(part, SYSTEM_CHUNK_MAX)) sysItems.push({ idx: i, text: part });
@@ -932,7 +985,7 @@ const HeminiToolBody = (() => {
       ? pickTailContiguous(sysItems, sysBudget)
       : { text: '', used: 0, overflow: [] };
     const liveDirectives = [sysPick.text, userPick.text].filter(Boolean).join('\n\n');
-    return { liveDirectives, echoGuard, hasCardContent, userOverflow: userPick.overflow };
+    return { liveDirectives, echoGuard, hasCardContent, cardInterface, userOverflow: userPick.overflow };
   }
 
   function isPureTrailingTable(t) {
@@ -1091,7 +1144,7 @@ const HeminiToolBody = (() => {
       .filter(t => t && !isEchoRadarMsg(t))
       .join('\n\n');
     const playerAnchor = hasPlayer ? raw.lastIndexOf(conv.at(-1)) : -1;
-    const { liveDirectives, echoGuard, hasCardContent, userOverflow } = extractLiveDirectives(
+    const { liveDirectives, echoGuard, hasCardContent, cardInterface, userOverflow } = extractLiveDirectives(
       raw, extraDirectiveItems, playerAnchor, Boolean(opts.includeSystemTail)
     );
     if (userOverflow.length) extraWorldItems.push(...userOverflow);
@@ -1099,7 +1152,11 @@ const HeminiToolBody = (() => {
       .sort((a, b) => a.idx - b.idx)
       .map(x => x.text)
       .join('\n\n');
-    const formatChecklist = extractFormatChecklist(systemText, hasCardContent);
+    // 带 name 等字段的系统消息仍留在原位，只在核对本轮格式时计入。
+    const formatSource = raw.some(m => m.role === 'system' && !plain(m) && typeof m.content === 'string')
+      ? raw.filter(m => m.role === 'system' && typeof m.content === 'string' && !isEchoRadarMsg(m.content)).map(m => m.content).join('\n\n')
+      : systemText;
+    const formatChecklist = extractFormatChecklist(formatSource, hasCardContent, cardInterface);
 
     const nowUser = hasPlayer ? conv.pop().content : undefined;
     // 工具调用在回执前面。历史必须是“角色发言 → 接下来的玩家发言”，
@@ -1154,6 +1211,8 @@ const HeminiToolBody = (() => {
       { role: 'tool', tool_call_id: initId, name: context, content: fullContextPayload },
     ];
 
+    // 保留最后一次完整说明。更早的历史工具只留省略标记，避免每楼叠加相同说明。
+    const lastStory=pairs.findLastIndex(p=>p.ai!==undefined);
     pairs.forEach((p, i) => {
       if (p.native) { built.push(p.native); return; }
       if (p.incomplete) {
@@ -1164,7 +1223,7 @@ const HeminiToolBody = (() => {
       }
       const id = fresh(`call_hist_${String(i + 1).padStart(2, '0')}`);
       const args = {
-        think_nya: '[REDACTED: 历史轮次思考已由前端折叠省略；本轮调用 soliumbra_reply 时严禁省略 think_nya 或照抄 REDACTED，必须写出完整新鲜的思考。]',
+        think_nya: i!==lastStory ? '[REDACTED]' : '[REDACTED: 历史轮次思考已由前端折叠省略；本轮调用 soliumbra_reply 时严禁省略 think_nya 或照抄 REDACTED，必须写出完整新鲜的思考。]',
         game_content: p.ai || '',
       };
       built.push({
@@ -1320,6 +1379,11 @@ const HeminiToolBody = (() => {
     }
     function mainPayload(payload,job) {
       connectionTools(payload);
+      // 统一在插件合并完后补齐，尊重连接明写的强度和排除项。
+      if (job.config.forwardEffort && !job.effortInjected) {
+        forwardEffort(job.ctx.chatCompletionSettings,payload,job.turn.report,true);
+        job.snap.effort=job.turn.report.effort || '';
+      }
       if (Array.isArray(payload.functions)) {
         const ids=new Set(payload.tools.map(t=>t.function?.name));
         for (const fn of payload.functions) if (fn?.name && !ids.has(fn.name)) {
@@ -1454,7 +1518,10 @@ const HeminiToolBody = (() => {
           turn.report.notes.push('工具回包不完整，已保留收到的文字。');
         }
         if (state.path!=='tool') state.path=state.external ? 'external' : 'text';
-        if (!text && !state.external && state.path!=='tool') state.incomplete=turn.result.failed=true;
+        if (!text && !state.external && state.path!=='tool') {
+          if (turn.result.upstream==='stop') { state.emptyStop=true; turn.result.bodyPresent=false; }
+          else state.incomplete=turn.result.failed=true;
+        }
         return tail;
       }
       function delta(c,index,final=!!c.finish_reason) {
@@ -1505,7 +1572,10 @@ const HeminiToolBody = (() => {
           if (Array.isArray(d.content)) d.content.push({type:'text',text:part});
           else d.content=(d.content || '')+part;
           s.sent=body;
-          if (!index) state.updates++;
+          if (!index) {
+            state.updates++;
+            if (typeof heminiWire!=='undefined') heminiWire.progress?.(turn,body);
+          }
         }
         if (!s.external && c.finish_reason==='tool_calls')
           c.finish_reason=resolved(s.replies.map(x=>({body:x.body,complete:x.dec.complete}))) ? 'stop' : null;
@@ -1575,6 +1645,66 @@ const HeminiToolBody = (() => {
       const headers=new W.Headers(r.headers);
       for (const k of ['content-length','content-encoding','transfer-encoding']) headers.delete(k);
       return new W.Response(transform.readable,{status:r.status,statusText:r.statusText,headers});
+    }
+
+    // 少数中转在流式请求里只给一个完整 message，或直接返回整包 JSON。
+    // 酒馆只读 data 事件里的 delta。识别出正常增量后，后续字节原样转交。
+    function streamEnvelope(res, status) {
+      if (!res.body || !W.TransformStream) return res;
+      const dec=new TextDecoder(), enc=new TextEncoder();
+      let probing=true, started=false, json=false, separator=0, pieces=[];
+      function emit(c) {
+        const bytes=pieces; pieces=[]; separator=0;
+        const raw=bytes.map(x=>dec.decode(x,{stream:true})).join('')+dec.decode();
+        const line=json ? null : raw.match(/^data:([^\r\n]*)/m);
+        const data=json ? raw : line?.[1]?.trim();
+        if (data && (json || data.includes('"message"') || data.includes('"choices"'))) {
+          let j;
+          try { j=JSON.parse(data); } catch {}
+          const list=j?.choices;
+          const whole=Array.isArray(list) && list.length && list.every(x=>x?.message && !x.delta && typeof x.message==='object');
+          if (whole) j.choices=list.map(({message,...rest},i)=>({...rest,index:rest.index ?? i,delta:message}));
+          if (whole || (json && (list || j?.candidates || j?.error))) {
+            status.envelope=json ? 'json' : 'message';
+            const event='data: '+JSON.stringify(j);
+            c.enqueue(enc.encode(json ? event+'\n\ndata: [DONE]\n\n' : raw.replace(line[0],()=>event).replace(/(?:\r?\n)*$/, '\n\n')));
+            probing=false;
+            return;
+          }
+          if (Array.isArray(list) && list.some(x=>x?.finish_reason || x?.delta?.content || x?.delta?.tool_calls?.length || x?.delta?.function_call))
+            probing=false;
+        } else if (data) probing=false;
+        for (const piece of bytes) c.enqueue(piece);
+      }
+      const stream=res.body.pipeThrough(new W.TransformStream({
+        transform(chunk,c) {
+          if (!probing) return c.enqueue(chunk);
+          let start=0;
+          for (let i=0; !json && i<chunk.length; ++i) {
+            const b=chunk[i];
+            if (!started && b>32 && b<128) {
+              started=true;
+              if (b===123) { json=true; break; }
+            }
+            if (b===10) ++separator;
+            else if (b!==13) separator=0;
+            if (separator<2) continue;
+            pieces.push(chunk.subarray(start,i+1));
+            emit(c);
+            start=i+1;
+            if (!probing) break;
+          }
+          if (start<chunk.length) {
+            const rest=chunk.subarray(start);
+            if (probing) pieces.push(rest);
+            else c.enqueue(rest);
+          }
+        },
+        flush(c) { if (pieces.length) emit(c); }
+      }));
+      const headers=new W.Headers(res.headers);
+      for (const k of ['content-length','content-encoding','transfer-encoding']) headers.delete(k);
+      return new W.Response(stream,{status:res.status,statusText:res.statusText,headers});
     }
 
     async function finish(r, job, signal) {
@@ -1674,7 +1804,8 @@ const HeminiToolBody = (() => {
             if (choice) body.tool_choice=choice;
             actual={...opts,body:JSON.stringify(body)};
           }
-          const res=await send(url,actual);
+          const res=await send(url,actual,job.main ? job.turn : undefined);
+          if (res.ok && payload.stream && !opts.signal?.aborted) return streamEnvelope(res,job.turn.report.channel);
           if (![400,422].includes(res.status) || opts.signal?.aborted || !current(job.turn)) return res;
           let details;
           try { details=errorFields(await res.clone().text()); } catch { return res; }
@@ -1833,7 +1964,7 @@ const HeminiToolBody = (() => {
       const {messages,form}=layers(ctx,data,turn,draft,config,contextName);
       const tools=[...others,...definitions(contextName)];
       const rawMessagesJson=JSON.stringify(data.messages);
-      const job={turn,data,main,ctx,draft,config,contextName,pin:!!config.lightRoute,at:Date.now(),body:JSON.stringify(data),rawMessagesJson,
+      const job={turn,data,main,ctx,draft,config,snap,contextName,pin:!!config.lightRoute,at:Date.now(),body:JSON.stringify(data),rawMessagesJson,
         post:data.custom_prompt_post_processing || '',stream:data.stream,effortInjected:false,messages,tools,
         shared,originalTools:JSON.stringify([data.tools,data.tool_choice]),
         signal:data.stream ? ctx.streamingProcessor?.abortController?.signal : null};

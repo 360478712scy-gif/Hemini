@@ -426,7 +426,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         const stream=new NativeStream();
         second=async()=>{
           if(calls===1){
-            elapse(300000-remaining);
+            elapse(150000-remaining);
             answerAgain(zh);
             ctx.streamingProcessor=stream;
             return;
@@ -465,7 +465,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
             } else if (mode === 'empty') {
               for (let n=0;n<50;n++) yield {text:'',toolCalls:[]};
             }
-            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(300000);
+            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(150000);
           };
           await st.generate();
           if (['slow','late'].includes(mode)) {
@@ -482,7 +482,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
           fire('TOOL_CALLS_PERFORMED');
           check(latest().result.classification === 'tool' && state().ledgerSize === 0, '真实其他工具被执行时撤回成功账本');
         } else if (mode === 'silent' || mode === 'empty') {
-          check(stops === 1 && latest().retryWait === 300, '工具自动重抽始终有绝对上限 ' + mode);
+          check(stops === 1 && latest().retryWait === 150, '工具自动重抽始终有绝对上限 ' + mode);
         } else check(!stops,'手动停止和切聊不再代替玩家点停 ' + mode);
       }
     }

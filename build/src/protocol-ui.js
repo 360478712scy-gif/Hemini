@@ -119,7 +119,7 @@ function createProtocolUI(semantic) {
   function brief() {
     const { records, config: c, connected } = api.snapshot(), r = records[0], old = oldScriptNotice();
     const off = c.mode === 'off';
-    const bad = ['length_limit', 'transport_error', 'retry_timeout', 'provider_blocked', 'possible_refusal', 'empty', 'malformed_output', 'render_loss'].includes(r?.result?.classification);
+    const bad = ['length_limit', 'transport_error', 'wait_timeout', 'retry_timeout', 'provider_blocked', 'possible_refusal', 'empty', 'malformed_output', 'render_loss'].includes(r?.result?.classification);
     return {
       mode: c.mode, config: c, connected, notice: old, has: !!r, bad,
       title: old ? '旧版脚本还在运行' : !connected || off ? '使用酒馆默认方式发送' : r ? label(r) : '暂无记录',
@@ -182,7 +182,7 @@ function createProtocolUI(semantic) {
     const uncertain = o.classification==='possible_refusal' && !serviceLabel(o);
     const ended = HeminiResponse.completion(o,r.channel)==='stop';
     const partial = r.channel?.incomplete && !o.stopped && ['unknown','tool','stop'].includes(o.upstream);
-    const endText = partial ? (r.channel.path==='error' ? '流式传输或解析中断' : '工具回包不完整') :
+    const endText = r.channel?.emptyStop && ended ? '接口正常结束，但没返回正文' : partial ? (r.channel.path==='error' ? '流式传输或解析中断' : '工具回包不完整') :
       !ended ? reasons[o.upstream] : serviceLabel(o) ? '仅收到服务提示，未收到正文' :
       uncertain ? '服务已结束回复，请核对原文' : o.upstream==='tool' ? '工具已回传完整数据' : reasons[o.upstream];
     const retryText = uncertain && r.retry==='received' ? '疑似拒答，已保留原回复' : retryLabels[r.retry];
@@ -192,6 +192,7 @@ function createProtocolUI(semantic) {
     const result = o.classification === 'missing_optional' ? '缺少' + o.missing.map(k => part[k] || k).join('、') : label(r);
     return '<div class="p-status"><h3>' + esc(result) + '</h3>' + (['received', 'complete', 'empty'].includes(o.classification) ? '' : flag) + '</div>' +
       group(channelName(r), r.effort ? '已附上思考强度 ' + r.effort : '') +
+      (o.slateMissing && o.ended && !o.stopped && !o.failed ? note('本轮已发送五栏要求，回复中没有完整的五栏。') : '') +
       (o.variableBlock || o.variableRecord ? group(
         o.variableBlock === 'incomplete' ? 'MVU · 变量块未闭合' : o.variableBlock ? 'MVU · 已收到变量块' : 'MVU',
         o.variableRecord ? '本候选已有变量记录' : '暂未看到本候选的变量记录') : '') +
@@ -218,6 +219,9 @@ function createProtocolUI(semantic) {
       delivery(r) +
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
+      (r.channel?.envelope ? group('已还原整包回复',r.channel.envelope==='json' ? '接口直接返回了整包 JSON' : '流式连接收到了一条完整消息') : '') +
+      (r.channel?.coalesced ? group('已合并 ' + r.channel.coalesced + ' 次空白刷新',
+        '共收到 ' + r.channel.frames + ' 段数据') : '') +
       (r.retry ? field('拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
         (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryText) :
         r.retrySkip ? field('拒答重试', r.retrySkip) :

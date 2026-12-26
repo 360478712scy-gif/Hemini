@@ -34,8 +34,8 @@ function restoreEffort(d = draft) {
 }
 
 // 篇幅
-const wordCap = (d = draft) => HeminiWords.ceiling(d.params?.openai_max_tokens ?? adapter.getST()?.chatCompletionSettings?.openai_max_tokens);
-const wordStatus = (d = draft) => HeminiWords.inspect(d.words, wordCap(d));
+const wordCap = () => HeminiWords.ceiling();
+const wordStatus = (d = draft) => HeminiWords.inspect(d.words, wordCap());
 const WORD_SIZES = [['short', '短', 700, 1100], ['mid', '适中', 1700, 2400], ['long', '长', 3000, 3800]];
 function wordRangeUnavailable() {
   const id = HeminiWords.id;
@@ -54,6 +54,10 @@ function wordRow(lock) {
   const flip = toggleSwitch('prompt|' + id, on, titleOf('words'), lock);
   if (!on || blocked) return row('words', flip, { desc: on ? blocked : '当前不限制长度，由模型决定。' });
   const info = wordStatus(), cap = wordCap(), lo = Number(draft.words.min), hi = Number(draft.words.max);
+  const output = draft.params?.openai_max_tokens ?? adapter.getST()?.chatCompletionSettings?.openai_max_tokens;
+  const lengthHint = hi > HeminiWords.ceiling(output) ?
+    '当前上限 ' + Number(output).toLocaleString('zh-CN') + ' Token，可能写不完。可在生成设置中提高最大输出长度。' :
+    '最多可填 ' + cap.toLocaleString('zh-CN') + ' 字。';
   // 在提示词管理里手改过的：照样给出几档，选了就改由面板控制
   const mine = draft.own, size = mine ? '' : WORD_SIZES.find(([, , a, b]) => a === lo && b === hi)?.[0] || 'own';
   const own = !mine && (size === 'own' || ui.folds.has('words')), linked = draft.words.gap != null;
@@ -64,7 +68,7 @@ function wordRow(lock) {
     '" aria-describedby="word-hint" value="' + esc(draft.words[key]) + '" aria-invalid="' + (!!info.error && info.field === key) + '"' + (lock ? ' disabled' : '') + '><span>字</span></label>';
   return '<div class="set-row stack flip" data-setting="words">' + copyOf('words') + '<span class="corner">' + flip + '</span><div class="pick"><div class="sizes" role="radiogroup" aria-label="' + esc(titleOf('words')) + '">' + chips + '</div>' +
     (mine ? '<p class="picked">当前使用在提示词管理中修改过的内容。选择任意一档后改由面板控制，可点击「撤销」还原。</p>' : own ? '<div class="word-range"><div class="word-fields">' + field('min', '下限') + '<i aria-hidden="true">到</i>' + field('max', '上限') + '</div>' +
-      '<p id="word-hint" role="status" class="picked' + (info.error ? ' bad' : '') + '">' + esc(info.error || '目标约 ' + Math.round((lo + hi) / 2 / 10) * 10 + ' 字。当前最大输出长度下，最多可填 ' + cap.toLocaleString('zh-CN') + '。') + '</p>' +
+      '<p id="word-hint" role="status" class="picked' + (info.error ? ' bad' : '') + '">' + esc(info.error || '目标约 ' + Math.round((lo + hi) / 2 / 10) * 10 + ' 字。' + lengthHint) + '</p>' +
       '<div class="row-acts"><button type="button" class="tick" role="checkbox" data-act="wordLink" aria-checked="' + linked + '"' + (lock || (!linked && info.error) ? ' disabled' : '') + '>上下限联动</button></div></div>' : '<p class="picked">每条回复 ' + lo.toLocaleString('zh-CN') + ' 到 ' + hi.toLocaleString('zh-CN') + ' 字，手机阅读约 ' + Math.max(1, Math.round((lo + hi) / 800)) + ' 屏。</p>') +
     '</div></div>';
 }

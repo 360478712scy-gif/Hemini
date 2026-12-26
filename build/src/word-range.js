@@ -8,7 +8,7 @@ const HeminiWords = (() => {
     const n = Number(text.replaceAll(',',''));
     return valid(n) ? n : NaN;
   };
-  // 这是输入预算，不是分词器。不同模型、附带格式和推理会改变实际可用字数。
+  // Token 换算只用于提示和归档估算，实际可写字数按模型、语言和附带格式变化。
   // 24,000 字的一卷还要容纳同轮发言与标记。只约束输入目标，不截取已生成的回复。
   const ceiling = output => {
     const n = Number(output);
@@ -66,9 +66,17 @@ const HeminiWords = (() => {
   function render(min=defaults.wordMin,max=defaults.wordMax,own=false) {
     const fmt = n => n.toLocaleString('en-US');
     const target = targetFor(min,max);
+    if (own) {
+      const parts = Math.round(target / 1200);
+      const plan = min >= 5000 ? '安排篇幅时，可按约 ' + parts + ' 组、每组约 ' +
+        fmt(Math.round(target / parts / 50) * 50) + ' 字分配笔墨，连贯写成一篇。' : '';
+      return `【单轮正文字数】
+- 玩家设置的纯小说正文目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。
+- 本轮写满 ${fmt(min)} 字再收束，临近 ${fmt(max)} 字在自然交互节点收笔。${plan}按当前节奏展开人物的动作、感受、环境变化与对话，关键选择留给玩家。`;
+    }
     return `【单轮正文字数】
 - 仅计纯小说正文（不含思维链、时间栏、头像标记、选项与卡片变量/状态块），目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，正常交互尽量写足至区间内，不草草千字以内收场；临近 ${fmt(max)} 字在自然交互节点收笔。
-- 篇幅用在实处：把字数给足当下这一拍的人物动作细节、神态反应、环境动静与在场各方有来有往的对白交锋（不靠替主角抢话或硬塞路人凑字）；仅当开启【极慢】推进或玩家只发寥寥几字极简输入时，宁短勿水，${own ? '篇幅可靠近下限' : '篇幅可自然低于下限'}。`;
+- 篇幅用在实处：把字数给足当下这一拍的人物动作细节、神态反应、环境动静与在场各方有来有往的对白交锋（不靠替主角抢话或硬塞路人凑字）；仅当开启【极慢】推进或玩家只发寥寥几字极简输入时，宁短勿水，篇幅可自然低于下限。`;
   }
   // 出厂原文有过好几版。旧版原文不是玩家改的，换成现在这一版；真改过的留着，由玩家决定要不要交给面板
   const stock = () => '<length_target>\n' + render() + '\n</length_target>';
@@ -84,6 +92,21 @@ const HeminiWords = (() => {
   function read(text) {
     const m = /(\d[\d,]*)\s*[～~\-—–到至]+\s*(\d[\d,]*)\s*字/.exec(String(text ?? '').normalize('NFKC')), min = digits(m?.[1]), max = digits(m?.[2]);
     return valid(min) && valid(max) && max >= min && max <= ceiling() ? {min:String(min),max:String(max),gap:null} : null;
+  }
+  // 从本轮最终生效的原版条目取数字。手写、冲突或未启用的篇幅规则没有第二份提醒。
+  function reminder(text) {
+    const open = '<length_target>', close = '</length_target>', at = text.indexOf(open);
+    if (at < 0 || text.indexOf(open,at+open.length) >= 0) return '';
+    const end = text.indexOf(close,at+open.length);
+    if (end < 0 || end-at > 1024) return '';
+    const block = tidy(text.slice(at+open.length,end)), range = read(block);
+    if (!range) return '';
+    const min = Number(range.min), max = Number(range.max);
+    const matches = s => block === s || block === s.replace('、选项与卡片变量/状态块）','与卡片变量/状态块）');
+    if (matches(render(min,max,true)))
+      return '本轮叙事与对白共 ' + min + '～' + max + ' 字，纯正文目标约 ' + targetFor(min,max) + ' 字，至少写满 ' + min + ' 字，附加格式另计';
+    if (!matches(render(min,max,false))) return '';
+    return '纯正文目标约 ' + targetFor(min,max) + ' 字，常规 ' + min + '～' + max + ' 字，短回合例外按篇幅规则';
   }
   // 只动这一条：酒馆正在用的一份，和存着的那份预设
   async function write(ctx,change) {
@@ -139,19 +162,37 @@ const HeminiWords = (() => {
     }
     hits[0].wordPart = { at, end:at+original.length };
   }
-  function apply(rows, cfg, report, output) {
-    const {min,max} = fit(cfg,output);
-    if (min === defaults.wordMin && max === defaults.wordMax && cfg.wordMax === max && cfg.wordMin === min) return;
+  // 慢速两档的出厂文案按默认 2000 字写成。自选篇幅只改本次发送的原版段落。
+  function alignPace(rows, known) {
+    for (const [body, rule] of known || []) {
+      if (rule?.identifier !== 'hemini_pace_slow' && rule?.identifier !== 'hemini_pace_very_slow') continue;
+      const aligned = body.replace(/(?:当前一拍写透即利落停笔|写透即可收笔)，允许(?:明显|适当)低于 2000 字/,'在本轮篇幅范围内写透当前一拍');
+      if (aligned === body) continue;
+      for (const row of rows) {
+        if (row.owner !== rule.identifier && !row.wordPart) continue;
+        const text = row.msg.content, i = text.indexOf(body), end = i + body.length;
+        if (i < 0 || i !== text.lastIndexOf(body) || i && text[i-1] !== '\n' ||
+            end < text.length && text[end] !== '\n') continue;
+        row.msg = { ...row.msg, content:text.slice(0,i) + aligned + text.slice(end) };
+      }
+    }
+  }
+  function apply(rows, cfg, report, output, known) {
+    const own = cfg.wordMin !== defaults.wordMin || cfg.wordMax !== defaults.wordMax;
+    const {min,max} = own ? { min:cfg.wordMin, max:cfg.wordMax } : fit(cfg,output);
+    if (!own && max === defaults.wordMax) return;
     const selected = rows.filter(r => r.owner === id || r.wordPart);
     if (selected.length !== 1) return;
     const r = selected[0], target = targetFor(min,max);
-    const own = cfg.wordMin !== defaults.wordMin || cfg.wordMax !== defaults.wordMax;
     const text = '<length_target>\n' + render(min,max,own) + '\n</length_target>';
     const part = r.wordPart;
     r.msg = { ...r.msg, content: part ? r.msg.content.slice(0,part.at) + text + r.msg.content.slice(part.end) : text };
+    if (own) alignPace(rows, known);
     report.words = { min, max, target };
+    if (own && max > ceiling(output) && Number(output)>4096)
+      report.notes.push('本轮按自选 ' + min + '～' + max + ' 字发送。当前输出上限 ' + output + ' Token，正文和附加内容可能写不完。');
     if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
       ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
   }
-  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, stock, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
+  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, stock, reminder, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
 })();

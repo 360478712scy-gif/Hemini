@@ -72,5 +72,31 @@ const later=()=>prepare('reconnected');
 W.fetch=send;
 await later()();
 assert.equal(calls.length,3);
+// 从最终发包检查共用工具时的手选强度，附加参数和排除项优先。
+for (const [choice,inc,exc,want] of [
+ ['low','','','reasoning_effort: low'],['min','','','reasoning_effort: minimal'],
+ ['low','{"top_k":11}','','{"top_k":11,"reasoning_effort":"low"}'],
+ ['low','[{"top_k":1}]','["temperature"]','[{"top_k":1},{"reasoning_effort":"low"}]'],
+ ['auto','{"top_k":11}','','{"top_k":11}'],['low','','reasoning_effort',''],
+ ['low','{"reasoning_effort":"high"}','','{"reasoning_effort":"high"}'],
+ ['low','{"thinking":{"budget":3}}','','{"thinking":{"budget":3}}'],
+ ['low','[{"reasoning":{"effort":"high"}}]','','[{"reasoning":{"effort":"high"}}]'],
+ ['low','{oops','','{oops'],
+]) {
+  const data={type:'normal',model:'假流式-pg-gemini-4-neon',stream:false,chat_completion_source:'custom',
+    messages:[{role:'system',content:'合成'}],reasoning_effort:choice==='min'?'low':choice,
+    tools:[{type:'function',function:{name:'mvu_VariableUpdate',parameters:{type:'object',properties:{}}}}],
+    custom_include_body:inc,custom_exclude_body:exc};
+  const turn={scope:{chat:ctx.chat,key:'["x",null,null]'},report:{mode:'full',notes:[],trusted:false},type:'normal',result:{}};
+  const before=JSON.stringify(data);
+  ctx.chatCompletionSettings.reasoning_effort=choice;
+  ch.configure(ctx,data,turn,{},{...config,forwardEffort:true},{});
+  await W.fetch(wire.endpoint,{body:before});
+  const req=calls.at(-1);
+  assert.equal(req.custom_include_body,want);
+  assert.equal(req.custom_exclude_body,exc);
+  assert.equal(JSON.stringify(data),before);
+  assert.deepEqual(req.tools.map(t=>t.function.name),['mvu_VariableUpdate','soliumbra_reply','context']);
+}
 for (const clean of cleanupFns) clean();
 console.log('并发发包、连接附加参数、归档工具参数切换、重挂验证通过');

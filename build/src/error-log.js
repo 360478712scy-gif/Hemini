@@ -88,6 +88,8 @@ const heminiErrorLog = (() => {
       const c = Array.isArray(j.choices) ? j.choices[0] : null;
       if (c && !(c.index>0)) {
         const part = c.delta || c.message || {};
+        if (part.images?.length || part.audio || part.function_call || part.refusal ||
+            (Array.isArray(part.content) && part.content.some(x=>x?.type!=='text'))) o.nonText=true;
         o.text += words(part.content) || (typeof c.text === 'string' ? c.text : '');
         o.thought += words(part.reasoning_content ?? part.reasoning);
         for (const [index,call] of (part.tool_calls || []).entries()) {
@@ -155,6 +157,7 @@ const heminiErrorLog = (() => {
     const o = q.out;
     // 宿主读完后也会取消信号，保留已收到的结束原因。手动停止仍由回合事件剔除。
     const closed = o.done || o.finish || o.native || o.block;
+    if (/^TimeoutError/.test(q.failed || '')) return 'timeout';
     if (q.aborted && !closed) return q.mark?.why === 'timeout' || (q.label === 'summary' && q.end - q.at >= 170000) ? 'timeout' : 'stopped';
     if (q.failed && q.status == null) return 'network';
     if (q.status >= 400) return 'http';
@@ -169,7 +172,7 @@ const heminiErrorLog = (() => {
     return '';
   }
   const turnKinds = { provider_blocked:'blocked', length_limit:'length', transport_error:'cut', possible_refusal:'refusal',
-    render_loss:'lost', malformed_output:'malformed', retry_timeout:'timeout' };
+    render_loss:'lost', malformed_output:'malformed', retry_timeout:'timeout', wait_timeout:'timeout' };
   function judgeTurn(t) {
     const o = t?.result;
     if (!o || !o.ended || o.stopped) return '';
@@ -202,7 +205,9 @@ const heminiErrorLog = (() => {
     const detail = q => ({ requested: modelLabel(q.data?.model), model: modelLabel(q.out.model) || modelLabel(q.out.version), version: modelLabel(q.out.version), provider: modelLabel(q.out.provider) });
     // 原始请求的结束标记优先。界面层还能识别正文丢失和结构残缺。
     const outcome = final && ['ok','unknown','empty','tool'].includes(b) ? final : b;
-    deliveries.set(c.id, { id:c.reportId, count:c.requests.length, first:a, last:outcome,
+    const emptyStop = last.kind==='empty' && last.status===200 && !last.failed && !last.out.broken && !last.out.nonText &&
+      /^stop$/i.test(last.out.finish) && (!last.out.native || /^stop$/i.test(last.out.native));
+    deliveries.set(c.id, { id:c.reportId, count:c.requests.length, first:a, last:emptyStop ? 'empty' : outcome, emptyStop,
       start:detail(first), end:detail(last) });
     if (deliveries.size > 30) deliveries.delete(deliveries.keys().next().value);
     onDelivery?.();

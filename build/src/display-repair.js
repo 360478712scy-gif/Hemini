@@ -1,5 +1,13 @@
 // 显示使用完整修复，其他模块只复用确定的缺尾边界。没有写入、生成或网络接口，原消息和候选均不动。
 const HeminiDisplay = (() => {
+  // 有的工具回复会在正式五栏前复述一遍格式。示例里的结束标签不能先触发折叠和卡片替换。
+  // 仅清理带工具字段、引号内示例和下一段五栏的独立前缀。保留原消息及正式五栏之后的全部内容。
+  const planEnd = String.raw`<\/think(?:ing)?\s*>`;
+  const planText = String.raw`(?:(?!${planEnd})[\s\S])`;
+  const planSample = String.raw`^\s*<think(?:ing)?>${planText}{0,8192}?\x60(?:game_content|soliumbra_reply)\x60${planText}{0,1536}?\x60<think(?:ing)?>[^<>\x60\r\n]{0,96}${planEnd}\x60`;
+  const planPattern = new RegExp(String.raw`${planSample}${planText}{0,8192}?${planEnd}\s*(?=<think(?:ing)?>\s*【局势】)`, 'i');
+  // 流式还没写到第二段时，仅暂缓显示已确认的引号示例。首个真实闭合之后的正文照常显示。
+  const planPartial = new RegExp(String.raw`${planSample}${planText}{0,8192}?(?:${planEnd}\s*(?:<t?h?i?n?k?>?\s*【?局?势?)?)?$`, 'i');
   const owned = new WeakSet();
   const clock = /^<clock>[ \t]*[^|｜<>\n]{1,128}(?:[|｜][^|｜<>\n]{1,128}){3}[ \t]*$/i;
   const head = /^(\s*(?:【reply】\s*)?)<(think|thinking)>/i;
@@ -86,6 +94,7 @@ const HeminiDisplay = (() => {
   }
   function tidy(raw, skip = () => false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !LOOSE.test(raw)) return raw;
+    raw = raw.replace(planPattern, '');
     // 代码块里的不动；写在代码块外的整页网页先换成占位，只整理其余段落，最后原样放回；认不全的整层不碰
     const norm = raw.replace(/\r\n?/g, '\n'), savedHtml = [], FENCED = /(\x60{3}[\s\S]*?(?:\x60{3}|$))/;
     const masked = norm.split(FENCED).map((s, i) => i % 2 ? s : s.replace(FOREIGN_BLOCK, (blk) => '\uE000HMHTML' + (savedHtml.push(blk) - 1) + '\uE001')).join('');
@@ -322,8 +331,9 @@ const HeminiDisplay = (() => {
       if (!enabled() || runtimeDisposed || meta.isReasoning || meta.isSystem || meta.isUser ||
           typeof text !== 'string' || text.length>96000 || !marker.test(text) && !LOOSE.test(text) && !BARE.test(text)) return text;
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id], sp = live?.streamingProcessor;
-      if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system ||
-          (sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished) || live?.mainApi!=='openai') return text;
+      if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system || live?.mainApi!=='openai') return text;
+      if (sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished)
+        return planPartial.test(text) ? '<think>' : text;
       const prompts = live.chatCompletionSettings?.prompts;
       if (!Array.isArray(prompts) || !CORE_SIGNATURE_IDS.every(k=>prompts.some(p=>p?.identifier===k))) return text;
       const card = live.characters?.[live.characterId], ext = live.extensionSettings;
@@ -373,5 +383,5 @@ const HeminiDisplay = (() => {
   }
   // 选项面板读的是原文，也要照同样的写法认
   const view = raw => { try { return tidy(raw, ownTags(adapter.getST())); } catch { return raw; } };
-  return { repair, boundaries, install, tidy, view };
+  return { repair, boundaries, install, tidy, view, planPattern };
 })();

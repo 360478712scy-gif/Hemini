@@ -82,11 +82,15 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   for(let i=0;i<70 && await panel.all('undo').isEnabled();i++) await panel.all('undo').click();
   await own(); await range(6000,8000); await linked(true); await stored(6000,8000);
   await panel.inCard('wordSize|mid').click(); await stored(1700,2400); await own(); await range(1700,2400); await linked(false);
-  // 四、最大输出长度变小时，能填的字数跟着变小
+  // 四、额度偏低时给出提示，自定义目标可照常保存
   await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('8192');
   await panel.room('write'); await own();
-  await max.fill('5462'); assert.match(await hint.innerText(),/5461/); await stored(1700,2400);
-  await max.fill('5461'); assert.equal(await max.getAttribute('aria-invalid'),'false');
+  await max.fill('10000'); await min.fill('7000'); assert.match(await hint.innerText(),/8,192 Token/);
+  assert.equal(await max.getAttribute('aria-invalid'),'false'); await stored(7000,10000);
+  await panel.close(); respond('这是一次短回复。'); await generate('测试自选篇幅。',true);
+  assert.match(words()[0].content,/目标约 8,500 字，常规范围 7,000～10,000 字/);
+  assert.match(JSON.parse(calls.at(-1).messages.at(-1).content).format_checklist,/7000～10000 字.*至少写满 7000 字/);
+  assert.equal(calls.at(-1).max_tokens,8192); await open(); await range(7000,10000);
   await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('65535');
   await panel.room('write'); await panel.look('words'); await panel.inCard('wordSize|mid').click(); await own(); await range(1700,2400); await stored(1700,2400);
   // 五、换页再回来，填了一半的数还在；上下限颠倒时不写进去；认得全角数字
@@ -102,9 +106,9 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(custom.channel.path,'tool');
   assert.equal(calls.at(-1).max_tokens,65535);
   assert.equal(words().length,1);
-  assert.match(words()[0].content,/目标 1,400 字，常规范围 1,000～1,800 字，上限封顶于 1,800 字/);
-  assert.match(words()[0].content,/接近 1,476 字.*写到约 1,800 字/);
-  assert.match(words()[0].content,/篇幅可靠近下限/);
+  assert.match(words()[0].content,/目标约 1,400 字，常规范围 1,000～1,800 字/);
+  assert.match(words()[0].content,/本轮写满 1,000 字再收束，临近 1,800 字/);
+  assert.match(JSON.parse(calls.at(-1).messages.at(-1).content).format_checklist,/1000～1800 字.*至少写满 1000 字/);
   assert(!/2000字|2,400|三四千/.test(words()[0].content));
   assert.equal(await page.evaluate(()=>SillyTavern.getContext().chat.at(-1).mes),'店员拿走了茶盘。');
   await page.reload({waitUntil:'domcontentloaded'});
@@ -114,7 +118,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   await page.evaluate(async()=>{
     if(String(SillyTavern.getContext().characterId)!=='0')await (await import('/script.js')).selectCharacterById(0);
   });
-  assert.deepEqual(await page.evaluate(()=>SillyTavern.getContext().chat.map(m=>m.mes).slice(1)),['收起茶具。','店员拿走了茶盘。']);
+  assert.deepEqual(await page.evaluate(()=>SillyTavern.getContext().chat.map(m=>m.mes).slice(1)),['测试自选篇幅。','这是一次短回复。','收起茶具。','店员拿走了茶盘。']);
   await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings, {
     chat_completion_source:'custom',custom_url:'http://127.0.0.1:1',custom_model:'pg-gemini-4-neon',custom_prompt_post_processing:''}));
   await open(); await range(1000,1800);
@@ -132,15 +136,15 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   console.log('篇幅的默认值、窄屏、换页保留、额度变化、上下限颠倒、全角输入和重开通过。');
   console.log('工具正文收到自选篇幅，短回复照常入楼，刷新保留，关掉不发送，恢复默认后原规则逐字相同。');
 
-  // 完整走一次自动归档。前面已有三轮短回复，两次长回复移出最近六条后，
-  // 只凑到十条旧消息，尚未达到手选的十二条。让真实收件事件触发计时器。
+  // 完整走一次自动归档。前面已有四轮短回复，两次长回复移出最近六条后，
+  // 只凑到十二条旧消息，尚未达到手选的十四条。让真实收件事件触发计时器。
   await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings, {
     openai_max_tokens:65535,openai_max_context:2000000}));
   await open();await min.fill('6000');await max.fill('8000');await link.click();await panel.saved();await panel.close();
   const badge=()=>page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().getBadge());
   assert.equal((await badge()).autoEnabled,false);
   await page.evaluate(()=>window.__heminiPanelRuntime.setSummaryConfig({
-    batchSize:12,keepRecent:6,autoEnabled:true,modelMode:'main'}));
+    batchSize:14,keepRecent:6,autoEnabled:true,modelMode:'main'}));
   assert.equal((await badge()).autoThreshold,16000);
   const start=calls.length;
   for(const [i,text] of ['水'.repeat(8000),'山'.repeat(8000),'雾散了。','一叶小舟驶来。','船靠了岸。'].entries()) {
@@ -156,7 +160,10 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   await page.waitForFunction(()=>window.__heminiPanelRuntime.getSummaryEngine().getBadge().volumeCount===1);
   assert.equal(calls.length,start+6);
   const quiet=calls.at(-1),summaryText=JSON.stringify(quiet.messages);
-  assert.equal(quiet.type,'quiet');assert(!quiet.tools?.length);
+  assert.equal(quiet.type,'quiet');
+  assert.deepEqual(quiet.tools.map(t=>t.function.name),['hemini_archive']);
+  assert.equal(quiet.tool_choice,'required');
+  assert(!summaryText.includes('<length_target>'));
   assert(summaryText.includes('水'.repeat(8000))&&summaryText.includes('山'.repeat(8000)));
   assert(!summaryText.includes('一叶小舟驶来。'));
   const result=()=>page.evaluate(()=>{
@@ -164,7 +171,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
     return [ctx.chatMetadata.hemini_summary?.volumes?.[0]?.hiddenIds,
       chat[0].is_system===true,chat.slice(-6).every(m=>!m.is_system),chat.filter(m=>m.mes?.length===8000).length];
   });
-  const expected=[Array.from({length:10},(_,i)=>i+1),false,true,2];
+  const expected=[Array.from({length:12},(_,i)=>i+1),false,true,2];
   assert.deepEqual(await result(),expected);
   await page.evaluate(async()=>{
     const ctx=SillyTavern.getContext(),id=ctx.chat.length-1;

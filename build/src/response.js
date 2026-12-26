@@ -4,7 +4,7 @@ const HeminiResponse = (() => {
     waiting: '正在等待回复', streaming: '正在接收', received: '已收到正文', complete: '收到正文，上游正常结束',
     missing_optional: '有正文，附加模块不全', malformed_output: '标签残缺', render_loss: '正文可能被界面隐藏',
     length_limit: '已达到输出上限', transport_error: '连接或解析异常', user_stopped: '已停止生成',
-    retry_timeout: '重试等待超时', provider_blocked: '服务端明确拦截', possible_refusal: '疑似文本拒答，请核对', empty: '未见有效正文',
+    wait_timeout: '等待正文超时', retry_timeout: '重试等待超时', provider_blocked: '服务端明确拦截', possible_refusal: '疑似文本拒答，请核对', empty: '未见有效正文',
     tool: '工具调用中间轮', unknown: '结束原因未知', superseded: '已切换生成任务',
   };
   const outcome = () => ({
@@ -394,6 +394,10 @@ const HeminiResponse = (() => {
           if (tag === 'clock' && !/[<>]/.test(value) && (!value.trim() || value.split(/[|｜]/, 5).length > 4)) mark(tag);
           if (tag !== 'clock' && !/[<>|｜:：]/.test(value)) mark('mind');
         }
+        if (expected.slate && !stack.length && (tag === 'think' || tag === 'thinking')) {
+          const value = original.slice(start, match.index);
+          if (['【局势】','【因果】','【黑箱】','【活人】','【镜头】'].every(s => value.includes(s))) found.add('slate');
+        }
         found.add(tag);
       } else mark(tag);
       last = match.index + match[0].length;
@@ -422,7 +426,9 @@ const HeminiResponse = (() => {
       /^(?:(?:我?很?抱歉|非常抱歉|对不起)[，,。! ]*(?:但是?)?)?(?:作为(?:一个)?(?:AI|人工智能|语言模型)|我(?:不能|无法)(?:继续|满足|提供|完成|协助))/i.test(body) ||
       /^(?:(?:i(?:['’]m| am) )?(?:sorry|i apologi[sz]e)[,!.\s]+(?:but )?)?i(?: cannot| can['’]t|(?:['’]m| am) unable to) (?:help|assist|fulfil|comply|continue|provide|generate)\b/i.test(body));
     const variableBlock = malformed.includes('updatevariable') ? 'incomplete' : found.has('updatevariable') ? 'received' : '';
-    return { bodyPresent, malformed, missing, variableBlock, apologyOnly, explanationOnly, pgNotice: notice,
+    // 五栏缺失只作本轮格式提示，不改变收件、重试、历史和变量处理。
+    const slateMissing = !!expected.slate && bodyPresent && !found.has('slate');
+    return { bodyPresent, malformed, missing, slateMissing, variableBlock, apologyOnly, explanationOnly, pgNotice: notice,
       possibleRefusal: notice || apologyOnly || explanationOnly || possibleRefusal };
   }
 
@@ -503,7 +509,7 @@ const HeminiResponse = (() => {
   }
   function finish(o, channel) {
     const reason = completion(o, channel);
-    o.classification = o.retryTimeout ? 'retry_timeout' : o.stopped ? 'user_stopped'
+    o.classification = o.waitTimeout ? 'wait_timeout' : o.retryTimeout ? 'retry_timeout' : o.stopped ? 'user_stopped'
       : o.upstream === 'blocked' ? 'provider_blocked'
       : o.upstream === 'length' ? 'length_limit'
       : o.upstream === 'error' || o.upstream === 'disconnect' || o.failed ? 'transport_error'

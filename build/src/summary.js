@@ -217,7 +217,7 @@ const summaryEngine = (() => {
           typeof m.mes !== 'string' || m.mes.length > 64000) continue;
       let info = lengths.get(m);
       if (!info || info.source !== m.mes) {
-        info = { source: m.mes, length: stripDirtyTags(m.mes).length };
+        info = { source: m.mes, length: stripDirtyTags(m.mes,m.is_user).length };
         lengths.set(m, info);
       }
       const length = info.length + String(m.name || '').length + 24;
@@ -276,9 +276,10 @@ const summaryEngine = (() => {
     return requireFull && !ready ? [] : batch;
   }
 
-  function stripDirtyTags(raw) {
+  function stripDirtyTags(raw, user = false) {
     // 扫描一次，只移走完整模块。未闭合的标签不会吞掉后面的剧情。
-    const text = String(raw || '');
+    const original = String(raw || '');
+    const text = user || typeof HeminiHistory==='undefined' ? original : HeminiHistory.panels(original);
     const src = externalProtocol?.getConfig?.().formatRepair ? HeminiDisplay.boundaries(text) : text;
     const re = /<(\/?)(think(?:ing)?|reasoning|lang_draft|options|mind(?:_log|_veil)?|clock|UpdateVariable|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     let last = 0, open, depth = 0;
@@ -1204,7 +1205,7 @@ const summaryEngine = (() => {
       const transcript = batch.map(idx => {
         const m = chat[idx];
         const who = m.is_user ? (m.extra?.hemini_director ? '导演指示' : m.name || '玩家') : (m.name || '角色');
-        const cleaned = stripDirtyTags(m.mes || '');
+        const cleaned = stripDirtyTags(m.mes || '',m.is_user);
         return '[第 ' + idx + ' 楼 · ' + who + ']\n' + cleaned;
       }).join('\n\n');
 
@@ -1526,5 +1527,5 @@ const summaryEngine = (() => {
     },
     forget() { independent.dispose(); },
     message:err => err instanceof ArchiveError ? err.message : '连接失败，请核对接口设置。' };
-  return { start, api, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
+  return { start, api, storyText:stripDirtyTags, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
 })();

@@ -14,7 +14,7 @@ const ctx = {
 };
 const wire = { ready: true, hook: {}, endpoint: '/api/backends/chat-completions/generate' };
 const files = [
-  'src/advanced.js', 'src/context.js', 'src/response.js',
+  'src/word-range.js', 'src/advanced.js', 'src/context.js', 'src/response.js',
   '工具通道修复/channel.js', '工具通道修复/turn-history.js',
   '工具通道修复/form-history.js', '工具通道修复/session.js',
 ];
@@ -128,6 +128,37 @@ const makeHeavyMessages = (extra = []) => [
   { role: 'system', content: heavyD0System },
   ...extra,
 ];
+
+// 只提醒本轮已启用、已生效的五栏和纯正文字数。自定义条目、冲突和关闭原样保留。
+{
+  const words = vm.runInNewContext(read('src/word-range.js') + '\nHeminiWords');
+  const own = '<length_target>\n' + words.render(2800,3500,true) + '\n</length_target>';
+  const test = async (rule, named=false) => {
+    const messages = [{role:'system',content:'<narrative_charter>测试</narrative_charter>'},
+      {role:'system',content:rule,...(named ? {name:'card'} : {})},{role:'user',content:'继续'}];
+    const before=JSON.stringify(messages);
+    const r=await runCase({messages, floor:1, playerMes:'继续'});
+    assert.equal(JSON.stringify(messages),before);
+    return r.sync.format_checklist || '';
+  };
+  const off = await test('只写正文。');
+  assert(!off.includes('五栏') && !off.includes('纯正文目标'));
+  for (const named of [true, false]) {
+    const on = await test(baseSys+'\n'+own,named);
+    assert(on.includes('【局势】【因果】【黑箱】【活人】【镜头】') && on.includes('3150 字') && on.includes('2800～3500 字'));
+    assert(!on.includes('1700～2400'));
+  }
+  assert((await test(words.stock())).includes('1700～2400'));
+  assert(!(await test(own+'\n'+words.stock())).includes('纯正文目标'));
+  assert(!(await test(own.replace('只计算','手改只计算'))).includes('纯正文目标'));
+  const long = '<length_target>\n' + words.render(7000,10000,true) + '\n</length_target>';
+  assert.match(await test(long),/7000～10000 字.*8500 字.*至少写满 7000 字/);
+  assert.match(await test(words.stock().replace('、选项与卡片变量/状态块）','与卡片变量/状态块）')),/1700～2400 字/);
+  assert.match(await test(long+'\n正文后生成智能前端。'+'模板'.repeat(1200)),/7000～10000 字.*智能前端/);
+  for (const s of ['请勿输出智能前端。','智能前端已关闭。','角色曾经学过智能前端。','无前端。'])
+    assert(!(await test(long+'\n'+s)).includes('智能前端'));
+  assert((await test('<cot_full_mode>完整</cot_full_mode>')).includes('五栏'));
+}
 
 // 1. 默认（关闭 / 省略 toolDirectives）：不复制 @D0 system，尾巴精简，完整 system 留在 init
 for (const td of [false, undefined]) {

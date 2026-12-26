@@ -9,7 +9,7 @@ assert(i >= 0 && j > i);
 const {buildRequest, TOOL_DEFS} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS};})()');
 // 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'feda50c638f5695f19d4606cfeb6b4541d4f2082f8b426853abc81cf72da165a');
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'1acfdc747363dd9ba95390f25875e7a18c5c228913e860ff587824b9a344d4f9');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});
@@ -100,3 +100,15 @@ for (const input of [[reply('结束')], [sys(world),reply('结束')], [sys(world
   assert.deepEqual(users,input.filter(m=>m.role==='user').map(m=>m.content));
 }
 console.log('发布版组包核对通过，覆盖无玩家开场、连续发言、深插规则、附表和 500 轮长聊。');
+
+{
+  const input=[sys(world)];
+  for (let i=1;i<=30;i++) input.push(reply('剧情'+i),user('选择'+i));
+  const {messages}=buildRequest({messages:input});
+  const history=messages.flatMap(m=>m.tool_calls||[]).filter(c=>c.function.name==='soliumbra_reply').map(c=>JSON.parse(c.function.arguments));
+  assert.equal(history.length,30);
+  assert.equal(history.filter(h=>h.think_nya.includes('历史轮次思考')).length,1);
+  assert.ok(history.at(-1).think_nya.includes('历史轮次思考'));
+  assert.ok(history.every((h,i)=>h.game_content==='剧情'+(i+1)));
+  assert.equal(JSON.parse(messages.at(-1).content).user_input,'选择30');
+}

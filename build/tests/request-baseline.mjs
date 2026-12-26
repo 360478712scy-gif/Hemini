@@ -70,10 +70,16 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages,tools,tool_choice,max_tokens,stream} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const packet = {model,messages,tools,tool_choice,max_tokens,stream,temperature:preset.temperature,top_p:preset.top_p};
-      // 自定义范围只改了短回合的收笔说法。先确认仅此一处，再还原比对，其余内容仍按原指纹锁定。
-      const sent = JSON.stringify(packet), parts = sent.split('篇幅可靠近下限');
+      // 锁定自定义范围的完整原文。还原这一段后，继续比对旧基线的所有其他字段。
+      const exact = '<length_target>\n【单轮正文字数】\n' +
+        '- 玩家设置的纯小说正文目标约 800 字，常规范围 600～1,000 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。\n' +
+        '- 本轮写满 600 字再收束，临近 1,000 字在自然交互节点收笔。按当前节奏展开人物的动作、感受、环境变化与对话，关键选择留给玩家。\n</length_target>';
+      const previous = preset.prompts.find(p=>p.identifier==='hemini_word_count_2000').content
+        .replaceAll('2,000','800').replaceAll('1,700','600').replaceAll('2,400','1,000');
+      const encoded = text=>JSON.stringify(text).slice(1,-1);
+      const sent = JSON.stringify(packet), parts = sent.split(encoded(exact));
       check(parts.length===2 && !sent.includes('篇幅可自然低于下限'), label+' '+model+' 自定义字数下限仍有约束');
-      const actual = createHash('sha256').update(parts.join('篇幅可自然低于下限')).digest('hex');
+      const actual = createHash('sha256').update(parts.join(encoded(previous))).digest('hex');
       check(actual===hashes[i],label+' '+model+' 与已发布的请求一致，实际指纹 '+actual);
     }
     // 深度条目也占历史编号。开场已由酒馆精简，第二楼再由 Hemini 清理一次。

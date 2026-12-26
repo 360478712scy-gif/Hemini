@@ -406,6 +406,11 @@ assert.equal(redirected.last.text,'前');assert(redirected.turn.result.failed);
 const textOnly=await run([frame([],'原文')]);
 assert.equal(textOnly.last.text,'原文');assert.equal(textOnly.turn.report.channel.path,'text');
 assert.equal((await run([frame([])])).turn.result.failed,true);
+{
+ const {turn}=await run([{...frame([]),finish_reason:'stop'}],{late:({turn})=>{turn.result.upstream='stop';}});
+ assert.equal(turn.report.channel.emptyStop,true);
+ assert(!turn.result.failed && turn.result.bodyPresent===false);
+}
 const foreign=call('{}','another','fixture');
 const foreignFrame=frame([foreign]);
 const native=await run([foreignFrame],{late:({data})=>data.tools=[{function:{name:'fixture'}}]});
