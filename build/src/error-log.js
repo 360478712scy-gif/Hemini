@@ -7,7 +7,7 @@ const heminiErrorLog = (() => {
   const titles = {
     http:'接口报错', network:'没有连上接口', service:'服务返回错误', blocked:'内容被服务商拦截', length:'回复被截断，达到输出上限',
     cut:'回复没收完就断了', empty:'没有返回正文', refusal:'模型道歉或拒答', lost:'正文收到了，但没有显示出来',
-    malformed:'回复格式不完整', timeout:'等待太久，已自动取消', slow:'一直没有出字，玩家点了停止', unsent:'请求没有发出去就失败了',
+    malformed:'回复格式不完整', format:'回复少了原有的格式', timeout:'等待太久，已自动取消', slow:'一直没有出字，玩家点了停止', unsent:'请求没有发出去就失败了',
   };
   const hints = {
     network:'酒馆后端没有响应，或请求途中网络断开。先看酒馆的命令行窗口是否还在运行。',
@@ -19,6 +19,7 @@ const heminiErrorLog = (() => {
     refusal:'模型只给了道歉或拒答说明。看输入末尾几条和拒答原文。',
     lost:'正文已经写进聊天，页面上却是空的。多半是某条正则或其他扩展把它藏掉了，看正则和扩展列表。',
     malformed:'思考块或界面标签没有正常闭合，正文可能显示不全。看写进聊天的内容。',
+    format:'前几条回复一直带着的格式，这一条没有写。对照下面「缺少的格式」、发送的内容和模型输出，看是没发给模型，还是模型没写。',
     timeout:'在限定时间内没有等到可用的内容。看首字时间和最长停顿。',
     slow:'请求发出后长时间没有内容。多半是渠道排队或模型思考太久。',
     unsent:'酒馆在组装请求时就出错了，看弹窗记录和脚本错误。常见于上下文超限、扩展报错。',
@@ -29,7 +30,7 @@ const heminiErrorLog = (() => {
     500:'服务商或反代内部出错。', 502:'反代没有连上上游。', 503:'服务商暂时不可用或过载。', 504:'上游响应超时。', 524:'上游响应超时。',
   };
   const pageEvents = [], notices = [], faults = [], saved = new Map();
-  let main = null, index = [], db = null, chain = Promise.resolve(), serial = 0;
+  let main = null, index = [], db = null, chain = Promise.resolve(), serial = 0, tell = null;
 
   const push = (list, item, max) => { list.push({ at: Date.now(), ...item }); if (list.length > max) list.shift(); };
   const two = n => String(n).padStart(2, '0');
@@ -160,6 +161,23 @@ const heminiErrorLog = (() => {
     return turnKinds[o.classification] || (o.received && !o.bodyPresent && !o.tool && o.classification !== 'tool' ? 'empty' : '');
   }
 
+  // ── 掉格式 ── 时间栏、选项开着却没写，或者前几条都有的标签（状态栏、变量更新……不管是哪张卡的）这条突然没了，留一份现场。
+  // 只认“一直都有”的：前四条角色回复里至少三条带着。按楼层原文数，被总结收起的楼也算
+  const HTML = new Set('a b i u s p q br hr em li ol ul td th tr h1 h2 h3 h4 h5 h6 div img pre sub sup big del ins font span code small strong center table tbody thead style script details summary button input label audio video svg path section article option options blockquote ruby rt rb say clock think thinking mind mind_veil mind_log lang_draft reasoning html head body meta link title'.split(' '));
+  const NAMES = { clock:'时间栏', options:'行动选项' };
+  function tagsOf(text) {
+    const out = new Set(), body = String(text || '').slice(0, 200000).replace(/<(think(?:ing)?|reasoning|lang_draft)\b[^<>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    for (const m of body.matchAll(/<([\p{L}_][\p{L}\p{N}_:-]{0,40})(?=[\s>/])[^<>]{0,400}>/gu)) { const n = m[1].toLowerCase(); if (!HTML.has(n)) out.add(n); }
+    return out;
+  }
+  function lostFormats(t) {
+    const o = t?.result, reply = t?.reply, chat = adapter.getST?.()?.chat; if (!o?.bodyPresent || typeof reply?.mes !== 'string' || !Array.isArray(chat)) return [];
+    const at = chat.indexOf(reply); if (at < 1) return []; const past = [];
+    for (let i = at - 1; i > 0 && past.length < 4; i--) if (chat[i] && !chat[i].is_user && typeof chat[i].mes === 'string' && (!chat[i].is_system || chat[i].extra?.hemini_archive)) past.push(tagsOf(chat[i].mes));
+    const now = tagsOf(reply.mes), count = new Map(); for (const set of past) for (const n of set) count.set(n, (count.get(n) || 0) + 1);
+    return [...(o.missing || []).map(n => NAMES[n] || n), ...[...count].filter(([n, k]) => k >= 3 && !now.has(n)).map(([n]) => '<' + n + '>')];
+  }
+
   // 副本只读到底，不把错误抛回去。原返回和原来的取消方式都不变。
   async function follow(q, promise) {
     try {
@@ -186,35 +204,67 @@ const heminiErrorLog = (() => {
     q.copy = null; q.end = Date.now(); q.aborted = !!q.signal?.aborted || /^AbortError/.test(q.failed || '');
     try { settle(q); } catch { }
   }
-  function onFetch(input, init, promise) {
+  // 只有协议已认领的主回合才登记。工具通道可能改包，所以在它改写前比对酒馆原始请求。
+  // 身份仅由本次 fetch 的闭包传给日志，不写入请求。重发沿用身份，其他 fetch 无法复用。
+  function claim(t, data, processor) {
+    if (!main || main.closed || main.stopped || main.type !== t.type) return;
+    main.pending = { data, at: Date.now(), signal: data.stream ? processor?.abortController?.signal : null };
+  }
+  function identify(input, init) {
+    const pending = main?.pending;
+    if (!pending || init.hemini?.label || typeof init.body !== 'string' ||
+        !String(input?.url || input).includes(heminiWire.endpoint)) return;
+    if (main.closed || main.stopped || pending.signal?.aborted || Date.now() - pending.at > 120000) {
+      main.pending = null;
+      return;
+    }
+    if (pending.data.type) return;
+    main.implicit = true;
+    if ((pending.signal && pending.signal !== init.signal) || JSON.stringify(pending.data) !== init.body) return;
+    main.pending = null;
+    return main;
+  }
+  function onFetch(input, init, promise, identified) {
     const url = typeof input === 'string' ? input : input?.url || String(input);
     if (!url.includes(heminiWire.endpoint) || typeof init?.body !== 'string') return;
     const q = { at: Date.now(), body: init.body, signal: init.signal, mark: init.hemini, label: init.hemini?.label || '', raw: '', bytes: 0, chunks: 0, gap: 0, owner: null };
-    if (main && !main.closed && Date.now() - main.at < 1800000) { q.owner = main; main.open++; }
+    try { q.data = JSON.parse(q.body) || {}; } catch { q.data = {}; }
+    const lead = q.data.messages?.[0]?.content;
+    if (typeof lead === 'string' && lead.startsWith('你是严谨的小说剧情档案员')) q.label = 'summary';
+    const owner = identified || (!main?.implicit && main);
+    // 后台请求不计入正文在途数，避免一个慢总结拖住已经结束的主轮日志。
+    if (owner && !owner.closed && q.at - owner.at < 1800000 &&
+        (q.label === 'retry' || (!q.label && (identified || Object.hasOwn(mains, q.data.type))))) {
+      q.owner = owner; owner.open++;
+      if (owner.pending?.data.type === q.data.type) owner.pending = null;
+    }
     // 必须赶在酒馆读取之前复制，所以在交还返回值前就登记。
     promise.then(res => { try { q.copy = res.clone(); } catch { } }, () => { });
     void follow(q, promise);
   }
   function settle(q) {
     const owner = q.owner;
-    try { q.data = JSON.parse(q.body); } catch { q.data = {}; }
     if (owner) owner.open--;
-    const lead = q.data.messages?.[0]?.content;
-    if (typeof lead === 'string' && lead.startsWith('你是严谨的小说剧情档案员')) q.label = 'summary';
     q.out = readRaw(q.raw);
     q.kind = judge(q);
-    if (owner && (q.label === 'retry' || (!q.label && Object.hasOwn(mains, q.data.type)))) {
+    if (owner) {
       owner.requests.push(q); owner.requests.sort((a, b) => a.at - b.at);
+      // 接口直接报错的，后面不会再有转机，先告诉玩家，不等日志写完
+      if (['http', 'network'].includes(q.kind) && !q.label) setTimeout(() => { if (main === owner && !owner.open && owner.requests.at(-1) === q) speak(owner, q.kind, q); }, 350);
       schedule(owner);
     } else if (q.kind && q.kind !== 'stopped') {
       void write({ id: newId(q.at), at: q.at, requests: [q], source: q.label === 'summary' ? '自动总结' : '后台请求（其他扩展或脚本）', light: q.label !== 'summary' });
     }
   }
 
+  // 日志认出的原因交给输入框上面那条提示。弹窗里那句英文是服务商的原话，请求里没写清楚时拿它补上
+  // 只说正在进行的这一次，同一个原因只说一遍；上一轮的记录晚些才写完，不能又冒出来
+  function speak(c, kind, q) { if (c !== main || c.told === kind) return; c.told = kind; try { tell?.({ kind, type: c.type, status: q?.status, words: q?.out?.error || notices.findLast(n => n.level === 'error' && n.at >= c.at)?.text || (q?.status >= 400 ? q.raw?.slice(0, 600) : '') }); } catch { } }
   const newId = at => at + '-' + (++serial);
   function begin(type, args, dry) {
     if (dry) return;
     if (!Object.hasOwn(mains, type || 'normal')) return;
+    if (main) { clearTimeout(main.timer); main.told = 'over'; }
     if (main && !main.closed && !main.open && main.requests.length) void finalize(main);
     main = { id: newId(Date.now()), at: Date.now(), type: type || 'normal', requests: [], open: 0, turn: null, timer: null };
   }
@@ -239,6 +289,7 @@ const heminiErrorLog = (() => {
   async function finalize(c) {
     if (c.closed || c.open > 0) return;
     c.doneAt ||= Date.now();
+    if (c.turn?.result && !c.stopped) try { c.lost = lostFormats(c.turn); } catch { c.lost = []; }
     const last = c.requests.at(-1), bad = c.requests.filter(q => q.kind && q.kind !== 'stopped'), final = judgeTurn(c.turn);
     const stopped = c.stopped || last?.kind === 'stopped';
     if (!c.requests.length) {
@@ -249,8 +300,10 @@ const heminiErrorLog = (() => {
     // 请求那一层看到的原因更具体，回合只知道断了或没有正文。
     else if (final) c.kind = ['cut', 'empty'].includes(final) && last?.kind && last.kind !== 'stopped' ? last.kind : final;
     else if (bad.length) { c.kind = bad.at(-1).kind; c.recovered = !stopped && !last.kind; }
+    else if (c.lost?.length && c.turn.result.ended && !c.turn.result.stopped) c.kind = 'format';
     else return;
-    c.source = '正文'; c.light = !!c.recovered || c.kind === 'malformed';
+    c.source = '正文'; c.light = !!c.recovered || ['malformed', 'format'].includes(c.kind);
+    if (!c.recovered && !['slow', 'malformed', 'format', 'stopped'].includes(c.kind)) speak(c, c.kind, c.requests.findLast(q => q.kind === c.kind) || last);
     await write(c);
   }
 
@@ -331,8 +384,15 @@ const heminiErrorLog = (() => {
       '类型：' + c.source + (c.type ? ' · ' + (mains[c.type] || c.type) : ''));
     if (key) lines.push('连接：' + [key.data.chat_completion_source, key.data.model, key.data.stream ? '流式' : '非流式'].filter(Boolean).join(' · '));
     if (key?.data.custom_url || key?.data.reverse_proxy) lines.push('接口地址：' + (key.data.custom_url || key.data.reverse_proxy));
-    lines.push('说明：' + ((c.kind === 'http' && status[key?.status]) || hints[c.kind] || ''));
+    // 有些中转把“密钥无效”也报成 400，光看状态码会说错
+    const why = ['http', 'service'].includes(c.kind) ? heminiCare.reason(c.kind, key?.status, o?.error || key?.raw?.slice(0, 600)) : 'param', said = !['param', 'service'].includes(why) && CARE_TEXT.fail[why];
+    lines.push('说明：' + (said ? said[0] + '。' + said[1] : (c.kind === 'http' && status[key?.status]) || hints[c.kind] || ''));
     if (o?.error) lines.push('服务说明：' + clip(o.error, 2000));
+    if (c.lost?.length) lines.push('缺少的格式：' + c.lost.join('、'));
+    if (c.kind === 'format' || c.kind === 'malformed') try {
+      const chat = adapter.getST().chat, vol = adapter.getST().chatMetadata?.hemini_summary?.volumes?.filter(v => !v.invalid).at(-1);
+      lines.push('自动总结：' + (vol ? '最近一次在 ' + day(vol.createdAt) + '，收起第 ' + vol.from + '～' + vol.to + ' 楼' : '这份聊天没有总结过') + '；当前共 ' + chat.length + ' 楼，发给模型的 ' + chat.filter(m => !m.is_system).length + ' 楼');
+    } catch { }
     if (c.kind === 'length') lines.push('输出上限：' + (max ?? '未设置'));
     if (away || left) lines.push('注意：生成期间页面切到过后台，约 ' + secs(away + (left ? end - left : 0)) + '。手机浏览器可能因此断开连接。');
     if (c.requests.length > 1) lines.push('各次结果：' + c.requests.map((q, i) => (i + 1) + '. ' + (q.kind === 'stopped' ? '被取消' : q.kind ? titles[q.kind] : '正常')).join('；'));
@@ -464,6 +524,7 @@ const heminiErrorLog = (() => {
   function start() {
     const ctx = adapter.getST?.();
     if (!heminiWire.ready) return;
+    heminiWire.hook.identify = identify;
     heminiWire.hook.see = onFetch;
     const es = ctx?.eventSource, types = ctx?.eventTypes || {};
     const listen = (name, fn) => {
@@ -473,8 +534,8 @@ const heminiErrorLog = (() => {
       cleanupFns.push(() => { try { (es.removeListener || es.off).call(es, types[name], safe); } catch { } });
     };
     listen('GENERATION_STARTED', begin);
-    listen('GENERATION_STOPPED', () => { if (main) main.stopped = true; });
-    listen('GENERATION_ENDED', () => { if (main) { main.ended = true; if (!main.requests.length && !main.open) schedule(main); } });
+    listen('GENERATION_STOPPED', () => { if (main) { main.stopped = true; main.pending = null; } });
+    listen('GENERATION_ENDED', () => { if (main) { main.ended = true; main.pending = null; if (!main.requests.length && !main.open) schedule(main); } });
     listen('CHAT_CHANGED', () => { if (main && !main.open) main = null; });
     watchToasts();
     on(D, 'visibilitychange', () => push(pageEvents, { text: D.visibilityState === 'hidden' ? '页面切到后台' : '页面回到前台' }, 40));
@@ -484,7 +545,7 @@ const heminiErrorLog = (() => {
     on(W, 'unhandledrejection', e => push(faults, { text: String(e.reason?.stack || e.reason?.message || e.reason).slice(0, 1200) }, 12));
     void queue(async () => { try { index = (await open()?.getItem('index')) || []; notifyPanelRefresh(); } catch { } });
   }
-  return { start, turn, save, copy, clear, text, list: () => index.slice().reverse(), when: day, ready: () => chain, readRaw, trim, clean, strip };
+  return { start, claim, onFail: fn => { tell = fn; }, turn, save, copy, clear, text, list: () => index.slice().reverse(), when: day, ready: () => chain, readRaw, trim, clean, strip };
 })();
 try {
   heminiErrorLog.start();

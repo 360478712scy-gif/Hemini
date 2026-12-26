@@ -27,6 +27,29 @@ r = run(['publish', '-', '--json'], JSON.stringify({ name: '从管道来', categ
 W('插件.js', 'console.log(1)'); r = run(['publish', '插件.js', '--name', '小插件', '--category', '功能扩展', '--summary', '演示脚本。', '--json']); ok(r.j?.ok && shelf().works[0].kind === 'script', '脚本文件认得出类型', r); W('导出.json', JSON.stringify({ format: 'hemini-local-work-1', work: { name: '从界面导出', desc: '导出再发布。', sample: '正文', kind: 'visual', art: 2, cat: 4, author: '旅人', version: '1.0.3' } })); r = run(['publish', '导出.json', '--json']); ok(r.j?.version === '1.0.3' && shelf().works[0].art === 2 && shelf().works[0].kind === 'css', '界面导出的文件也认，旧的类型名换成新的', r);
 r = run(['publish', '--name', '字'.repeat(31), '--category', '没有的', '--type', '没有的', '--summary', '好', '--tags', '一二三四五六七八九', '--version', 'x', '--json']); ok(r.code === 1 && ['name', 'category', 'type', 'content', 'tags', 'version'].every(f => r.j.errors.some(e => e.field === f)), '每个字段的错都列出来', r.j); W('假.png', 'not image'); r = run(['publish', '--name', '假封面', '--category', '文风', '--summary', '好', '--content', '好', '--cover', '假.png', '--json']); ok(r.code === 1 && r.j.errors[0].field === 'cover', '假图片', r.j); W('横.png', png(1600, 900)); r = run(['check', '-', '--json'], JSON.stringify({ name: '横封面', category: '文风', summary: '好', content: '好', cover: '横.png' })); ok(r.j?.warnings.some(w => w.includes('横版')), '横版封面会提醒', r);
 r = run(['publish', '--name', '没找到正文', '--category', '文风', '--summary', '好', '--content', '不在.md', '--json']); ok(r.code === 1 && r.j.errors[0].message.includes('找不到作品内容文件'), '正文文件不存在', r.j); r = run(['list', '--json']); ok(r.j.count === shelf().works.length, '列表', r.j); r = run(['show', id]); ok(r.out.includes('每晚来两位客人'), '查看', r.out); r = run(['remove', 'my-none', '--json']); ok(r.code === 1, '移除不存在的'); const cover = shelf().works.find(w => w.id === id).cover; r = run(['remove', id, '--json']); ok(r.j.state === 'removed' && !shelf().works.some(w => w.id === id) && !fs.existsSync(path.join(FILES, cover)), '移除，封面一起清掉', r.j);
+// 本地测试使用文件传递大作品，不占用命令行参数长度。
+{
+  const max = 20 * 1024 * 1024;
+  ok(run(['schema']).j?.properties?.content?.['x-maxBytes'] === max && run(['guide']).out.includes('20 MiB'), '字段说明和发布指南标出 UTF-8 字节上限');
+  const args = ['容量.txt', '--name', '容量', '--category', '文风', '--summary', '字节边界。', '--json'];
+  const unit = '甲A😀', n = (max - 8) / 8;
+  const text = '  \n ' + unit.repeat(n) + '\n  \n';
+  W(args[0], text);
+  r = run(['check', ...args]);
+  ok(r.j?.ok && r.j.bytes === max && r.j.length === n * 3 + 8, '中英文和表情恰好 20 MiB 可通过，字数另计', r.j);
+  r = run(['publish', ...args]);
+  ok(r.j?.ok && shelf().works.find(x => x.id === r.j.id)?.content === text, '20 MiB 正文发布到本机，首尾空白完整保留', r.j);
+  const workId = r.j?.id;
+  W(args[0], text + ' ');
+  r = run(['publish', ...args]);
+  ok(r.code === 1 && r.j?.errors.some(e => e.field === 'content' && e.message.includes('20 MiB')) && shelf().works.find(x => x.id === workId)?.content === text, '多一个空格超上限，保留原有版本', r.j);
+  W(args[0], ' 甲\r\n乙 \r\n');
+  r = run(['publish', ...args]);
+  ok(r.j?.ok && shelf().works.find(x => x.id === workId)?.content === ' 甲\n乙 \n', '保留首尾空格和末行，CRLF 仍按原规则转为 LF', r.j);
+  W(args[0], ' \n \t ');
+  r = run(['check', ...args]);
+  ok(r.code === 1 && r.j?.errors.some(e => e.field === 'content'), '只含空白的正文仍会被拒绝', r.j);
+}
 // 八个一起发，一件都不能丢
 const before = shelf().works.length; await Promise.all(Array.from({ length: 8 }, (_, i) => new Promise(res => spawn(process.execPath, [CLI, 'publish', '--name', '并发' + i, '--category', '文风', '--summary', '同时发布。', '--content', '第' + i, '--to', 'local'], { cwd: T, env, stdio: 'ignore' }).on('close', res)))); ok(shelf().works.length === before + 8, '八个同时发，一件不少', shelf().works.length - before); ok(!fs.readdirSync(FILES).some(f => /lock|tmp/.test(f)), '不留临时文件', fs.readdirSync(FILES).filter(f => /lock|tmp/.test(f)));
 fs.writeFileSync(path.join(FILES, 'hemini-workshop.json'), '{坏了'); r = run(['publish', '--name', '坏清单', '--category', '文风', '--summary', '好', '--content', '好', '--json']); ok(r.code === 2 && fs.readFileSync(path.join(FILES, 'hemini-workshop.json'), 'utf8') === '{坏了', '清单坏了就停下，不覆盖', r.j);

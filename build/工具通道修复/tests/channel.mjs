@@ -168,7 +168,6 @@ const fixture = () => {
 const skip = [
   x=>x.turn.pgStream=false, x=>x.turn.report.mode='native', x=>x.turn.report.trusted=false, x=>x.draft.mixed=true,
   x=>x.turn.automatic=true,x=>x.turn.floor=-1,x=>x.ctx.groupId='g',x=>x.ctx.groupId=0,x=>x.ctx.mainApi='text',
-  x=>x.ctx.canPerformToolCalls=()=>false,x=>x.ctx.chatCompletionSettings.function_calling=false,
   x=>x.ctx.ToolManager.tools.push({name:tool}),x=>x.ctx.streamingProcessor=null,
   x=>x.ctx.ToolManager.tools.push({toFunctionOpenAI:()=>({function:{name:tool}})}),
   x=>x.stream.abortController.abort(),x=>x.stream.isStopped=true,x=>x.stream.messageId=1,x=>x.stream.isFinished=true,

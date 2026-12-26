@@ -18,6 +18,8 @@ export async function testSemantic(check) {
     { results:body.documents.map((s,index) => ({index, relevance_score:/虎符|渡船|信物/.test(s) ? 0.95 : 0.01}))
       .sort((a,b) => b.relevance_score - a.relevance_score).slice(0, body.top_n) };
   let respond = stub;
+  // 长等待按四十分之一走，记下程序要求等多久来核对，不用真的干等
+  const asked = [], slow = (fn, ms, ...rest) => { asked.push(ms); return setTimeout(fn, ms >= 300 ? ms / 40 : ms, ...rest); };
   const W = { AbortController, localStorage: { getItem:k => storage.get(k), setItem:(k,v) => storage.set(k,v) },
     fetch:async (url, opts) => {
       const body = JSON.parse(opts.body);
@@ -27,7 +29,7 @@ export async function testSemantic(check) {
     } };
   const { model, context, memory, create } = vm.runInNewContext([...files,
     '({model:createSemanticSearch(),context:AstraContext,memory:HeminiMemory,create:createSemanticSearch})'].join('\n'),
-    { W, URL, setTimeout, clearTimeout, clampNum:(x,low,high) => Math.min(high,Math.max(low,x)) });
+    { W, URL, setTimeout: slow, clearTimeout, clampNum:(x,low,high) => Math.min(high,Math.max(low,x)) });
   const verify = (v,m) => check(!!v,'模型检索：' + m);
   const invalid = async fn => {try { await fn(); return false; } catch { return true; }};
   const search = (data = {}) => model.search({input:user,pool, ...data});
@@ -181,15 +183,14 @@ export async function testSemantic(check) {
   model.cancel('build');
   verify(await invalid(() => indexing) && !model.state().manual,'可停止正在建立的索引');
   release();
-  const t = Date.now(), timed = await search();
-  const wait = Date.now() - t;
+  asked.length = 0; const timed = await search(), wait = Math.max(0, ...asked);
   verify(timed.stats.timeout && wait >= 2000 && wait < 3000 && !timed.picked.size && calls.at(-1).opts.signal.aborted,
     '无响应时到达总时限即返回本地处理');
   const snapshot = JSON.stringify(timed.stats);
   release(); await new Promise(r => setTimeout(r,0));
   verify(!model.state().size && snapshot === JSON.stringify(timed.stats),'超时后的迟到回包不能覆盖诊断和缓存');
   model.configure({embed:{...embed,url:'http://127.0.0.1:17331'}});
-  const localStart = Date.now(), local = await search(), localMs = Date.now() - localStart;
+  asked.length = 0; const local = await search(), localMs = Math.max(0, ...asked);
   verify(local.stats.timeout && localMs >= 850 && localMs < 1700, '本机检索只等一秒');
   release();
   model.configure({embed,rank});
@@ -198,5 +199,5 @@ export async function testSemantic(check) {
   verify(partial.stats.timeout && partial.picked.get('v/1')?.reason === '语义相近','重排超时时保留已完成的向量召回');
   release(); await new Promise(r => setTimeout(r,0));
   verify(partial.picked.get('v/1')?.reason === '语义相近','迟到的重排不能改写本轮发送结果');
-  console.log('向量与重排模拟，连接组合、权限、乱序、索引、切换与迟到回包，超时实测',wait,'ms');
+  console.log('向量与重排模拟，连接组合、权限、乱序、索引、切换与迟到回包，总时限',wait,'ms');
 }

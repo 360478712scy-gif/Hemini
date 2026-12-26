@@ -1,4 +1,5 @@
 /* ── 剧情档案 ── 整屏的二级界面。顶上把整个故事画成一排楼（一座一卷，宽是楼层数，高是写了多少），左边挑卷，中间读和改，右边是长期账本 */
+/* 苹果手机横过来会自己把字放大来排版，算出来的宽度就不对了，关掉 */ :host { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .arc { --row: 64px; } .arc .fw-deck { grid-auto-flow: row; grid-template-columns: 276px minmax(0, 640px) 316px; grid-template-rows: auto min(612px, calc(100dvh - 280px)); gap: 16px 18px; }
 .arc .fw-win { min-height: 0; } .arc-t { grid-column: 1 / -1; } .arc-l, .arc-r, .arc-m { display: grid; grid-template-rows: auto minmax(0, 1fr); } .arc-m { grid-template-rows: minmax(0, 1fr) auto; }
 .arc button { font-family: inherit; } .arc [hidden] { display: none !important; }

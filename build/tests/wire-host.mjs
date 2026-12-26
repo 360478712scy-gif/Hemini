@@ -49,6 +49,10 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
   };
   await page.route(routeUrl,redirect);
   try {
+    if (process.env.HEMINI_COMPAT_TEST) {
+      const {checkCompat}=await import('./compat-host.mjs');
+      return await checkCompat({page,generate,endpoint,packets,errors,respond:fn=>{response=fn;}});
+    }
     await page.evaluate(endpoint=>{
       const c=SillyTavern.getContext();
       Object.assign(c.chatCompletionSettings,{chat_completion_source:'custom',custom_model:'pg-gemini-4-neon',

@@ -49,16 +49,21 @@ try {
   }
   if (flags.length === 0 || flags.includes('--all')) {
     fs.mkdirSync(path.join(temp,'src'));
-    for (const id of ['stamp','context','memory','semantic','layers','turn-state','display-repair']) {
+    for (const id of ['stamp','context','memory','semantic','layers','turn-state','display-repair','chat-css']) {
       const name = id + '.js', module = read('../src/' + name);
       assert(panel.includes(module.trimEnd()), '构建产物与源码不一致 ' + name);
       fs.writeFileSync(path.join(temp,'src',name),module);
     }
-    for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
+    for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt','sample-text.json','compat.js','cast.js']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
     await import('./channel.mjs');
+    await import('./tail-directives.mjs');
+    await import('./light-route.mjs');
+    await import('./compat-wire.mjs');
+    await import('../../tests/workshop-size.mjs');
     run('tests/run-tests.mjs');
     for (const name of ['response','reply-guard','error-log']) fs.writeFileSync(path.join(temp,'src',name+'.js'),read('../src/'+name+'.js'));
-    fs.copyFileSync(local('channel.js'),path.join(temp,'src/channel.js'));
+    fs.mkdirSync(path.join(temp,'工具通道修复'),{recursive:true});
+    fs.copyFileSync(local('channel.js'),path.join(temp,'工具通道修复/channel.js'));
     run('tests/reply-guard.mjs');
     // 创意工坊命令行：在临时文件夹里仿一个酒馆，不碰真的
     fs.copyFileSync(local('../dist/hemini-workshop.mjs'),path.join(dist,'hemini-workshop.mjs'));
@@ -80,6 +85,9 @@ try {
   if (flags.includes('--wire') || flags.includes('--all')) {
     execFileSync(process.execPath,['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit',
       env:{ ...process.env, HEMINI_WIRE_TEST:'1' } });
+  }
+  if (flags.includes('--compat') || flags.includes('--all')) {
+    execFileSync(process.execPath,['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit', env:{ ...process.env, HEMINI_COMPAT_TEST:'1' } });
   }
   if (flags.includes('--archive') || flags.includes('--all')) {
     for (const mode of ['mobile','recovery']) execFileSync(process.execPath, ['tests/host-fixture.mjs'], { cwd:temp, stdio:'inherit',

@@ -7,6 +7,8 @@ function readRow(el) {
   if (radios.length) { const i = radios.findIndex(b => b.getAttribute('aria-checked') === 'true'); return { kind: 'pick', i, n: radios.length, acts: radios.map(b => b.disabled ? '' : b.dataset.act), text: i < 0 ? (radios.every(b => b.disabled) ? '不使用' : '自定义') : name(radios[i]) }; }
   // 自己的方案和内置的都对得上时，写自己起的名字
   if (key === 'schemes') { const mine = [...el.querySelectorAll('.kit .scheme')], b = [...mine, ...[...el.querySelectorAll('.scheme')].filter(x => !mine.includes(x))], i = b.findIndex(x => x.getAttribute('aria-pressed') === 'true'), from = heminiKits.last; return { kind: 'open', text: i >= 0 ? name(b[i]) : from ? from.name + '（已修改）' : '自定义' }; }
+  // 点行只查看说明，显式点击按钮才换排版，手机也能先看清缓存影响。
+  if (key === 'routeRefresh') return { kind: 'open', text: el.querySelector('[data-layout]')?.dataset.layout || '' };
   if (sw) return { kind: 'switch', on: sw.getAttribute('aria-checked') === 'true', acts: [sw.disabled ? '' : sw.dataset.act], sw: sw.outerHTML };
   if (steps.length) return { kind: 'step', acts: steps.map(b => b.disabled ? '' : b.dataset.act), text: ((el.querySelector('output') || el.querySelector('.sum-step span'))?.textContent || '').replace(/(\d)([\u4e00-\u9fff])/, '$1 $2') };
   if (sel) return { kind: 'open', text: sel.selectedOptions[0]?.textContent || '' };

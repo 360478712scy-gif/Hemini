@@ -11,9 +11,9 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 
 const { cats: CATS, kinds: KINDS } = {"cats":["全部","文风","写作增强","故事玩法","阅读美化","功能扩展","整套方案"],"kinds":{"text":"提示词","regex":"正则","world":"世界书","css":"界面样式","script":"脚本","kit":"预设方案","pack":"组合包"}};
-const VERSION = "1.2.4";
+const VERSION = "1.2.5";
 const SHELF = 'hemini-workshop.json', FORMAT = 'hemini-workshop-shelf-1', CONFIG = path.join(os.homedir(), '.hemini-workshop.json');
-const CAT_ALIAS = { style: 1, craft: 2, play: 3, look: 4, tool: 5, kit: 6 }, LIMIT = { name: 30, author: 12, summary: 58, about: 400, content: 600000, sample: 1200, before: 800, changes: 80 }, TAGS = 8, TAG = 8, PARTS = 6, PART = 16, COVER = 4 * 1048576;
+const CAT_ALIAS = { style: 1, craft: 2, play: 3, look: 4, tool: 5, kit: 6 }, LIMIT = { name: 30, author: 12, summary: 58, about: 400, content: 20 * 1024 * 1024, sample: 1200, before: 800, changes: 80 }, TAGS = 8, TAG = 8, PARTS = 6, PART = 16, COVER = 4 * 1048576;
 const SITE = process.env.HEMINI_WORKSHOP || 'https://workshop.hemini.workers.dev', TERMS = 1, STATE = { live: '已上架', hold: '未通过检查', wait: '检查中', pulled: '已撤下' };
 const EXT = { png: 'png', jpg: 'jpg', jpeg: 'jpg', webp: 'webp', avif: 'avif' };
 
@@ -94,7 +94,7 @@ function gather(src, flag) {
 }
 // 没写类型时看内容猜
 function guess(t) { let v; if (/^\s*[[{]/.test(t)) try { v = JSON.parse(t); } catch { } if (!v) return 'text'; const a = Array.isArray(v) ? v : [v]; return v.format === 'hemini-pack-1' ? 'pack' : v.entries ? 'world' : a.every(r => typeof r?.findRegex === 'string') ? 'regex' : v.state?.prompts ? 'kit' : a.some(r => r?.type === 'script' || r?.type === 'folder') ? 'script' : 'text'; }
-const list = v => (Array.isArray(v) ? v : String(v ?? '').split(/[,，、\s]+/)).map(s => String(s).trim()).filter(Boolean), len = s => [...s].length;
+const list = v => (Array.isArray(v) ? v : String(v ?? '').split(/[,，、\s]+/)).map(s => String(s).trim()).filter(Boolean), len = s => { let n = 0; for (const _ of s) n++; return n; };
 // 图片认内容不认后缀，顺便读出宽高
 function sniff(b) {
   if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { ext: 'png', w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
@@ -107,9 +107,16 @@ function shrink(c) {
   if (c.buf.length < 500000 && !(c.h > 1200)) return c; const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hemini-cover-')), a = path.join(d, 'a.' + c.ext), o = path.join(d, 'o.jpg'); try { fs.writeFileSync(a, c.buf); const H = String(Math.min(900, c.h || 900)); for (const [cmd, args] of [...(process.platform === 'darwin' ? [['sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '84', '--resampleHeight', H, a, '--out', o]]] : []), ['magick', [a, '-resize', 'x' + H + '>', '-quality', '84', o]], ['ffmpeg', ['-y', '-loglevel', 'error', '-i', a, '-vf', 'scale=-2:' + H, '-q:v', '4', o]]]) try { execFileSync(cmd, args, { stdio: 'ignore', timeout: 30000 }); const b = fs.readFileSync(o), s = sniff(b); if (s && b.length < c.buf.length) return { ...c, buf: b, ...s, small: true }; } catch { } return c; } finally { fs.rmSync(d, { recursive: true, force: true }); }
 }
 // ── 检查 ── 有几处问题就一次说全
+// 正文按原始 UTF-8 字节计量，保留首尾空白和原有的换行转换。
+function mainText(value, no) {
+  const text = String(value ?? ''), bytes = Buffer.byteLength(text, 'utf8');
+  if (bytes > LIMIT.content) no('content', `作品内容（content）最多 20 MiB（${LIMIT.content} 字节），当前为 ${bytes} 字节。`);
+  else if (!/\S/.test(text)) no('content', '缺少作品内容（content）。');
+  return text.replace(/\r\n/g, '\n');
+}
 function inspect(g) {
   const { raw } = g, bad = [], warn = [], no = (field, message) => bad.push({ field, message }), one = (k, t, must) => { const v = String(raw[k] ?? '').trim(); if (!v && must) no(k, `缺少${t}（${k}）。`); else if (len(v) > LIMIT[k]) no(k, `${t}（${k}）最多 ${LIMIT[k]} 个字，现在有 ${len(v)} 个。`); return v; }, long = (k, t, must) => { const v = String(g[k] ?? '').replace(/\r\n/g, '\n').trim(); if (!v && must) no(k, `缺少${t}（${k}）。`); else if (len(v) > LIMIT[k]) no(k, `${t}（${k}）最多 ${LIMIT[k]} 个字，现在有 ${len(v)} 个。`); return v; };
-  const name = one('name', '作品名称', 1), desc = one('summary', '简介', 1), author = one('author', '作者名称') || config().author || '旅人', change = one('changes', '更新说明'), content = long('content', '作品内容', 1), sample = long('sample', '试读'), before = long('before', '对照原文'), about = long('about', '详细说明'); if (/^(作品名称|用一句话介绍作品)$/.test(name) || desc === '用一句话介绍作品') no('name', '名称或简介还是模板里的占位文字。');
+  const name = one('name', '作品名称', 1), desc = one('summary', '简介', 1), author = one('author', '作者名称') || config().author || '旅人', change = one('changes', '更新说明'), content = mainText(g.content, no), sample = long('sample', '试读'), before = long('before', '对照原文'), about = long('about', '详细说明'); if (/^(作品名称|用一句话介绍作品)$/.test(name) || desc === '用一句话介绍作品') no('name', '名称或简介还是模板里的占位文字。');
   const c = String(raw.category ?? '').trim(), cat = CATS.indexOf(c) > 0 ? CATS.indexOf(c) : CAT_ALIAS[c.toLowerCase()] || (/^[1-6]$/.test(c) ? +c : 0); if (!cat) no('category', `${c ? '没有这个分类：' + c : '缺少分类（category）'}。可选：${CATS.slice(1).join('、')}。`);
   const t = String(raw.type ?? guess(content)).trim().replace(/^visual$/, 'css'), kind = Object.hasOwn(KINDS, t) ? t : Object.keys(KINDS).find(k => KINDS[k] === t); if (!kind) no('type', `没有这个作品类型：${t}。可选：${Object.entries(KINDS).map(([k, v]) => v + '（' + k + '）').join('、')}。`);
   const tags = list(raw.tags), parts = Array.isArray(raw.includes) ? raw.includes.map(s => String(s).trim()).filter(Boolean) : String(raw.includes ?? '').split(/[,，、\n]+/).map(s => s.trim()).filter(Boolean); if (tags.length > TAGS) no('tags', `标签（tags）最多 ${TAGS} 个，现在有 ${tags.length} 个。`); for (const x of tags) if (len(x) > TAG) no('tags', `标签“${x}”太长，每个最多 ${TAG} 个字。`); if (parts.length > PARTS) no('includes', `包含内容（includes）最多 ${PARTS} 项，现在有 ${parts.length} 项。`); for (const x of parts) if (len(x) > PART) no('includes', `包含内容“${x}”太长，每项最多 ${PART} 个字。`);
@@ -179,7 +186,7 @@ async function publish(src, flag) {
   const state = out.same ? 'unchanged' : out.dry ? 'checked' : out.update ? 'updated' : 'published';
   say(flag, { ok: true, state, id: out.id, name: r.work.name, version: out.version, tavern: store.where, warnings: r.warn }, ({ unchanged: '内容没有变化，未重复发布', checked: out.update ? '检查通过，将更新' : '检查通过，将发布', updated: '已更新', published: '已发布' })[state] + `：${r.work.name}　v${out.version}　${out.id}` + (state === 'unchanged' || dry ? '' : '\n打开创意工坊即可看到。已经打开的会自动刷新。') + r.warn.map(w => '\n提醒：' + w).join(''));
 }
-async function check(src, flag) { const g = gather(src, flag), r = inspect(g); say(flag, { ok: true, state: 'checked', name: r.work.name, category: CATS[r.work.cat], type: r.work.kind, length: len(r.work.content), warnings: r.warn }, `检查通过：${r.work.name}　${CATS[r.work.cat]}　${KINDS[r.work.kind]}　正文 ${len(r.work.content)} 字` + r.warn.map(w => '\n提醒：' + w).join('')); }
+async function check(src, flag) { const g = gather(src, flag), r = inspect(g), length = len(r.work.content), bytes = Buffer.byteLength(g.content, 'utf8'); say(flag, { ok: true, state: 'checked', name: r.work.name, category: CATS[r.work.cat], type: r.work.kind, length, bytes, warnings: r.warn }, `检查通过：${r.work.name}　${CATS[r.work.cat]}　${KINDS[r.work.kind]}　正文 ${length} 字（${bytes} 字节）` + r.warn.map(w => '\n提醒：' + w).join('')); }
 const brief = w => ({ id: w.id, name: w.name, author: w.author, category: CATS[w.cat], type: w.kind, version: w.version, updated: w.updated, by: w.by === 'cli' ? 'cli' : 'ui' });
 async function show(id, flag) { if (/^w[a-z0-9]{11}$/.test(id || '')) return showOnline(id, flag); const v = await load(locate(flag)), w = v.works.find(w => w.id === id || w.name === id); if (!w) throw new Bad([{ field: 'id', message: '没有这件作品：' + (id || '（未填写编号）') }]); say(flag, { ok: true, work: w }, [`${w.name}　v${w.version}　${w.id}`, `${CATS[w.cat]} · ${KINDS[w.kind]} · 作者 ${w.author} · 更新于 ${w.updated.slice(0, 16).replace('T', ' ')}`, w.desc, ...(w.about ? ['', w.about] : []), '', w.content].join('\n')); }
 async function all(flag) { if (flag.to !== 'local') return mineOnline(flag); const s = locate(flag), v = await load(s), l = v.works.map(brief); say(flag, { ok: true, tavern: s.where, count: l.length, works: l }, l.length ? l.map(w => `${w.id}　${w.name}　v${w.version}　${w.category}　${w.author}　${w.updated.slice(0, 10)}`).join('\n') : '还没有发布作品。'); }
@@ -189,7 +196,7 @@ function fresh(dir, flag) {
   if (!dir) throw new Bad([{ field: 'path', message: '请指定新文件夹的名字。' }]); const d = path.resolve(dir); if (fs.existsSync(path.join(d, 'work.json'))) throw new Bad([{ field: 'path', message: '这个文件夹里已经有作品：' + d }]); fs.mkdirSync(d, { recursive: true });
   fs.writeFileSync(path.join(d, 'work.json'), JSON.stringify({ name: flag.name || '作品名称', author: flag.author || config().author || '旅人', category: flag.category || CATS[1], type: flag.type || 'text', summary: '用一句话介绍作品', about: '', tags: [], includes: [], changes: '首次发布。', content: 'content.md', cover: '', adult: false }, null, 2) + '\n'); if (!fs.existsSync(path.join(d, 'content.md'))) fs.writeFileSync(path.join(d, 'content.md'), ''); say(flag, { ok: true, state: 'created', path: d }, `已新建：${d}\n填写 work.json，把正文写进 content.md，封面存成 cover.png，然后运行 publish ${dir}`);
 }
-const schema = () => ({ $schema: 'https://json-schema.org/draft/2020-12/schema', title: 'Hemini 创意工坊作品', type: 'object', required: ['name', 'category', 'summary', 'content'], properties: { id: { type: 'string', description: '发布后自动写入，请勿自行填写' }, name: { type: 'string', maxLength: LIMIT.name, description: '作品名称' }, author: { type: 'string', maxLength: LIMIT.author, description: '作者名称' }, category: { enum: [...CATS.slice(1), ...Object.keys(CAT_ALIAS)], description: '分类' }, type: { enum: [...Object.keys(KINDS), ...Object.values(KINDS)], default: 'text', description: '作品类型' }, summary: { type: 'string', maxLength: LIMIT.summary, description: '一句话简介' }, about: { type: 'string', maxLength: LIMIT.about, description: '详细说明' }, content: { type: 'string', maxLength: LIMIT.content, description: '作品内容，可以直接写，也可以写文件名' }, sample: { type: 'string', maxLength: LIMIT.sample, description: '试读，展示启用后的效果' }, before: { type: 'string', maxLength: LIMIT.before, description: '未启用时的对照文本，与 sample 对比' }, tags: { type: 'array', maxItems: TAGS, items: { type: 'string', maxLength: TAG }, description: '搜索标签' }, includes: { type: 'array', maxItems: PARTS, items: { type: 'string', maxLength: PART }, description: '包含内容' }, changes: { type: 'string', maxLength: LIMIT.changes, description: '本次更新说明' }, version: { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$', description: '省略时自动递增' }, cover: { type: 'string', description: '封面图片的文件名，3:4 竖版' }, coverStyle: { type: 'integer', minimum: 1, maximum: 6, description: '没有封面时使用的自动封面样式' }, adult: { type: 'boolean', default: false, description: '成人向作品' } } });
+const schema = () => ({ $schema: 'https://json-schema.org/draft/2020-12/schema', title: 'Hemini 创意工坊作品', type: 'object', required: ['name', 'category', 'summary', 'content'], properties: { id: { type: 'string', description: '发布后自动写入，请勿自行填写' }, name: { type: 'string', maxLength: LIMIT.name, description: '作品名称' }, author: { type: 'string', maxLength: LIMIT.author, description: '作者名称' }, category: { enum: [...CATS.slice(1), ...Object.keys(CAT_ALIAS)], description: '分类' }, type: { enum: [...Object.keys(KINDS), ...Object.values(KINDS)], default: 'text', description: '作品类型' }, summary: { type: 'string', maxLength: LIMIT.summary, description: '一句话简介' }, about: { type: 'string', maxLength: LIMIT.about, description: '详细说明' }, content: { type: 'string', 'x-maxBytes': LIMIT.content, description: '文件名或正文，作品正文按 UTF-8 计算，最大 20 MiB（20971520 字节）' }, sample: { type: 'string', maxLength: LIMIT.sample, description: '试读，展示启用后的效果' }, before: { type: 'string', maxLength: LIMIT.before, description: '未启用时的对照文本，与 sample 对比' }, tags: { type: 'array', maxItems: TAGS, items: { type: 'string', maxLength: TAG }, description: '搜索标签' }, includes: { type: 'array', maxItems: PARTS, items: { type: 'string', maxLength: PART }, description: '包含内容' }, changes: { type: 'string', maxLength: LIMIT.changes, description: '本次更新说明' }, version: { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$', description: '省略时自动递增' }, cover: { type: 'string', description: '封面图片的文件名，3:4 竖版' }, coverStyle: { type: 'integer', minimum: 1, maximum: 6, description: '没有封面时使用的自动封面样式' }, adult: { type: 'boolean', default: false, description: '成人向作品' } } });
 const HELP = `Hemini 创意工坊 命令行 ${VERSION}
 
 用法：node hemini-workshop.mjs <命令> [参数]
@@ -207,6 +214,8 @@ const HELP = `Hemini 创意工坊 命令行 ${VERSION}
   connect <酒馆文件夹或网址>    连接酒馆，与酒馆内的工坊共用同一身份
   guide                         完整说明：字段、限制和示例，供 agent 阅读
   schema                        work.json 的 JSON Schema
+
+每件作品的正文最大 20 MiB，按 UTF-8 字节数计算。
 
 常用参数
   --json            输出 JSON，便于程序读取
@@ -236,7 +245,7 @@ const GUIDE = `Hemini 创意工坊 · 发布说明
     name       作品名称，最多 ${LIMIT.name} 字，必填
     category   分类，必填：${CATS.slice(1).join('、')}
     summary    一句话简介，最多 ${LIMIT.summary} 字，必填
-    content    作品内容的文件名或正文，最多 ${LIMIT.content} 字，必填
+    content    作品内容的文件名或正文，按 UTF-8 计算，最多 20 MiB（${LIMIT.content} 字节），必填
     type       作品类型：${Object.entries(KINDS).map(([k, v]) => k + '（' + v + '）').join('、')}，省略时按内容判断
                regex、world、script 使用酒馆或酒馆助手导出的文件；script 也可以直接写 JavaScript
                pack 为组合包：{"format":"hemini-pack-1","items":[{"kind":"text","name":"规则","content":"…"}]}

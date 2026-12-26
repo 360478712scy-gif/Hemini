@@ -1,9 +1,9 @@
 // 酒馆原生思考是 .mes_text 的同级节点。全页只挂一条样式，切预设时撤下。
-// 不改聊天。酒馆把五栏从正文移到「已解析」区时，只补一份显示，不复用模型原生记录。
+// 不改聊天。五栏被酒馆移进思考区，或者模型直接写在自带的思考里时，补一份显示；只取完整的五栏，其余思考不拿出来。
 const nativeReasoningView = (() => {
   const key = 'hemini-hide-native-reasoning-v1';
   const title = '隐藏酒馆原生思考';
-  const ready = 'details.mes_reasoning_details[data-type="parsed"][data-state="done"][data-has-content="true"]';
+  const ready = 'details.mes_reasoning_details:is([data-type="parsed"],[data-type="model"])[data-state="done"][data-has-content="true"]';
   const marker = '[data-hemini-parsed-slate]';
   const owned = new WeakSet();
   let hidden = true, style, template;
@@ -25,16 +25,18 @@ const nativeReasoningView = (() => {
   function fields(box, ctx) {
     const block = box.closest('.mes_block'), id = Number(block?.parentElement?.getAttribute('mesid'));
     const msg = ctx.chat?.[id];
-    if (!msg || msg.is_user || msg.is_system || msg.extra?.reasoning_type !== 'parsed' ||
+    if (!msg || msg.is_user || msg.is_system || !/^(?:parsed|model)$/.test(msg.extra?.reasoning_type || '') ||
         !box.matches(ready) || block.querySelector('.mes_text .custom-hm-slate') || !canFold(ctx)) return;
     const content = box.querySelector('.mes_reasoning');
     if (!content || content.querySelector('style,script,[hidden],[style],iframe,pre,code,details')) return;
     const text = content.textContent.trim();
-    if (!text || text.length > 8192 || !text.startsWith('【')) return;
-    const parts = text.split(/^[ \t　]*【\s*([^【】\r\n]{1,10}?)\s*】/gm);
-    if (parts.length !== 11 || parts[0] || parts.filter((_, i) => i % 2).join() !== '局势,因果,黑箱,活人,镜头') return;
-    const values = [2, 4, 6, 8, 10].map(i => parts[i].trim());
-    if (values.every(Boolean)) return values;
+    if (!text || text.length > 120000) return;
+    // 前后可以有别的话；写了几稿的取最后完整的一组。最后一栏到空行为止，后面的话不算进去
+    const rows = [...text.matchAll(/^[ \t　]*(?:\*\*)?【\s*(局势|因果|黑箱|活人|镜头)\s*】(?:\*\*)?/gm)], names = '局势,因果,黑箱,活人,镜头';
+    let at = rows.length - 5; while (at >= 0 && rows.slice(at, at + 5).map(m => m[1]).join() !== names) at--;
+    if (at < 0) return;
+    const values = [0, 1, 2, 3, 4].map(i => { const m = rows[at + i], next = rows[at + i + 1]; let v = text.slice(m.index + m[0].length, next ? next.index : text.length).trim(); if (i === 4) v = v.split(/\n[ \t　]*\n/)[0].trim(); return v; });
+    if (values.every(Boolean) && values.join('').length <= 24000) return values;
   }
   function remove(node) {
     if (owned.has(node)) node.remove();

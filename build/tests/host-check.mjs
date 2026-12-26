@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(data, 'OpenAI Settings/Hemini-Test.json'), JSON.strin
 const browser = process.env.HEMINI_WEBKIT === '1' ? await webkit.launch({headless:true}) :
   await chromium.launch({ headless: true, channel: process.env.CHROME_CHANNEL || 'chrome' });
 const panelTest = process.env.HEMINI_PANEL_TEST;
-const mobile = process.env.HEMINI_EJS_TEST === 'mobile' || !!process.env.HEMINI_ARCHIVE_TEST;
+const mobile = process.env.HEMINI_TEST_WIDTH === 'mobile' || process.env.HEMINI_EJS_TEST === 'mobile' || !!process.env.HEMINI_ARCHIVE_TEST;
 const page = await browser.newPage({ viewport: mobile ? {width:390,height:844} : { width: 1240, height: 868 },
   serviceWorkers:'block', ...(mobile ? { isMobile:true, hasTouch:true, deviceScaleFactor:2 } : {}) });
 page.setDefaultTimeout(12000);
@@ -107,6 +107,7 @@ try {
     for (let v = 1; v <= 5; v++) localStorage.setItem('hemini-guide-seen-v' + v, '1');
     for (const k of ['bar-v1', 'shop-v1']) localStorage.setItem('hemini-guide-' + k, '1');
     localStorage.setItem('hemini-auto-update-v1', '0');
+    localStorage.setItem('hemini-pack-ask-v1', '1.2');
     localStorage.setItem('hemini-theme-offer-v1', '1');   // “要不要装配套主题”在 panel-host.mjs 里单独测
   });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -159,7 +160,7 @@ try {
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];
   }
   // @host-scenarios
-  const test = process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST ? null : await generate('敲敲木窗。');
+  const test = process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST || process.env.HEMINI_COMPAT_TEST ? null : await generate('敲敲木窗。');
   if (process.env.HEMINI_IMPORT_TEST) {
     assert(useHelper,'同名导入测试需要酒馆助手');
     const { testSameName }=await import('./same-name-host.mjs');
@@ -173,7 +174,7 @@ try {
   } else if (process.env.HEMINI_CARD_TEST) {
     const { testCard } = await import('./card-render-host.mjs');
     await testCard({page,generate,calls,errors,respond(text){ reply=text; }});
-  } else if (process.env.HEMINI_WIRE_TEST) {
+  } else if (process.env.HEMINI_WIRE_TEST || process.env.HEMINI_COMPAT_TEST) {
     const { testWire } = await import('./wire-host.mjs');
     await testWire({page,generate,calls,errors,url,inspect});
   } else if (process.env.HEMINI_ARCHIVE_TEST === 'recovery') {
@@ -298,30 +299,27 @@ try {
     await panel.choose('clean', 'protocol|clean|' + clean);
     assert.equal((await inspect()).config.clean, clean);
   }
-  // 函数调用开着时不提示；玩家在酒馆里关掉以后，说明里出现「启用函数调用」，点一下恢复
-  assert.equal(preset.function_calling, true);
-  await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: true }));   // 这一段查的就是出厂的样子
-  await panel.room('engine'); await panel.look('toolBody');
-  assert.equal(await panel.inCard('protocol|enableCalling').count(), 0);
-  await panel.room('reader');
+  // 酒馆自己的函数调用开关不影响这两项，也不应被面板改写。
   await page.evaluate(() => {
+    window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: true, lightRoute: true });
     const box = document.querySelector('#openai_function_calling');
     box.checked = false;
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await panel.room('engine'); await panel.look('toolBody');
-  assert.match(await panel.card.innerText(), /未启用函数调用/);
-  assert(!await page.evaluate(() => document.querySelector('#openai_function_calling').checked), '打开页面不能擅自替玩家勾回去');
   const callsBeforeSetting = calls.length;
-  await panel.inCard('protocol|enableCalling').click();
-  await panel.inCard('protocol|enableCalling').waitFor({ state: 'detached' });
-  assert(await page.evaluate(() => document.querySelector('#openai_function_calling').checked &&
-    window.SillyTavern.getContext().chatCompletionSettings.function_calling));
+  assert.equal(await panel.inCard('protocol|enableCalling').count(), 0);
+  assert.doesNotMatch(await panel.card.innerText(), /未启用函数调用/);
+  for (const k of ['toolForms', 'toolSession', 'toolCoexist', 'toolContext', 'toolHistory', 'toolDirectives', 'forwardEffort'])
+    assert.equal(await panel.row(k).count(), 0);
+  await panel.flip('protocol|flag|lightRoute'); assert(!(await inspect()).config.lightRoute);
+  await panel.look('routeRefresh'); assert(await panel.inCard('protocol|routeLayout|next').isDisabled());
+  await panel.flip('protocol|flag|lightRoute'); assert((await inspect()).config.lightRoute);
+  await panel.flip('protocol|flag|toolBody'); assert(!(await inspect()).config.toolBody);
+  assert(await panel.inList('protocol|flag|lightRoute').isDisabled());
+  await panel.flip('protocol|flag|toolBody'); assert((await inspect()).config.toolBody);
+  assert(!await page.evaluate(() => document.querySelector('#openai_function_calling').checked), '酒馆开关应维持关闭');
   assert.equal(calls.length, callsBeforeSetting);
-  await panel.flip('protocol|flag|toolBody');assert(!(await inspect()).config.toolBody && (await inspect()).config.forwardEffort);
-  await panel.flip('protocol|flag|forwardEffort');assert(!(await inspect()).config.forwardEffort);
-  await panel.flip('protocol|flag|forwardEffort');await panel.flip('protocol|flag|toolBody');
-  assert((await inspect()).config.toolBody);
   await panel.flip('protocol|flag|retrieval'); assert(!(await inspect()).config.retrieval);
   await panel.flip('protocol|flag|retrieval'); assert((await inspect()).config.retrieval);
   assert(await panel.inList('protocol|flag|deepWorld').isVisible());
@@ -333,8 +331,8 @@ try {
   assert.equal(await panel.on('r18bdsm'), false);
   await shot('06b-写作-500'); await bottom(panel.HOST + ' #hm-list');
   await view(390, 844); await checkPages('手机');
-  await panel.find('工具正文'); await shot('17-搜索-手机');
-  await panel.find('工具正文', 'toolBody');
+  await panel.find('工具调用'); await shot('17-搜索-手机');
+  await panel.find('工具调用', 'toolBody');
   assert.notEqual(await panel.row('toolBody').getAttribute('data-at'), null);
   await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: false }));  // 后面的归档、旧卷查的是逐条消息
   await panel.find('温度'); await page.locator(panel.HOST + ' input[data-find]').press('Enter'); await page.waitForTimeout(400);

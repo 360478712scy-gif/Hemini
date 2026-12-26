@@ -123,17 +123,18 @@ const proseCss = minifyCss(read('src/prose.css'));
 /* ------------------------------------------------------------------ *
  * 三、各组件的结构（$n 是正则抓到的内容）
  * ------------------------------------------------------------------ */
+// 尺寸和“先不显示”直接写在图上：万一样式没跟来，也只是少个小图，不会撑成一大团
 const GLYPH = oneLine(`
-<svg class="hm-ck-g" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-<circle class="g-sun" cx="8" cy="8" r="2.9"></circle>
-<path class="g-sun" d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M3.5 12.5l1.1-1.1M11.4 4.6l1.1-1.1"></path>
-<path class="g-moon" d="M12 10.4A5.2 5.2 0 0 1 6.1 3a5.2 5.2 0 1 0 5.9 7.4z"></path>
-<path class="g-cloud" d="M4.7 11.2h6.5a2.5 2.5 0 0 0 .3-5A3.5 3.5 0 0 0 4.8 6.8a2.2 2.2 0 0 0-.1 4.4z"></path>
-<path class="g-rain" d="M5.6 13.1l-.6 1.5M8.4 13.1l-.6 1.5M11.2 13.1l-.6 1.5"></path>
-<path class="g-snow" stroke-width="1.9" d="M5.4 13.6h.01M8 14.7h.01M10.6 13.6h.01"></path>
-<path class="g-bolt" d="M8.7 11.6 7.3 13.6h1.9l-1.3 1.9"></path>
-<path class="g-fog" d="M2.5 5.8h11M1.5 8.6h13M3.5 11.4h9"></path>
-<path class="g-wind" d="M2 6.2h8.2a1.9 1.9 0 1 0-1.9-1.9M2 9.4h10.6a1.9 1.9 0 1 1-1.9 1.9M2 12.6h5.5"></path>
+<svg class="hm-ck-g" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<circle display="none" class="g-sun" cx="8" cy="8" r="2.9"></circle>
+<path display="none" class="g-sun" d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M3.5 12.5l1.1-1.1M11.4 4.6l1.1-1.1"></path>
+<path display="none" class="g-moon" d="M12 10.4A5.2 5.2 0 0 1 6.1 3a5.2 5.2 0 1 0 5.9 7.4z"></path>
+<path display="none" class="g-cloud" d="M4.7 11.2h6.5a2.5 2.5 0 0 0 .3-5A3.5 3.5 0 0 0 4.8 6.8a2.2 2.2 0 0 0-.1 4.4z"></path>
+<path display="none" class="g-rain" d="M5.6 13.1l-.6 1.5M8.4 13.1l-.6 1.5M11.2 13.1l-.6 1.5"></path>
+<path display="none" class="g-snow" stroke-width="1.9" d="M5.4 13.6h.01M8 14.7h.01M10.6 13.6h.01"></path>
+<path display="none" class="g-bolt" d="M8.7 11.6 7.3 13.6h1.9l-1.3 1.9"></path>
+<path display="none" class="g-fog" d="M2.5 5.8h11M1.5 8.6h13M3.5 11.4h9"></path>
+<path display="none" class="g-wind" d="M2 6.2h8.2a1.9 1.9 0 1 0-1.9-1.9M2 9.4h10.6a1.9 1.9 0 1 1-1.9 1.9M2 12.6h5.5"></path>
 </svg>`);
 
 const CLOCK_HTML = oneLine(`
@@ -208,15 +209,15 @@ const promptSide = (o) => ({ ...base, markdownOnly: false, promptOnly: true, ...
 const FIELD = '([^|｜<>\\r\\n]*?)';
 const FIELD_NQ = '([^|｜<>"\\r\\n]*?)';
 const SEP = '\\s*[|｜]\\s*';
-const CLOCK_FIND = `/${FENCE_OPEN}<clock>\\s*(?:(\\d{1,2})[:：]((\\d)\\d)\\s*${FIELD_NQ}|([^|｜<>"\\r\\n]+?))` +
-  `(?:${SEP}${FIELD})?(?:${SEP}${FIELD})?(?:${SEP}${FIELD_NQ})?\\s*<\\/clock>${FENCE_CLOSE}/gi`;
+const CLOCK_FIND = `/${FENCE_OPEN}<clock(?:\\s[^<>]{0,40})?>\\s*(?:(\\d{1,2})[:：]((\\d)\\d)\\s*${FIELD_NQ}|([^|｜<>"\\r\\n]+?))` +
+  `(?:${SEP}${FIELD})?(?:${SEP}${FIELD})?(?:${SEP}${FIELD_NQ})?\\s*<\\/clock\\s*>${FENCE_CLOSE}/gi`;
 
 // 段首的 <say 名字 性别>：名字里可以有空格，性别只认固定几个词；标签后面换了一行也认
 const SAY_FIND = '/^[ \\t　]*<say[ \\t　]+([^<>"\'|｜\\r\\n]{1,24}?)(?:[ \\t　|｜,，、:：]+(男性?|女性?|其他|未知|不明|无))?[ \\t　]*\\/?>[ \\t　]*(?:\\r?\\n(?![ \\t　]*(?:\\r?\\n|<)))?[ \\t　]*([^\\r\\n]*?)[ \\t　]*(?:<\\/say\\s*>)?[ \\t　]*$/gim';
 
 const COT_LINE = '(?:(?!<\\/?think)[^\\r\\n])*';
-const COT_NEXT_STOP = '(?![ \\t　]*(?:【\\s*(?:局势|因果|黑箱|活人|镜头)\\s*】|<\\/?think|\\r?\\n|$))';
-const COT_ROW_FIND = `/【\\s*(局势|因果|黑箱|活人|镜头)\\s*】[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
+const COT_NEXT_STOP = '(?![ \\t　]*(?:(?:\\*\\*|__)?【\\s*(?:局势|因果|黑箱|活人|镜头)\\s*】(?:\\*\\*|__)?|<\\/?think|\\r?\\n|$))';
+const COT_ROW_FIND = `/(?:\\*\\*|__)?【\\s*(局势|因果|黑箱|活人|镜头)\\s*】(?:\\*\\*|__)?[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
 
 // 样式表外面包一层 <div hidden>：装了「提示词模板」扩展（ST-Prompt-Template，默认不处理代码块）时，
 // 楼层里只要有代码块（比如卡片自己的代码），它会把整楼 HTML 当成完整网页重新解析，
@@ -229,7 +230,10 @@ const optionOpen = String.raw`<options(?=[\s>])(?![^<>]*\/\s*>)`;
 const hideUnfinished = (open, tag, edge) =>
   open + String.raw`[^<>]*>(?:(?!<\/${tag}\s*>|${edge})[\s\S])*(?=$|${edge})`;
 const liveTail = [
-  String.raw`<(clock|mind_veil|mind)(?=[\s>])[^>]*>[^<>\r\n]*(?:<\/\1\s*>|(?:<\/?[a-z_]*)?$)`,
+  String.raw`<(clock|mind_veil|mind)(?=[\s>])[^>]*>[^<>\r\n]*(?:<\/?[a-z_]*)?$`,
+  String.raw`<clock>[^<>\r\n]*<\/clock\s*>`,
+  String.raw`<mind_veil(?=[\s>])[^>]*>[^<>\r\n]*<\/mind_veil\s*>`,
+  String.raw`<mind(?=[\s>])[^>]*>[^<>\r\n，。！？…、,.!?~～—]{0,8}<\/mind\s*>`,
   String.raw`<say(?=\s)[^<>\r\n]{0,40}$`,
   hideUnfinished(String.raw`<mind_log\b`, 'mind_log', optionOpen + '|' + panelEdge),
   hideUnfinished(optionOpen, 'options', panelEdge),
@@ -240,7 +244,7 @@ const draftFind = keep => `/${FENCE_OPEN}${DRAFT_OPEN}\\s*${keep ? '([\\s\\S]*?)
 // 五栏的名字各占一组（第 1～5 组），时间栏的标签名排在第 6 组
 const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\6>`;
 const seenRow = (k) => String.raw`(?=(?:(?:(?!<\/think)[\s\S])*?【[ \t　]*(${k})[ \t　]*】)?)`;
-const storyEdge = String.raw`<(?:game|story_body)>|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])))`;
+const storyEdge = String.raw`<(?:game|story_body|content|maintext|StatusBar|UpdateVariable)\b[^>]*>|\[(?:场景|对白)[|｜]|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|StatusBar|lust_panel|events|update|summary|status)(?=[\s/>])))`;
 const scripts = [
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
@@ -288,7 +292,7 @@ const scripts = [
   display({ id: id(18), scriptName: 'Hemini · 历史楼层选项（只读）', minDepth: 1, trimStrings: optionTrim,
     findRegex: optionFind, replaceString: '\n\n' + PAST_HTML + '\n' }),
   display({ id: id(19), scriptName: 'Hemini · 流式标签防闪屏',
-    // 严格模板未识别的已闭合标签只隐藏标签本身及其内容，不能吞掉后文。
+    // 只藏还没写完的和空有人名的。心声写成了一句话、只是漏了分隔符的，内容照常显示；遮盖的心声本来要点开才看，写歪了也不能直接露出来
     findRegex: '/' + liveTail + '/gi', replaceString: '' }),
 ];
 
@@ -1395,13 +1399,16 @@ panelScript.content = rename(panelScript.content);
   must(pc.endsWith(tail), '设置面板：脚本结尾不是 })();，没法接入扩展模块');
   must(!pc.includes('GUIDE_HOST_ID'), '设置面板：底稿里已经有一份新手引导了');
   must(!pc.includes('UPDATE_AUTO_KEY'), '设置面板：底稿里已经有一份自动更新模块了');
-  const modules = ['scroll', 'options', 'reasoning-view', 'body-type', 'chat-css', 'cast', 'display-repair', 'guide-start', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'protocol-ui', 'news', 'compat'];
+  const modules = ['scroll', 'options', 'reasoning-view', 'body-type', 'chat-css', 'cast', 'display-repair', 'guide-start', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'echo-radar', 'protocol-ui', 'news', 'compat', 'note', 'care', 'inherit', 'plugs', 'lines', 'fitting'];
   const wordRule = preset.prompts.find(p => p.identifier === 'hemini_word_count_2000')?.content || '';
   must(wordRule === '<length_target>\n' + vm.runInNewContext(read('src/word-range.js') + '\nHeminiWords.render()') + '\n</length_target>', '默认篇幅模板与实际条目不符');
   const stamp = vm.runInNewContext(read('src/stamp.js') + '\nheminiStamp');
   const signatures = Object.fromEntries(preset.prompts.filter(p => p.content).map(p => [p.identifier, stamp(p.content)]));
   const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>
     [r.id, stamp(JSON.stringify([r.findRegex, r.replaceString, r.placement, r.minDepth, r.maxDepth, r.trimStrings]))]));
+  // 出厂的样子：面板拿它判断一份预设有没有被人动过
+  const factory = { order: Object.fromEntries(preset.prompt_order.find(x => String(x.character_id) === '100001').order.map(x => [x.identifier, !!x.enabled])), regex: Object.fromEntries(preset.extensions.regex_scripts.map(r => [r.id, !r.disabled])),
+    params: Object.fromEntries(['temperature', 'top_p', 'openai_max_tokens', 'openai_max_context', 'reasoning_effort'].map(k => [k, preset[k]])) };
   const source = name => read('src/' + name + '.js').trimEnd()
     .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
     .replace('/* @parsed-slate */""', () => JSON.stringify(parsedSlate))
@@ -1413,7 +1420,10 @@ panelScript.content = rename(panelScript.content);
     .replace('/* @compat-css */""', () => JSON.stringify(read('src/compat.css')))
     .replace('/* @cast-text */{}', () => JSON.stringify(JSON.parse(read('src/cast-text.json'))))
     .replace('/* @cast-css */""', () => JSON.stringify(withFaces(read('src/cast.css'))))
-    .replace('/* @arc-css */""', () => JSON.stringify(read('src/archive.css')));
+    .replace('/* @arc-css */""', () => JSON.stringify(read('src/archive.css')))
+    .replace('/* @care-text */{}', () => JSON.stringify(JSON.parse(read('src/care-text.json'))))
+    .replace('/* @note-css */""', () => JSON.stringify(read('src/note.css').replace(/\/\*@LANG (\w+)\*\//g, (_, m) => Object.entries(LANG[m]).map(([k, v]) => '--' + k + ':' + v + ';').join(''))))
+    .replace('/* @factory */{}', () => JSON.stringify(factory));
   must(!pc.includes('const protocolEngine ='), '设置面板：协议层重复接入');
   // 工具模块和表单适配必须先于协议初始化。自动更新器用模块标记识别缺失该能力的更新。
   const tools = ['channel.js', 'turn-history.js', 'form-history.js', 'session.js'].map(name => read('工具通道修复/' + name).trimEnd());

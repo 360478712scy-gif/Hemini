@@ -36,8 +36,10 @@ const compatOld = JSON.parse(fs.readFileSync(path.join(ROOT,'base/Hemini.base.js
   check(!!compatOld && !scripts.some(r=>r.id === compatId) && !preset.extensions.tavern_helper.scripts.some(x=>/rx004|防误拦/.test(x.content)),'文本兼容规则和开关都已撤掉');
   const program = "    const children = [1,2,3];\n    const hasChildren = children.length % 2;\n    print(hasChildren);";
   const ejs = '<%\n'+program+'\n%>';
+  const touched = [];
   for (const depth of [0,1,6]) for (const place of [1,2,5]) for (const text of [ejs,'<script>const children=[];</script>','{{getvar::children}}','the children read a book.'])
-    check(runPromptRegex(scripts,text,depth,place)===text,'发出去的原文不变，深度 '+depth+' 来源 '+place);
+    if (runPromptRegex(scripts,text,depth,place)!==text) touched.push('深度 '+depth+' 来源 '+place+' '+text.slice(0,20));
+  check(!touched.length,'发出去的原文被改动：'+touched.join('；'));
 }
 
 for (const unclosed of ['<mind_log>未完','<options><option>未完</option>']) {
@@ -222,8 +224,10 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     check(copy.agentPrompt.includes(s),'部署提示词缺少 '+s);
   // 界面文案按正常软件的写法，聊天口吻的词不许混进来
   const spoken = /啥|咋|老是|顺手|干脆|随便|照样|眼下|折腾|毛病|岔子|搭边|一股脑|一口气|拿主意|塞进|捞|咱|嗨|吧。|呢。|嘛/;
+  const slang = [];
   for (const [name, list] of [['引导', Object.values(tour).flatMap(x => [x.title, x.text, x.task, x.praise, x.copied, x.touch?.text, x.touch?.task])], ['窗口', Object.entries(copy).filter(([k]) => k !== 'agentPrompt').map(x => x[1])], ['设置', Object.values(labels).flat()]])
-    for (const s of list.filter(Boolean)) check(!spoken.test(s), name + '文案有口语：' + s);
+    for (const s of list.filter(Boolean)) if (spoken.test(s)) slang.push(name + '：' + s);
+  check(!slang.length, '界面文案有口语：' + slang.join('；'));
   const names = [...js.matchAll(/matchName: '([^']+)'/g)].map((m) => m[1]);
   check(names.length >= 14, `设置面板：正则开关数量不对（${names.length}）`);
   for (const n of names) check(scripts.some((s) => s.scriptName.includes(n)), `设置面板：开关“${n}”找不到对应正则`);
@@ -533,10 +537,12 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   const r18Code = panelCode.slice(panelCode.indexOf('function getR18Level('), panelCode.indexOf('function getMindMode('));
   const quickLevel = vm.runInNewContext(r18Code + '\nquickR18Level');
   const fields = ['base', 'gear_1_slow', 'gear_2_conquest', 'gear_3_wild', 'bdsm'].map(k => 'hemini_r18_' + k), known = new Map([[0, 0], [1, 0], [3, 1], [5, 2], [13, 3], [29, 3]]);
+  const wrongLevel = [];
   for (let mask = 0; mask < 32; mask++) {
     const flags = Object.fromEntries(fields.map((id, i) => [id, !!(mask & (1 << i))])), before = JSON.stringify(flags);
-    check(quickLevel(flags) === (known.has(mask) ? known.get(mask) : 'custom') && JSON.stringify(flags) === before, '底栏只读映射 ' + mask + '，全关与仅底座均显示 0，其他混搭不冒充预设');
+    if (quickLevel(flags) !== (known.has(mask) ? known.get(mask) : 'custom') || JSON.stringify(flags) !== before) wrongLevel.push(mask);
   }
+  check(!wrongLevel.length, '底栏只读映射不对：全关与仅底座均显示 0，其他混搭不冒充预设。出错的组合 ' + wrongLevel.join('、'));
 
   const cotFullPrompt = preset.prompts.find((p) => p.identifier === 'hemini_cot_full_mode');
   const mvuPrompt = preset.prompts.find((p) => p.identifier === 'addon_mvu_force');
@@ -781,10 +787,20 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   rt.dispose('test');
   (await import('./tidy.mjs')).testTidy(check);
+  const { testFormatV2 } = await import('./format-v2-guard.mjs');
+  await testFormatV2({ preset, check });
   const { testSemantic } = await import('./semantic.mjs');
   await testSemantic(check);
   const { testProtocol } = await import('./protocol.mjs');
   await testProtocol({ panelCode, win, stCtx, storage, preset, check, extPrompts });
+  const { testEchoRadar } = await import('./echo-radar.mjs');
+  await testEchoRadar({ panelCode, check });
+}
+
+// 两份独立的小检查：人物头像与角色卡自带美化、双语写作与导演视角
+for (const [name, file] of [['人物头像与自带美化', 'faces'], ['双语写作与导演视角', 'writing-modes']]) {
+  let out = ''; try { out = execFileSync(process.execPath, [path.join(ROOT, 'tests', file + '.mjs')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { out = '没过：' + (e.stdout || '') + (e.stderr || '').slice(0, 600); }
+  check(/通过 \d+ 项/.test(out) && !out.startsWith('没过'), name + '：' + out.trim());
 }
 
 console.log(`通过 ${pass} 项${fails.length ? `，失败 ${fails.length} 项：\n- ${fails.join('\n- ')}` : '，全部通过'}`);

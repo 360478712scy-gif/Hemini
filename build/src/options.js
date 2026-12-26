@@ -139,24 +139,30 @@ function mountHeminiOptions(source, raw, live) {
   } catch { restore(); }
 }
 
-// ── 关掉选项以后 ── 以前写的那些跟着收起来，再打开就回来；只管显示，聊天记录不动。
-// 关掉之后才写出来的、开场白里带的、角色卡自己要求写的，都不是预设的选项，照常显示
+// ── 关掉选项以后 ── 选项就不再出现：以前写的收起来，模型照着习惯又写出来的也不显示，再打开就都回来。只管显示，聊天记录不动。
+// 角色卡自己带选项的（开场白里就有，或者设定里要求写），那是卡的玩法，照常显示；第 0 层是开场白，一直不管
 const heminiOptionVeil = (() => {
-  const KEY = 'hemini_options_off', MARK = 'data-hm-no-options'; let sheet = null;
-  const clear = () => { for (const m of D.querySelectorAll('#chat .mes[' + MARK + ']')) m.removeAttribute(MARK); };
+  const KEY = 'hemini_options_off', MARK = 'data-hm-no-options', TAG = /<options?(?=[\s>])/i; let sheet = null;
+  const clear = () => D.getElementById('chat')?.removeAttribute(MARK);
   // 记下是什么时候关的，跟着酒馆设置走，换一台设备也认得
   function since(ctx) {
     const ext = ctx.extensionSettings, on = adapter.readPromptMapFromOai(ctx.chatCompletionSettings, ctx.characterId).addon_guided_options === true, was = ext[KEY] || 0;
     if (on === !was) return was;
     ext[KEY] = on ? 0 : Date.now(); ctx.saveSettingsDebounced?.(); return ext[KEY];
   }
+  // 是不是这份聊天自己要的选项：卡里写了、群里哪张卡写了、或者这份聊天触发过的世界书里写了（全局的、绑在聊天上的都算）
+  let asks = '';
+  const wants = c => { const d = c?.data || c; return !!d && [d.first_mes, d.mes_example, ...(Array.isArray(d.alternate_greetings) ? d.alternate_greetings : []), ...Object.values(d.character_book?.entries || {}).map(e => e?.content)].some(t => TAG.test(t || '')); };
+  function own(ctx) {
+    if (asks && asks === String(ctx.chatId)) return true; const hits = heminiCompat.state().hits; if (hits?.includes('options')) return true;
+    if (ctx.groupId) { const g = ctx.groups?.find?.(x => x.id === ctx.groupId); return (g?.members || []).some(a => wants(ctx.characters?.find?.(c => c.avatar === a))); }
+    return !hits || wants(ctx.characters?.[ctx.characterId]);      // 还没查完这张卡，先不藏
+  }
+  try { const c = adapter.getST(), e = c?.eventTypes?.WORLD_INFO_ACTIVATED, f = l => { const id = String(adapter.getST()?.chatId ?? ''); if (id && (Array.isArray(l) ? l : []).some(x => TAG.test(x?.content || ''))) asks = id; }; if (e && c.eventSource?.on) { c.eventSource.on(e, f); cleanupFns.push(() => (c.eventSource.removeListener || c.eventSource.off)?.call(c.eventSource, e, f)); } } catch { }
   function sync(ctx, ours) {
-    const at = ours ? since(ctx) : 0; if (!at || heminiCompat.state().hits?.includes('options')) return clear();
-    if (!sheet?.isConnected) { sheet = D.createElement('style'); sheet.id = 'hemini-options-off-css'; sheet.textContent = '#chat .mes[' + MARK + '] :is(.custom-hm-options,.custom-hm-past,[data-hemini-deck]){display:none!important}'; D.head.append(sheet); }
-    for (const el of D.querySelectorAll('#chat .mes[mesid]')) {
-      const id = Number(el.getAttribute('mesid')), m = ctx.chat?.[id];
-      el.toggleAttribute(MARK, id > 0 && !!m && !m.is_user && /<options?[\s>]/i.test(m.mes || '') && !(new Date(m.gen_started || m.send_date).getTime() >= at));
-    }
+    if (!(ours && since(ctx)) || own(ctx)) return clear();
+    if (!sheet?.isConnected) { sheet = D.createElement('style'); sheet.id = 'hemini-options-off-css'; sheet.textContent = '#chat[' + MARK + ']>.mes:not([mesid="0"]) :is(.custom-hm-options,.custom-hm-past,[data-hemini-deck]){display:none!important}'; D.head.append(sheet); }
+    D.getElementById('chat')?.setAttribute(MARK, '');      // 记在整个聊天上：正在写的那一条也管得到，不会先冒出来再收走
   }
   return { sync, drop() { clear(); sheet?.remove(); sheet = null; } };
 })();

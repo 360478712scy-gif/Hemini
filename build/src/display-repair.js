@@ -3,14 +3,35 @@ const HeminiDisplay = (() => {
   const owned = new WeakSet();
   const clock = /^<clock>[ \t]*[^|｜<>\n]{1,128}(?:[|｜][^|｜<>\n]{1,128}){3}[ \t]*$/i;
   const head = /^(\s*(?:【reply】\s*)?)<(think|thinking)>/i;
-  const marker = /<\/?(?:now_plot|story_body|game|clock|scene_time|options|mind_log|action|think|thinking)>|<\/?lang_draft\b/i;
+  const marker = /<\/?(?:now_plot|story_body|game|content|maintext|clock|scene_time|options|mind_log|action|think|thinking)>|<\/?lang_draft\b/i;
   const unsafe = /<%|%>|{{|<\s*(?:!doctype|html|script|iframe|svg|style|pre|code|object|embed|textarea|details)\b|<!--|\x60{3}|~{3}/i;
+  const FOREIGN_BLOCK = /(?:<!doctype\b[^>]*>\s*)?<html\b[\s\S]*?<\/html\s*>|<(script|iframe|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  // 楼层末尾的卡片结算块：成对或自闭合的标签、包着网页的代码块、多余的同名收尾标签；回复被截断时，没写完的变量和摘要也算
+  const TAIL_NAMES = 'UpdateVariable|StatusPlaceHolderImpl|StatusBar|lust_panel|events|update|summary|status';
+  const TAIL_PAGE = '\\x60{3}(?:html)?[ \\t]*\\r?\\n[ \\t]*<(?:!doctype|html|div|style)\\b';
+  const TAIL_START = new RegExp('<(?:' + TAIL_NAMES + ')(?=[\\s/>])|(^|\\n)[ \\t]*' + TAIL_PAGE, 'gi');
+  const TAIL_BLOCK = new RegExp('\\s*(?:<(' + TAIL_NAMES + ')(?=[\\s/>])(?:[^<>]*\\/\\s*>|[^>]*>[\\s\\S]*?<\\/\\1\\s*>)|<\\/(?:' + TAIL_NAMES + ')\\s*>|' + TAIL_PAGE + '[\\s\\S]*?\\x60{3}|<(?:UpdateVariable|events|update|summary|status)(?=[\\s/>])[\\s\\S]*$)\\s*', 'iy');
+
+  // 只有后面不再出现正文的结算块才算尾巴；夹在正文中间的小界面不算。
+  // 一块一块往后认，走不通就从走到的地方接着找，不回头重试：小块再多也不会卡住页面
+  function splitTrueTail(text) {
+    TAIL_START.lastIndex = 0;
+    for (let m; (m = TAIL_START.exec(text));) {
+      const from = m.index + (m[1] ? m[1].length : 0); let at = from;
+      for (TAIL_BLOCK.lastIndex = at; at < text.length && TAIL_BLOCK.exec(text); TAIL_BLOCK.lastIndex = at) at = TAIL_BLOCK.lastIndex;
+      if (at >= text.length && from > 0) {
+        const tail = text.slice(from);
+        if (!/<\/(?:options|action|now_plot|story_body|game|think|thinking)>/i.test(tail)) return { head: text.slice(0, from), tail };
+      } else if (at > TAIL_START.lastIndex) TAIL_START.lastIndex = at;
+    }
+    return { head: text, tail: '' };
+  }
 
   // ── 把写歪的标记掰正 ── 不同模型写同一个标记，总有几样写法：全角尖括号、带属性、写在段落中间、忘了外框……
   // 显示规则只认标准写法，差一点就整块丢样式。显示之前先换成标准写法；只影响画出来的样子，存着的原文、发给模型的内容都不动。
   // skip 里的标签是角色卡或全局正则自己在用的，一概不碰
   const LOOSE = /(?:[<＜〈]|&lt;)\s*[\/／]?\s*(?:say|speak|clock|think|option|mind)/i, FOREIGN = /<%|<\s*(?:!doctype|html|head|body|script|iframe|textarea)\b/i;
-  const TAG = /(?:<|＜|〈|&lt;)[ \t]*([\/／]?)[ \t]*(mind_log|mind_veil|mind|thinking|think|options|option|clock|speaker|speak|say)(?![\w-])((?:(?!&gt;)[^<>＜＞〈〉\r\n]){0,120}?)(?:>|＞|〉|&gt;)/gi;
+  const TAG = /(?:<|＜|〈|&lt;)[ \t]*([\/／]?)[ \t]*(mind_log|mind_veil|mind|thinking|think_nya|think|options|option|clock|speaker|speak|say)(?![\w-])((?:(?!&gt;)[^<>＜＞〈〉\r\n]){0,120}?)(?:>|＞|〉|&gt;)/gi;
   const SEX = { 男: '男', 男性: '男', 男生: '男', male: '男', man: '男', boy: '男', m: '男', '♂': '男', 女: '女', 女性: '女', 女生: '女', female: '女', woman: '女', girl: '女', f: '女', '♀': '女', 其他: '其他', 其它: '其他', 未知: '其他', 不明: '其他', 无: '其他', other: '其他', others: '其他', unknown: '其他', none: '其他', neutral: '其他' };
   function sayTag(attr) {
     let name = '', sex = '';
@@ -49,13 +70,31 @@ const HeminiDisplay = (() => {
     items = items.map(x => x.replace(/<br\s*\/?>/gi, ' ').replace(/<(\/?[^<>\n]*)>/g, (m, t) => /^\/?[a-z]/i.test(t) ? '' : t).replace(/[{}]/g, '').replace(/\s+/g, ' ').trim().replace(LIST, '')).filter(Boolean);
     return items.length >= 2 && items.length <= 12 && items.every(x => x.length <= 200) ? '\n' + items.map(x => '<option>' + x + '</option>').join('\n') + '\n' : null;
   }
+  const ROWS = ['局势', '因果', '黑箱', '活人', '镜头'], BARE = /^\s*(?:【reply】\s*)?(?:\*\*)?【\s*局势\s*】/;
+  // 五栏的名字没写方头括号（局势：、## 局势、1. 局势、[局势]）：五个都在、先后也对，才换成标准写法
+  function rowNames(s) {
+    if (/【\s*局势\s*】/.test(s)) return s;
+    const re = /^[ \t　]*(?:[-*>#]+[ \t]*|\d[.、)）][ \t]*)*(?:\*\*)?[\[［(（「〔]?(局势|因果|黑箱|活人|镜头)[\]］)）」〕]?(?:\*\*)?[ \t]*(?:[:：][ \t]*(?:\*\*)?|$|(?<=[\]］)）」〕*]))/gm;
+    return [...s.matchAll(re)].map(m => m[1]).join() === ROWS.join() ? s.replace(re, '【$1】') : s;
+  }
+  // 五栏写了，外面的标签却漏了：从开头包到最后一栏那一段为止
+  function wrapBare(text) {
+    if (!BARE.test(text) || /<\/?think(?:ing)?>/i.test(text)) return text;
+    const rows = [...text.matchAll(/^[ \t　]*(?:\*\*)?【\s*(局势|因果|黑箱|活人|镜头)\s*】/gm)]; if (rows.map(m => m[1]).join() !== ROWS.join()) return text;
+    const from = rows[4].index + rows[4][0].length, stop = /\n[ \t　]*(?:\n|(?=<[a-z_\u4e00-\u9fff]|\[[^[\]\n|｜]{1,12}[|｜]))/i.exec(text.slice(from)); if (!stop || !text.slice(from, from + stop.index).trim()) return text;
+    return '<think>\n' + text.slice(0, from + stop.index).replace(/^\s*(?:【reply】\s*)?/, '') + '\n</think>\n\n' + text.slice(from + stop.index).trimStart();
+  }
   function tidy(raw, skip = () => false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !LOOSE.test(raw)) return raw;
-    // 代码块里的不动；只有整页代码写在外面时，整层都不碰
-    const parts = raw.replace(/\r\n?/g, '\n').split(/(\x60{3}[\s\S]*?(?:\x60{3}|$))/); if (parts.some((s, i) => !(i % 2) && FOREIGN.test(s))) return raw;
-    const no = { say: skip('say'), clock: skip('clock'), option: skip('option') || /<(?:select|datalist|optgroup)\b/i.test(raw) };
+    // 代码块里的不动；写在代码块外的整页网页先换成占位，只整理其余段落，最后原样放回；认不全的整层不碰
+    const norm = raw.replace(/\r\n?/g, '\n'), savedHtml = [], FENCED = /(\x60{3}[\s\S]*?(?:\x60{3}|$))/;
+    const masked = norm.split(FENCED).map((s, i) => i % 2 ? s : s.replace(FOREIGN_BLOCK, (blk) => '\uE000HMHTML' + (savedHtml.push(blk) - 1) + '\uE001')).join('');
+    const parts = masked.split(FENCED); if (parts.some((s, i) => !(i % 2) && FOREIGN.test(s))) return raw;
+    if (savedHtml.length && !LOOSE.test(masked)) return raw;
+    const restore = (str) => savedHtml.length ? str.replace(/\uE000HMHTML(\d+)\uE001/g, (_, k) => savedHtml[Number(k)]) : str;
+    const no = { say: skip('say'), clock: skip('clock'), option: skip('option') || /<(?:select|datalist|optgroup)\b/i.test(masked) };
     let text = parts.map((s, i) => i % 2 ? s : s.replace(TAG, (m, end, name, attr) => {
-      name = name.toLowerCase(); if (name.startsWith('speak')) { if (!end && !SEX[attr.replace(/[\/／]\s*$/, '').trim().split(/[\s,，"'=]+/).filter(Boolean).at(-1)?.toLowerCase()]) return m; name = 'say'; }
+      name = name.toLowerCase(); if (name === 'think_nya') name = 'think'; if (name.startsWith('speak')) { if (!end && !SEX[attr.replace(/[\/／]\s*$/, '').trim().split(/[\s,，"'=]+/).filter(Boolean).at(-1)?.toLowerCase()]) return m; name = 'say'; }
       if (no.say && name === 'say' || no.clock && name === 'clock' || no.option && name.startsWith('option')) return m;
       if (end) return '</' + name + '>'; if (name === 'say') { if (!/^[\s:：=＝]/.test(attr)) return m; const open = !/[\/／]\s*$/.test(attr), t = sayTag(attr.replace(/[\/／]\s*$/, '').replace(/^[\s:：=＝]+/, '')); return open ? t.replace(/\/>$/, '>') : t; }
       return name.startsWith('mind') ? m : '<' + name + '>';
@@ -71,7 +110,7 @@ const HeminiDisplay = (() => {
     if (z) {
       const from = o.index + o[0].length, to = from + z.index; let inner = text.slice(from, to), out = text.slice(to + z[0].length), took = '';
       if (!no.clock && !/<clock>/.test(out)) inner = inner.replace(/<clock>([^<>]{3,300})<\/clock>/, (m, t) => { if (t.split(/[|｜\n]/).length < 3) return m; took = '\n' + m; return ''; });
-      inner = inner.replace(/<\/?([a-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)[^<>\n]{0,120}>/gi, '$1').replace(/\*\*(【[^】\n]{1,6}】)\*\*/g, '$1');
+      inner = rowNames(inner).replace(/<\/?([a-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]*)[^<>\n]{0,120}>/gi, '$1').replace(/\*\*(【[^】\n]{1,6}】)\*\*/g, '$1');
       head = text.slice(0, from) + inner + '</think' + (o[0].length > 7 ? 'ing' : '') + '>' + took; body = out;
     } else body = text;
 
@@ -87,7 +126,7 @@ const HeminiDisplay = (() => {
       }
       return s;
     }).join('');
-    return head + body;
+    return restore(head + body);
   }
   // 哪些标签是角色卡、全局正则自己在用的
   function ownTags(live) {
@@ -157,6 +196,9 @@ const HeminiDisplay = (() => {
   function repair(raw, wrap = false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !marker.test(raw)) return raw;
     let text = closeDraft(unwrap(raw));
+    const split = splitTrueTail(text);
+    const cardTail = split.tail;
+    text = split.head;
     if (unsafe.test(text)) return raw;
     let prefix = '';
     const start = head.exec(text);
@@ -169,15 +211,15 @@ const HeminiDisplay = (() => {
         prefix = text.slice(0,end); text = text.slice(end);
       } else {
         // 仅以独立行、成对的正文标记或四字段时间为界。无可靠锚点时留给原文查看。
-        const m = /^[ \t]*(?:<(now_plot|story_body|game)>|<(clock|scene_time)>[^<>\r\n|｜]+(?:[|｜][^<>\r\n|｜]+){3}<\/\2>|<lang_draft(?:\s[^<>]*)?>)/im.exec(rest);
-        if (!m?.index || m.index>24000 || /<\/?(?:think|thinking|clock|scene_time|now_plot|story_body|game)>/i.test(rest.slice(0,m.index))) return raw;
+        const m = /^[ \t]*(?:<(now_plot|story_body|game|content|maintext)>|<(clock|scene_time)>[^<>\r\n|｜]+(?:[|｜][^<>\r\n|｜]+){3}<\/\2>|<lang_draft(?:\s[^<>]*)?>)/im.exec(rest);
+        if (!m?.index || m.index>24000 || /<\/?(?:think|thinking|clock|scene_time|now_plot|story_body|game|content|maintext)>/i.test(rest.slice(0,m.index))) return raw;
         const boundary = m.index, after = rest.slice(boundary+m[0].length);
         if (!after.trim() || !/lang_draft/i.test(m[0]) && /<(?:clock|scene_time)>/i.test(after)) return raw;
         if (m[1]) {
-          const end = /<\/(now_plot|story_body|game)>/i.exec(after);
+          const end = /<\/(now_plot|story_body|game|content|maintext)>/i.exec(after);
           if (!end || end[1].toLowerCase()!==m[1].toLowerCase() || !after.slice(0,end.index).trim() ||
-              /<(now_plot|story_body|game)>/i.test(after) ||
-              !/^\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>]))/i.test(after.slice(end.index+end[0].length))) return raw;
+              /<(now_plot|story_body|game|content|maintext)>/i.test(after) ||
+              !/^\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|StatusBar|lust_panel|events|update|summary|status)(?=[\s/>]))/i.test(after.slice(end.index+end[0].length))) return raw;
         }
         prefix = start[0]+rest.slice(0,boundary)+'</'+start[2]+'>\n';
         text = rest.slice(boundary);
@@ -186,11 +228,10 @@ const HeminiDisplay = (() => {
     if (/<\/?think(?:ing)?>/i.test(text)) return raw;
     const draft = /^\s*<lang_draft(?:\s[^<>]*)?>[\s\S]*?<\/lang_draft\s*>\s*/i.exec(text);
     if (draft) { prefix += draft[0]; text = text.slice(draft[0].length); }
-    // 尾部资料整段原样保留，不进入变量、状态栏和摘要内部做替换。
-    const at = text.search(/<(?:UpdateVariable|StatusPlaceHolderImpl|events|update|summary|status)(?=[\s/>])/i);
-    const tail = at < 0 ? '' : text.slice(at);
+    // 尾部资料已在开头经 splitTrueTail 确认无后续正文并整段保留，不进入变量、状态栏和摘要内部做替换。
+    const tail = cardTail;
     if (/<\/(?:options|action|now_plot|story_body|game)>/i.test(tail)) return raw;
-    let story = tailProse(at < 0 ? text : text.slice(0,at));
+    let story = tailProse(text);
     const first = /^(\s*)(<clock>[^\r\n<]{1,520})(?=\r?\n)/i.exec(story);
     if (first && clock.test(first[2]) && !/<\/clock>/i.test(story) && story.slice(first[0].length).trim())
       story = first[0]+'</clock>'+story.slice(first[0].length);
@@ -251,6 +292,20 @@ const HeminiDisplay = (() => {
     });
   }
 
+  // 思维链忘了收尾：五栏写到最后一栏之后，遇到卡片自己的成对标签、[对白|…] 这样的行，或者空一行又起的正文，就在那里收住。
+  // 只在写完以后、画出来时补这一下。认不准的不补，仍旧留给「展开核对原文」
+  function closeThink(text) {
+    const open = head.exec(text); if (!open || /<\/think(?:ing)?>/i.test(text)) return text;
+    const rest = text.slice(open[0].length), rows = [...rest.matchAll(/【\s*(局势|因果|黑箱|活人|镜头)\s*】/g)]; if (new Set(rows.map(m => m[1])).size < 3) return text;
+    const last = rows.at(-1), from = last.index + last[0].length, tail = rest.slice(from), full = last[1] === '镜头'; if (rest.slice(0, from).includes('\x60\x60\x60')) return text;
+    for (const m of tail.matchAll(/\n([ \t]*\n\s*)?(?=[ \t]*(\S[^\n]*))/g)) {
+      const line = m[2].trim(), tag = /^<([a-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]{0,40})(?:\s[^<>]*)?>/i.exec(line)?.[1], at = from + m.index;
+      if (!tail.slice(0, m.index).trim()) continue;
+      if (tag && tail.slice(m.index).toLowerCase().includes('</' + tag.toLowerCase() + '>') || /^\[[^[\]|｜]{1,12}[|｜]/.test(line) || full && m[1] && tail.slice(m.index).trim().length >= 20) return open[0] + rest.slice(0, at) + '\n</' + open[2] + '>\n' + rest.slice(at).replace(/^\n+/, '');
+    }
+    return text;
+  }
+
   function install(ctx, enabled) {
     const fmt = ctx?.messageFormatter, stage = fmt?.stage?.BEFORE_REGEX;
     if (!stage || typeof fmt.addHook !== 'function') return false;
@@ -265,7 +320,7 @@ const HeminiDisplay = (() => {
     function display(raw, meta = {}) {
       let text = raw;
       if (!enabled() || runtimeDisposed || meta.isReasoning || meta.isSystem || meta.isUser ||
-          typeof text !== 'string' || text.length>96000 || !marker.test(text) && !LOOSE.test(text)) return text;
+          typeof text !== 'string' || text.length>96000 || !marker.test(text) && !LOOSE.test(text) && !BARE.test(text)) return text;
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id], sp = live?.streamingProcessor;
       if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system ||
           (sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished) || live?.mainApi!=='openai') return text;
@@ -275,6 +330,7 @@ const HeminiDisplay = (() => {
       if (ext?.disabledExtensions?.includes('regex') ||
           !ext?.preset_allowed_regex?.openai?.includes(live.chatCompletionSettings.preset_settings_openai)) return text;
       try { text = tidy(raw, ownTags(live)); } catch (err) { console.warn('Hemini 显示整理', err); text = raw; }
+      text = closeThink(wrapBare(text));
       if (msg.mes !== raw || msg.extra?.display_text || msg.extra?.tool_invocations || msg.extra?.media?.length || !marker.test(text)) return text;
       const scripts = ext.character_allowed_regex?.includes(card?.avatar) && card?.data?.extensions?.regex_scripts;
       const wrap = Array.isArray(scripts) && scripts.some(r=>r?.markdownOnly && !r.disabled && r.enabled!==false &&

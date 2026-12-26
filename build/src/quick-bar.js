@@ -13,7 +13,7 @@ const QB_ICON_EYE_SHUT = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M
 const QB_GEAR_BTN = '<button type="button" class="qb-act" data-qb="panel" title="打开 Hemini 设置" aria-label="打开 Hemini 设置">' + QB_ICON_GEAR + '</button>';
 
 // 底栏的样子只有这一份：聊天里的底栏和面板样稿里的底栏都用它。
-function quickBarMarkup(st, sb, still, { folded = false, off = false, msg = '', say = null, kit = null } = {}) {
+function quickBarMarkup(st, sb, still, { folded = false, off = false, msg = '', say = null, kit = null, line = null } = {}) {
   const lv = st.level, bdsm = st.bdsm, gear = heminiEntrances.has('bar') ? QB_GEAR_BTN : '';
   if (folded) {
     const tag = (sb.issue ? '自动总结受阻，请展开底栏查看 · ' : '') + '亲密 · ' + r18Label(lv) + (lv === 3 ? (bdsm ? ' · BDSM' : ' · 无 BDSM') : '') + (sb.volumeCount > 0 ? ' · ' + sb.volumeCount + ' 卷' : '');
@@ -29,7 +29,7 @@ function quickBarMarkup(st, sb, still, { folded = false, off = false, msg = '', 
   return '<div class="qb-bar"' + (msg ? ' data-msg' : '') + ' role="region" aria-label="Hemini 底栏"><div class="qb-left"' + (say === null ? '' : ' data-say="' + say + '"') + '><div class="qb-pane"><span class="qb-lbl">' + names + '</span>' +
     '<div class="qb-seg" role="radiogroup" aria-label="亲密档位 0 到 3" data-lv="' + lv + '" style="--at:' + lv + '">' + levels + '<i class="qb-cur"></i></div>' +
     '<button type="button" class="qb-bdsm' + (bdsm ? '' : ' off-strike') + (lv !== 3 ? ' standby' : '') + '" aria-pressed="' + bdsm + '" data-qb="bdsm" title="' + bdsmTitle + '"' + dis + '><i></i>BDSM</button></div>' +
-    '<button type="button" class="' + sumCls + '" data-qb="summary" style="--v:' + Math.min(1, sb.batchSize ? sb.pendingCount / sb.batchSize : 0).toFixed(3) + '" title="' + esc(sumTitle) + '"><u></u>' + esc(sumLabel) + '</button>' + (kit ? '<button type="button" class="qb-kit' + (kit.on ? ' active' : '') + '" data-qb="kit" aria-haspopup="listbox" title="切换预设方案"' + dis + '><i></i><b>' + esc(kit.name) + '</b></button>' : '') + (msg ? '<span class="qb-msg" data-key="' + esc(msg) + '" role="status">' + esc(msg) + '</span>' : '') + '</div>' +
+    '<button type="button" class="' + sumCls + '" data-qb="summary" style="--v:' + Math.min(1, sb.batchSize ? sb.pendingCount / sb.batchSize : 0).toFixed(3) + '" title="' + esc(sumTitle) + '"><u></u>' + esc(sumLabel) + '</button>' + (kit ? '<button type="button" class="qb-kit' + (kit.on ? ' active' : '') + '" data-qb="kit" aria-haspopup="listbox" title="切换预设方案"' + dis + '><i></i><b>' + esc(kit.name) + '</b></button>' : '') + (line ? '<button type="button" class="qb-kit qb-line" data-qb="line" aria-haspopup="listbox" title="' + esc(CARE_TEXT.line.tip) + '"><b>' + esc(line.name) + '</b></button>' : '') + (msg ? '<span class="qb-msg" data-key="' + esc(msg) + '" role="status">' + esc(msg) + '</span>' : '') + '</div>' +
     '<div class="qb-right">' + gear + '<button type="button" class="qb-act" data-qb="fold" title="收起底栏" aria-label="收起底栏">' + QB_ICON_EYE + '</button></div></div>';
 }
 
@@ -40,6 +40,7 @@ const quickBar = (() => {
   let qbMsg = '', qbSay = null;   // 正在说的那句话；刚切到第几档，名字那一格就写它叫什么
   let qbMsgTimer = null;
   let qbState = { level: 0, bdsm: readBdsmPref(), canWrite: false, isHemini: false };
+  let line = null;  // 有两条以上连接配置，底栏才多出这一格
   let kit = null;   // 存过自己的方案，底栏才多出这一格
   let syncQueued = false, fresh = false, seenAt = null;   // fresh：刚写完一条，这一次画出来要依次浮上来
 
@@ -106,7 +107,7 @@ const quickBar = (() => {
     if (!qbHost || !qbRoot) return;
     qbHost.classList.toggle('light-ink', detectHostLight()); qbHost.classList.toggle('bare', !D.documentElement.dataset.fortTheme);
     const body = qbRoot.getElementById('qb-wrap');
-    if (!body) return; heminiMorph(body, quickBarMarkup(qbState, summaryEngine.getBadge(), false, { folded: readQuickBarFold(), off: !qbState.canWrite, msg: qbMsg, say: qbSay, kit }));      // 只改变了的地方，光才滑得过去
+    if (!body) return; heminiMorph(body, quickBarMarkup(qbState, summaryEngine.getBadge(), false, { folded: readQuickBarFold(), off: !qbState.canWrite, msg: qbMsg, say: qbSay, kit, line }));      // 只改变了的地方，光才滑得过去
     if (fresh && !calm()) body.querySelectorAll('.qb-pane,.qb-sum,.qb-kit,.qb-right').forEach((e, i) => e.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 460, delay: i * 60, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' })); fresh = false;
   }
 
@@ -162,6 +163,7 @@ const quickBar = (() => {
         if (act === 'panel') { togglePanel(); return; }
         if (act === 'summary') { summaryEngine.openModal(); return; }
         if (act === 'kit') { kitMenu(btn); return; }
+        if (act === 'line') { heminiLines.menu(btn); return; }
         if (act.startsWith('lv|')) {
           const n = Number(act.slice(3));
           const b = readBdsmPref();
@@ -203,7 +205,7 @@ const quickBar = (() => {
       const lv = quickR18Level(liveEnv.prompts);
       const bdsm = lv === 3 ? !!liveEnv.prompts.hemini_r18_bdsm : readBdsmPref();
       qbState = { level: lv, bdsm, canWrite: !!liveEnv.canWritePrompts, isHemini: true };
-      const s = await heminiKits.status(); if (runtimeDisposed) return; kit = s?.any ? { on: s.on?.id || '', name: s.on?.name || (s.from ? s.from.name + '*' : '方案') } : null;
+      const s = await heminiKits.status(); if (runtimeDisposed) return; kit = s?.any ? { on: s.on?.id || '', name: s.on?.name || (s.from ? s.from.name + '*' : '方案') } : null; line = heminiLines.status();
       ensureHostAttached(slot);
       const at = (W.SillyTavern?.getContext?.()?.chatId ?? '') + '|' + (slot.mes?.getAttribute('mesid') ?? ''); if (seenAt !== null && at !== seenAt) fresh = true; seenAt = at;
       render();
@@ -249,7 +251,7 @@ const quickBar = (() => {
       const es = ctx && ctx.eventSource;
       const et = ctx && ctx.eventTypes;
       if (es && typeof es.on === 'function' && et) {
-        const evs = [et.CHARACTER_MESSAGE_RENDERED, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.OAI_PRESET_CHANGED_AFTER].filter(Boolean);
+        const evs = [et.CHARACTER_MESSAGE_RENDERED, et.CHAT_CHANGED, et.MESSAGE_SWIPED, et.MESSAGE_DELETED, et.OAI_PRESET_CHANGED_AFTER, et.CONNECTION_PROFILE_LOADED, et.CONNECTION_PROFILE_CREATED, et.CONNECTION_PROFILE_DELETED, et.CONNECTION_PROFILE_UPDATED].filter(Boolean);
         for (const ev of evs) {
           es.on(ev, scheduleSync);
           cleanupFns.push(() => { try { es.removeListener && es.removeListener(ev, scheduleSync); } catch { } });

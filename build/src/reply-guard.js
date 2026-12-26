@@ -3,23 +3,45 @@
 // 正常正文读到开头几个字就放行，之后的数据由浏览器原样转交，不再经过这里。
 const heminiWire = (() => {
   // 外壳属于酒馆页面。换预设后脚本页面会被拆掉，那时两个入口都已清空，只剩原样转交。
-  const hook = { see: null, take: null };
+  const hook = { see: null, take: null, identify: null };
+  let active;
   function start() {
     if (typeof W.fetch !== 'function' || !W.Response?.prototype?.clone || typeof W.Function !== 'function') return false;
     const original = W.fetch;
-    const shell = W.Function('original', 'hook', 'return function fetch(input, init) {' +
+    const link = { hook };
+    const shell = W.Function('original', 'link', 'return function fetch(input, init) {' +
+      ' const hook = link.hook;' +
+      ' if (!hook) return original.apply(this || window, arguments);' +
       ' const self = this || window;' +
+      ' let owner; try { if (init && hook.identify) owner = hook.identify(input, init); } catch (e) { }' +
       ' const send = (a, b) => { const p = b === undefined ? original.call(self, a) : original.call(self, a, b);' +
-      ' try { if (hook.see && b) hook.see(a, b, p); } catch (e) { } return p; };' +
+      ' try { if (hook.see && b) hook.see(a, b, p, owner); } catch (e) { } return p; };' +
       ' let taken; try { taken = hook.take && init && hook.take(input, init, send); } catch (e) { }' +
-      ' return taken || send(input, init); };')(original, hook);
+      ' return taken || send(input, init); };')(original, link);
     W.fetch = shell;
-    cleanupFns.push(() => { hook.see = hook.take = null; if (W.fetch === shell) W.fetch = original; });
+    if (W.fetch !== shell) return false;
+    if (active) active.link.hook = null;
+    active = { original, shell, link };
     return true;
   }
   let ready = false;
   try { ready = !!adapter.getST?.() && start(); } catch { ready = false; }
-  return { hook, ready, endpoint: '/api/backends/chat-completions/generate' };
+  if (ready) cleanupFns.push(() => {
+    hook.see = hook.take = hook.identify = active.link.hook = null;
+    if (W.fetch === active.shell) W.fetch = active.original;
+  });
+  // TT 可能在初始化完成时再次安装自己的请求分发器。仅识别 TT 原生分发器，不按机型或模型名猜。
+  // 不碰其他插件的包装；旧入口即便仍在调用链里，也只转交原请求。
+  function reconnectTauri() {
+    try {
+      if (!active || W.fetch === active.shell || !W.__TAURITAVERN__ || !W.__TAURITAVERN_HOST__) return;
+      const after = W.fetch;
+      if (after?.name !== 'patchedFetch') return;
+      const code = Function.prototype.toString.call(after);
+      if (code.includes('canHandleRequest(') && code.includes('routedResponse(')) start();
+    } catch { /* 只读宿主仍由原路径处理，发送状态以本轮回执为准。 */ }
+  }
+  return { hook, ready, reconnectTauri, endpoint: '/api/backends/chat-completions/generate' };
 })();
 
 const heminiGuard = (() => {

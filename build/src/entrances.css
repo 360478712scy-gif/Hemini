@@ -1,5 +1,5 @@
 /* 悬浮钮和输入框上面那条线。颜色来自 language.json */
-:host{all:initial;/*@LANG night*/--paper:rgba(17,20,24,.88);--halo:rgba(3,10,13,.9);--rim:inset 0 0 0 1.5px var(--edge);--cast:0 8px 20px -6px rgba(0,0,0,.5);--tick:.5;--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.3,1.5,.5,1);color-scheme:dark}
+:host{all:initial;-webkit-text-size-adjust:100%;text-size-adjust:100%;/*@LANG night*/--paper:rgba(17,20,24,.88);--halo:rgba(3,10,13,.9);--rim:inset 0 0 0 1.5px var(--edge);--cast:0 8px 20px -6px rgba(0,0,0,.5);--tick:.5;--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.3,1.5,.5,1);color-scheme:dark}
 :host(.light-ink){/*@LANG day*/--paper:rgba(248,251,253,.94);--halo:rgba(255,255,255,.95);--rim:0 0 0 1px rgba(44,96,136,.34),inset 0 0 0 3px #fff,inset 0 0 0 4px rgba(44,96,136,.16);--cast:0 0 0 4px rgba(255,255,255,.42),-4px 14px 26px -8px rgba(24,72,116,.55);--tick:.95;color-scheme:light}
 :host(#hemini-entry-top){display:block;position:relative;flex:0 0 auto;width:100%;box-sizing:border-box;margin:0;isolation:isolate}
 /* 能拖到任何地方，所以要在酒馆的顶栏和两侧面板（3005）、浮城的顶栏图标（3010）上面，不然拖过去就压在底下拿不回来了 */

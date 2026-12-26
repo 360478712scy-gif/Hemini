@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const read = name => fs.readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
 const source = [...['stamp.js', 'response.js', 'reply-guard.js', 'error-log.js'].map(read),
-  fs.readFileSync(new URL('../src/channel.js', import.meta.url), 'utf8')].join('\n') +
+  fs.readFileSync(new URL('../工具通道修复/channel.js', import.meta.url), 'utf8')].join('\n') +
   '\n({ heminiGuard, heminiErrorLog, heminiWire, HeminiResponse })';
 const URL_GEN = '/api/backends/chat-completions/generate';
 const enc = new TextEncoder(), wait = ms => new Promise(r => setTimeout(r, ms));
@@ -43,6 +43,7 @@ export function world(replies, { clock = setTimeout } = {}) {
   const D = { body: null, getElementById: () => null, querySelectorAll: () => [], addEventListener() { }, removeEventListener() { } };
   const box = vm.createContext({ W, D, SCRIPT_W: {}, adapter: { getST: () => ctx }, cleanupFns: cleanup, runtimeDisposed: false, notifyPanelRefresh() { }, PRESET_VER: '测试版', PANEL_VER: '0',
     protocolEngine: { getConfig: () => ({ mode: 'full' }) }, summaryEngine: { readCfg: () => ({ autoEnabled: false }) },
+    heminiCare: { reason: () => 'service' }, CARE_TEXT: { fail: {} },
     setTimeout: clock, clearTimeout, TextDecoder, TextEncoder, URL, Uint8Array, console, structuredClone });
   const api = vm.runInContext(source, box);
   let on = true;
@@ -197,6 +198,49 @@ test('自动总结和其他扩展的失败单独记录', async () => {
   await w.W.fetch(URL_GEN, { body: w.body({ type: 'quiet', messages: [{ role: 'system', content: '你是严谨的小说剧情档案员……' }] }) });
   await w.W.fetch(URL_GEN, { body: w.body({ type: 'quiet' }) });
   same((await logOf(w)).map(x => x.source), ['后台请求（其他扩展或脚本）', '自动总结'], '来源');
+});
+test('缺 type 的主回合按已认领请求归属，正文和后台互不占用', async () => {
+  const failure = () => new Response('{"error":{"message":"x"}}', { status: 500 });
+  let release;
+  const w = world([() => new Promise(r => release = r), failure], { clock: quick }); w.off();
+  const t = w.turn(), data = JSON.parse(w.body({ type: undefined })), controller = new AbortController();
+  w.api.heminiErrorLog.claim(t, data, { abortController: controller });
+  const body = JSON.stringify(data), signal = controller.signal;
+  const slow = w.W.fetch(URL_GEN, { body: w.body({ type: 'quiet' }), hemini: { label: 'summary' } });
+  await w.W.fetch(URL_GEN, { body, signal: new AbortController().signal });
+  await w.W.fetch(URL_GEN, { body: w.body({ type: undefined, model: 'other' }), signal });
+  await w.W.fetch(URL_GEN, { body: w.body({ type: 'normal', model: 'other' }), signal });
+  await w.W.fetch(URL_GEN, { body, signal });
+  await w.W.fetch(URL_GEN, { body, signal });
+  const list = await logOf(w);
+  same(list.filter(x => x.source === '正文').length, 1, '慢总结未完成时主轮已单独结算');
+  same(list.filter(x => x.source.startsWith('后台')).length, 4, '不同流、其他插件与重复发送独立记账');
+  same(Object.keys(w.sent[4].init).sort(), ['body', 'signal'], '请求上没有附加标记');
+  same(w.sent[4].init.body, body, '未改酒馆请求');
+  release(failure()); await slow;
+  same((await logOf(w)).filter(x => x.source === '自动总结').length, 1, '总结没有被认作正文');
+});
+test('发包前才删 type，工具改包和内部重发仍归同一个主回合', async () => {
+  const w = world([() => new Response('{"error":{"message":"x"}}', { status: 400 })], { clock: quick });
+  const t = w.turn(), data = JSON.parse(w.body({ stream: false }));
+  w.api.heminiErrorLog.claim(t, data);
+  delete data.type;
+  w.api.heminiWire.hook.take = async (url, init, send) => {
+    await send(url, { ...init, body: w.body({ type: undefined, model: 'rewritten' }) });
+    return send(url, { ...init, body: w.body({ type: undefined, model: 'merged' }) });
+  };
+  await play(w, t, JSON.stringify(data));
+  same((await logOf(w)).map(item => item.source), ['正文'], '两次合为一条正文记录');
+  ok(readLog(w).includes('共 2 次'), '工具改包与重发都记入');
+});
+test('没有认领、中断和结束后，缺 type 不能按时间猜成正文', async () => {
+  for (const event of ['', 'gx', 'ge']) {
+    const w = world([() => new Response('{}', { status: 500 })], { clock: quick }); w.off();
+    const t = w.turn(), data = JSON.parse(w.body({ type: '', stream: false }));
+    if (event) { w.api.heminiErrorLog.claim(t, data); w.fire(event); }
+    await w.W.fetch(URL_GEN, { body: JSON.stringify(data) });
+    same((await logOf(w)).map(item => item.source), ['后台请求（其他扩展或脚本）'], '无效认领 ' + event);
+  }
 });
 test('只留十份，小问题挤不掉真正的报错', async () => {
   const { trim } = world([]).api.heminiErrorLog;

@@ -15,7 +15,7 @@ export async function testErrorLog({ page, errors, shots }) {
     sent.push(d);
     if (step === 'abort') return route.abort('connectionreset');
     if (step.wait) await new Promise(r => setTimeout(r, step.wait));
-    try { await route.fulfill(step.json ? { status: step.status || 200, json: step.json } : { contentType: 'text/event-stream', body: step.body ?? (d.tools ? tool(step.text) : plain(step.text, step.end)) }); } catch { /* 玩家已点停。 */ }
+    try { await route.fulfill(step.json ? { status: step.status || 200, json: step.json } : { contentType: 'text/event-stream', body: step.body ?? (d.tools && step.end === undefined ? tool(step.text) : plain(step.text, step.end)) }); } catch { /* 玩家已点停。 */ }
   });
   const list = () => page.evaluate(async () => { const x = window.__heminiPanelRuntime; await x.errorLog.ready(); return x.errorLog.list(); });
   const turn = () => page.evaluate(() => window.__heminiPanelRuntime.getProtocol().snapshot().records[0]);
@@ -24,7 +24,7 @@ export async function testErrorLog({ page, errors, shots }) {
     plan = steps; sent = [];
     await page.evaluate(async ({ type, text, stream, model }) => {
       const st = await import('/script.js'), ctx = SillyTavern.getContext(), s = ctx.chatCompletionSettings;
-      if (model.startsWith('pg-')) Object.assign(s, { chat_completion_source: 'custom', custom_url: 'http://127.0.0.1:1', custom_model: model, custom_prompt_post_processing: '', function_calling: true });
+      if (/^(?:抗截断-|假流式-)?pg-/i.test(model)) Object.assign(s, { chat_completion_source: 'custom', custom_url: 'http://127.0.0.1:1', custom_model: model, custom_prompt_post_processing: '', function_calling: true });
       else Object.assign(s, { chat_completion_source: 'openai', openai_model: model });
       st.setOnlineStatus('fixture'); s.stream_openai = stream;
       if (type === 'normal') document.querySelector('#send_textarea').value = text;
@@ -35,6 +35,23 @@ export async function testErrorLog({ page, errors, shots }) {
   // 清掉失败后留下的玩家楼，让下一例从同一处开始。
   const tidy = () => page.evaluate(async () => { const ctx = SillyTavern.getContext(); while (ctx.chat.length > 1) await ctx.deleteLastMessage(); document.querySelector('#send_textarea').value = ''; await window.__heminiPanelRuntime.errorLog.clear(); });
   const toastText = () => page.evaluate(() => document.querySelector('#toast-container')?.innerText || '');
+
+  // 模拟插件在协议处理前或处理后删掉发包类型。真实酒馆发包，429 只由本地替身返回。
+  for (const first of [true, false]) for (const stream of [true, false]) {
+    await tidy();
+    await page.evaluate(first => {
+      const c = SillyTavern.getContext(), es = c.eventSource, ev = c.eventTypes.CHAT_COMPLETION_SETTINGS_READY;
+      const stripType = data => { delete data.type; };
+      if (first) es.makeFirst(ev, stripType); else es.on(ev, stripType);
+      window.detachTypeTest = () => { es.removeListener(ev, stripType); delete window.detachTypeTest; };
+    }, first);
+    try {
+      await play([{ status: 429, json: { error: { message: 'fixture error' } } }], { model: 'pg-gemini-4-neon', stream });
+      assert.equal(sent.length, 1);
+      assert(!sent[0].type && sent[0].tools?.length);
+      assert.deepEqual((await list()).map(l => l.source), ['正文'], '主轮删 type 后的来源');
+    } finally { await page.evaluate(() => window.detachTypeTest()); }
+  }
 
   // 一、道歉在后台重发，聊天里只有正常回复
   for (const [name, opts] of [['普通流式', {}], ['普通非流式', { stream: false }], ['PG 工具正文', { model: 'pg-gemini-4-neon' }], ['带前缀的 PG 模型', { model: '抗截断-pg-gemini-4-neon' }]]) {
@@ -99,7 +116,9 @@ export async function testErrorLog({ page, errors, shots }) {
   await play([{ text: story }]);
   await page.evaluate(old => { SillyTavern.getContext().chatCompletionSettings.reverse_proxy = old; }, proxy);
   assert.deepEqual([sent.length, (await list()).map(x => x.title)], [0, ['请求没有发出去就失败了']], '反代地址填错');
-  await tidy(); await play([{ text: story }]); assert.equal((await list()).length, 0, '正常回复不留日志');
+  // 当预设开启时间或选项时，正常样例也要带齐协议要求的块。
+  await tidy(); await play([{ text: '<clock>12:00</clock>'+story+'<options>1. 上车\n2. 等候</options>' }]);
+  assert.equal((await list()).length, 0, '正常回复不留日志');
   console.log('报错、断网、服务错误、截断、断流、空回复、拦截和组装失败共 9 种情况都有日志，正常回复不留。');
 
   // 五、点停止

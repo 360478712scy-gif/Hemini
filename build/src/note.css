@@ -1,0 +1,17 @@
+/* ── 输入框上方的提示条 ── 浮在正文最下面，不占位置，聊天不会跟着跳。一块哑光的薄板：左边一枚小方块说轻重，中间一句话，右边最多两颗按钮 */
+:host { all: initial; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; display: block; position: relative; z-index: 32; height: 0; font-family: "Hemini Num", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", system-ui, sans-serif; /*@LANG night*/ --ease: cubic-bezier(.22, 1, .36, 1); color-scheme: dark; }
+:host(.light-ink) { /*@LANG day*/ color-scheme: light; }
+* { box-sizing: border-box; }
+.n { position: absolute; left: 0; right: 0; bottom: 8px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 14px; min-height: 56px; padding: 9px 6px 9px 18px; color: var(--ink); background: var(--slab), var(--pop); box-shadow: var(--slab-side), var(--drop); }
+.n > i { width: 8px; height: 8px; rotate: 45deg; background: var(--fill); } .n[data-tone=bad] > i { background: var(--rose); } .n[data-tone=calm] > i { background: var(--teal); }
+.n p { margin: 0; min-width: 0; } .n b { display: block; font-size: 15px; font-weight: 560; line-height: 1.5; letter-spacing: .02em; } .n small { display: block; margin-top: 1px; font-size: 13px; line-height: 1.55; color: var(--ink2); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.n div { display: flex; gap: 2px; }
+button { appearance: none; margin: 0; border: 0; border-radius: 0; font: 500 14px/1 inherit; font-family: inherit; font-size: 14px; letter-spacing: .03em; color: inherit; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.n div button { height: 38px; padding: 0 16px; white-space: nowrap; color: var(--ink2); background: linear-gradient(var(--fill), var(--fill)) 0 0/0% 100% no-repeat; transition: background-size .28s var(--ease), color .12s; } .n div button.main { color: var(--brass); font-weight: 560; } .n div button:disabled { opacity: .55; cursor: default; }
+.n .x { display: grid; place-items: center; width: 36px; height: 38px; padding: 0; color: var(--ink3); background: none; transition: color .12s; } .x svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; }
+button:focus-visible { outline: 2px solid var(--brass); outline-offset: -2px; }
+@media (hover: hover) { .n div button:hover:enabled { background-size: 100% 100%; color: var(--on-fill); } .n .x:hover { color: var(--ink); } }
+@media (max-width: 600px) { .n { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 4px; padding: 11px 4px 6px 16px; } .n > i { align-self: start; margin-top: 8px; } .n .x { grid-column: 3; grid-row: 1; align-self: start; width: 44px; height: 40px; margin-top: -8px; } .n div { grid-column: 1 / -1; justify-content: flex-end; } .n div button { height: 44px; } }
+/* 编辑自己最后一句时，编辑框底下的那一颗 */
+.rw { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0 4px; font-size: 13px; line-height: 1.5; color: var(--ink3); } .rw button { height: 38px; padding: 0 16px; font-size: 14px; font-weight: 560; color: var(--brass); background: linear-gradient(var(--fill), var(--fill)) 0 0/0% 100% no-repeat, var(--brass-wash); transition: background-size .28s var(--ease), color .12s; } @media (hover: hover) { .rw button:hover { background-size: 100% 100%, auto; color: var(--on-fill); } } @media (pointer: coarse) { .rw button { height: 44px; } }
+:host(.edit) { height: auto; }

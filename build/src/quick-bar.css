@@ -1,4 +1,5 @@
 /* 底栏：贴在最新回复下面的一行淡字，没有框、没有底色，和正文落在同一片背景上。平时不出声，效果都放在切档和点下去的那一刻 */
+/* 苹果手机横过来会自己把字放大来排版，算出来的宽度就不对了，关掉 */ :host { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 :host {
   display: block; position: relative; margin-top: 12px;
   font-family: "Hemini Num", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", system-ui, sans-serif;

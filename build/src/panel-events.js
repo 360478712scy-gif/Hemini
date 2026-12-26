@@ -180,6 +180,8 @@ function handleAction(act, el) {
   if (cmd === 'entry') { if (heminiEntrances.isLocked(arg)) return; remember(); heminiEntrances.toggle(arg); return changed(); }
   if (cmd === 'toggleAutoUpdate') { remember(); externalUpdater?.setAutoUpdate(!externalUpdater.readAutoUpdate()); return changed(); }
   if (cmd === 'checkUpdate') { externalUpdater?.checkNow(); return; }
+  if (cmd === 'plugs') { void heminiPlugs.open(); return; }
+  if (cmd === 'plugsBack') { flush().then(() => heminiPlugs.back()); return; }
   if (cmd === 'packUpdate') { heminiTheme.pack.check(); return; }
   if (cmd === 'packReload') { heminiTheme.pack.reload(); return; }
   if (isLocked()) return;
@@ -196,7 +198,7 @@ function handleAction(act, el) {
   if (cmd === 'protocol' && externalProtocol) {
     if (['mode', 'memory', 'clean', 'flag', 'defaults'].includes(arg)) remember(); heminiSound.play(['open', 'models'].includes(arg) ? 'window' : 'pick');
     externalProtocol.action(arg, arg2);
-    if (!['open', 'models', 'logSave', 'enableCalling'].includes(arg)) changed();
+    if (!['open', 'models', 'logSave', 'routeLayout'].includes(arg)) changed();
     return;
   }
   if (cmd === 'askReset') return openConfirm({

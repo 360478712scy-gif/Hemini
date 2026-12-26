@@ -38,5 +38,5 @@ const heminiPick = (() => {
   }
   // 我们自己窗里的颜色
   const tint = () => ({ bg: 'var(--pop)', ink2: 'var(--ink2)', ink3: 'var(--ink3)', fill: 'var(--fill)', on: 'var(--on-fill)', brass: 'var(--brass)', edge: 'var(--edge)', drop: 'var(--drop)' });
-  return { watch, shut, tint, get open() { return !!live; }, styled };
+  return { watch, show, shut, tint, get open() { return !!live; }, styled };
 })();

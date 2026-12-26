@@ -36,7 +36,7 @@ function heminiCardCheck(card, { regex = true, world = [] } = {}) {
   }
 
   // 三、角色卡自己的脚本：会往正文里动手，或者挂了改正文样式的样式表
-  const scripts = [ext.tavern_helper?.scripts, ext.TavernHelper_scripts].find(Array.isArray) || [], flat = scripts.flatMap(s => s?.type === 'folder' ? s.scripts || [] : [s?.value || s]);
+  const th = Array.isArray(ext.tavern_helper) ? Object.fromEntries(ext.tavern_helper.filter(Array.isArray)) : ext.tavern_helper, scripts = [th?.scripts, ext.TavernHelper_scripts].find(Array.isArray) || [], flat = scripts.flatMap(s => s?.type === 'folder' ? s.scripts || [] : [s?.value || s]);
   for (const s of flat) { const code = String(s?.content || ''); if (!s || s.enabled === false || !code) continue; if (/\.mes_text[^;{}\n]{0,60}\{[^}]*(?:font|color|background|line-height|padding)/i.test(code) || /\.mes_text[^;\n]{0,80}(?:innerHTML\s*=(?!=)|\.html\(\s*[^)\s])/.test(code)) add('body', 'script', s.name || '脚本'); }
   return out;
 }

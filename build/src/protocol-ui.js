@@ -35,11 +35,13 @@ function createProtocolUI(semantic) {
     if (!c) return '';
     const direct = c.stream ? '直出流式' : '普通直出';
     if (c.path === 'direct') return c.reason ? '已回退到酒馆原通道 · ' + c.reason : direct;
-    if (c.path === 'pending') return c.updates ? '工具正文 · 正在接收文字' : '工具正文 · 等待文字';
-    if (c.path === 'tool') return '工具正文 · ' + (!c.updates ? '未收到可用正文' : c.incomplete ? '部分收到' : c.updates > 1 ? '分次到达' : '整段到达');
+    if (c.path === 'pending' && c.sent === false) return '工具调用 · 等待酒馆发包';
+    if (c.path === 'pending') return c.updates ? '工具调用 · 正在接收文字' : '工具调用 · 等待文字';
+    if (c.path === 'tool') return '工具调用 · ' + (!c.updates ? '未收到可用正文' : c.incomplete ? '部分收到' : c.updates > 1 ? '分次到达' : '整段到达');
+    if (c.path === 'text' && c.shared && !c.incomplete) return '与插件共用工具 · 模型返回普通文字';
     if (c.path === 'text') return c.incomplete ? '已请求工具 · 未收到可用回复' : '已请求工具 · 只收到普通文字';
     if (c.path === 'external') return '酒馆原通道 · 其他工具接管';
-    return c.path === 'stopped' ? '工具正文 · 已停止' : '工具正文 · 接收中断';
+    return c.path === 'stopped' ? '工具调用 · 已停止' : '工具调用 · 接收中断';
   }
   const btn = (cmd, text, cls = 'quiet', attr = '') => '<button type="button" class="' + cls + '" data-p="' + esc(cmd) + '" ' + attr + '>' + esc(text) + '</button>';
   const head = title => '<div class="sec-lbl">' + esc(title) + '</div>';
@@ -56,13 +58,13 @@ function createProtocolUI(semantic) {
     '旧版独立脚本仍在运行，可能接管当前预设。请在本轮回复结束后刷新酒馆。' : '';
   // 每项设置各给一行，摆在哪一页、收在哪一组由面板决定。用不了的时候说明缺什么，不留一个灰按钮让人猜。
   function parts(locked) {
-    const { config: c, canRepair } = api.snapshot(true);
+    const { config: c, canRepair, routeLayout } = api.snapshot(true);
     const full = c.mode === 'full', off = c.mode === 'off';
     const needFull = '需将「消息整理」设为「满血」。';
     const row = (key, desc, control, stack) => '<div class="set-row' + (stack ? ' stack' : '') + '" data-setting="' + key + '">' +
       '<div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) + '</b></span><small>' + esc(desc) + '</small></div>' + control + '</div>';
-    const action = (name, text) => '<button type="button" class="plain sm" data-act="protocol|' + name + '"' +
-      (locked ? ' disabled' : '') + '>' + esc(text) + '</button>';
+    const action = (name, text, disabled = false) => '<button type="button" class="plain sm" data-act="protocol|' + name + '"' +
+      (locked || disabled ? ' disabled' : '') + '>' + esc(text) + '</button>';
     const seg = (name, key, items, value, disabled = false, note = '') => {
       const now = items.find(x => x[0] === value);
       return '<div class="set-row stack" data-setting="' + key + '"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) +
@@ -94,13 +96,15 @@ function createProtocolUI(semantic) {
     };
     for (const key of Object.keys(HeminiAdvanced.switches)) if (key !== 'retrieval') out[key] = flag(key);
     if (Object.hasOwn(c, 'toolBody')) {
-      const calling = adapter.getST()?.chatCompletionSettings?.function_calling;
-      out.toolBody = row('toolBody', full ? hintOf('toolBody') : needFull, toggleSwitch('protocol|flag|toolBody', !!c.toolBody, titleOf('toolBody'), locked || !full) + (full && calling === false ?
-        '<div class="need"><span>酒馆未启用函数调用，「工具正文」暂不生效。</span>' + action('enableCalling', '启用函数调用') + '</div>' : ''));
-      const needBody = full ? '需先开启「工具正文」。' : needFull;
-      out.toolForms = flag('toolForms', 'toolForms', full && c.clean !== 'off', full ? '需先在「记忆」中启用「历史消息精简」。' : needFull);
-      for (const key of ['toolSession', 'toolContext', 'toolHistory']) out[key] = flag(key, key, full && c.toolBody, needBody);
-      out.forwardEffort = flag('forwardEffort');
+      out.toolBody = flag('toolBody');
+      const needBody = !full ? needFull : !c.toolBody ? '请先开启「工具调用」。' : '';
+      out.lightRoute = flag('lightRoute', 'lightRoute', !needBody, needBody);
+      const disabled = needBody || (!c.lightRoute ? '请先开启「防路由」。' : routeLayout == null ? '请先打开单人聊天。' : '');
+      const label = routeLayout ? '排版 ' + routeLayout : routeLayout == null ? '未选择聊天' : '默认';
+      out.routeRefresh = row('routeRefresh', disabled || hintOf('routeRefresh'),
+        '<div data-layout="' + esc(label) + '"><div class="row-acts">' +
+        action('routeLayout|next', '刷新线路', !!disabled) +
+        (routeLayout ? action('routeLayout|restore', '恢复默认') : '') + '</div></div>', true);
     }
     return out;
   }
@@ -179,8 +183,8 @@ function createProtocolUI(semantic) {
         r.channel?.sources && !r.channel.session ? group('本轮世界书 · 单独传递', '保留原对话') : '') +
       (o.upstream === 'blocked' ? note((r.channel?.filtered ? '上游返回了内容过滤标记（content_filter）。' : '上游返回了拦截标记。') +
         (r.background ? '已保留最后收到的提示或文字。' : r.retry ? '原回复保留在候选中。' : '已保留收到的内容。')) :
-        r.channel?.path === 'text' && !r.channel.incomplete ? note('本轮已要求使用正文工具。酒馆没有识别到对应参数，已保留普通文字。') : '') +
-      (r.channel?.path === 'pending' && !r.channel.updates ?
+        r.channel?.path === 'text' && !r.channel.incomplete && !r.channel.shared ? note('本轮已要求使用正文工具。酒馆没有识别到对应参数，已保留普通文字。') : '') +
+      (r.channel?.path === 'pending' && r.channel.sent !== false && !r.channel.updates ?
         note('有些连接会在完成时一次交回全文。中途断开时，只能保留已经收到的文字。') : '') +
       group('结束原因 · ' + endText,
         o.streamChars == null ? '' : '流式接收 ' + o.streamChars + ' 字符',
@@ -257,7 +261,8 @@ function createProtocolUI(semantic) {
         plan.selected.map(x => field(x.name || kinds[x.type], [({ brief: '简档', standard: '常规', full: '完整' })[x.level],
           x.cost + ' Token', x.reasons.join('、')].filter(Boolean).join(' · '))).join('') : note(wr?.recalled?.length ? '普通世界书已按话题补充召回。' : '本轮沿用酒馆原生资料。')) +
       (wr?.recalled?.length ? head('世界书补漏召回') + group('候选 ' + wr.pool + ' 条', '召回 ' + wr.recalled.length + ' 条', '约 ' + wr.used + ' / ' + wr.budget + ' Token') +
-        wr.recalled.map(x => field(x.name, x.tokens + ' Token · 得分 ' + x.score)).join('') : '');
+        wr.recalled.map(x => field(x.name, x.tokens + ' Token · 得分 ' + x.score)).join('') : '') +
+      (r?.echoRadar?.words?.length ? head('跨轮词频雷达') + field('本轮轻提醒避开', r.echoRadar.words.join('、') + '（扫描近 ' + r.echoRadar.scannedFloors + ' 楼 · ' + r.echoRadar.ms + 'ms）') : '');
   }
   function logs() {
     const list = heminiErrorLog.list();

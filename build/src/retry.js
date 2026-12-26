@@ -98,7 +98,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       !c.groupId && c.mainApi==='openai' && c.onlineStatus!=='no_connection' &&
       c.powerUserSettings?.auto_swipe===false && c.powerUserSettings?.auto_continue?.enabled===false &&
       !D.querySelector('#send_textarea')?.value?.trim() && !D.querySelector('.mes .edit_textarea,.mes .reasoning_edit_textarea') &&
-      route(c)===s.route && c.chatCompletionSettings.function_calling===true;
+      route(c)===s.route;
   }
   async function* background(t,{source,decode,stream,signal,data,clearWait,toolName,canReplay}) {
     const s=t.retrySource, r=t.report, ch=r.channel, o=t.result;

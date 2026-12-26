@@ -107,7 +107,16 @@ export function checkFormHistory({fixture, assert, channel, checkSession, pairFi
       assert.deepEqual(ctx.chat,saved);
     }
   }
-  for(const mutate of [x=>x.config.toolBody=false,x=>x.ctx.chatCompletionSettings.function_calling=false,
+  for(const gate of ['setting','capability']){
+    const x=make();
+    if(gate==='setting') x.ctx.chatCompletionSettings.function_calling=false;
+    else x.ctx.canPerformToolCalls=()=>false;
+    x.attach();
+    assert(x.snap.toolBody && x.data.messages.some(m=>m.role==='tool'));
+    assert(!JSON.stringify(x.data.messages).includes('<script>'));
+    x.stream.abortController.abort();
+  }
+  for(const mutate of [x=>x.config.toolBody=false,
     x=>x.data.model='pg-gemini-4-hydrogen']){
     const x=make();mutate(x);x.attach();
     assert(x.turn.report.channel.form && !x.data.messages.some(m=>m.role==='tool'));

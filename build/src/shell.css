@@ -144,7 +144,7 @@ h1, h2, h3, h4, p { margin: 0; overflow-wrap: anywhere; font-weight: inherit; fo
 h2[tabindex="-1"]:focus { outline: none; }
 em { font-style: normal; }
 small { font-size: var(--fs-1); }
-p, small { text-wrap-style: pretty; }
+/* 苹果的浏览器不用：iOS 27 算高度和真正画出来用的不是同一种换行，窄的地方字会撑出格子、叠在一起 */ @supports not (font: -apple-system-body) { p, small { text-wrap-style: pretty; } }
 a { color: inherit; }
 .glyph { width: 1.25em; height: 1.25em; flex: none; stroke-width: 1.8; }
 

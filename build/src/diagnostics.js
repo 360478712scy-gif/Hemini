@@ -6,7 +6,7 @@ const HeminiDiagnostics = (() => {
   const isHistory = r => /^chatHistory(?:-\d+)?$/.test(r.id);
   const source = r => r.owner || r.layer || (isHistory(r) ? '历史对话' : native.has(r.id) ? r.id :
     /^worldInfo(Before|After)\/active$/.test(r.id) ? '触发世界书' : r.id === '@card' ? '分级资料' : r.id === '@astra_wb' ? '世界书补漏召回' :
-      r.id === '@recall' ? '旧卷召回' : '其他来源');
+      r.id === '@echo_radar' ? '跨轮词频雷达' : r.id === '@recall' ? '旧卷召回' : '其他来源');
   const tagOf = r => AstraContext.sourceTag(r.id, r.msg.content);
   const encoder = typeof TextEncoder === 'undefined' ? null : new TextEncoder();
   const simpleKeys = new Set(['role', 'content', 'name']);

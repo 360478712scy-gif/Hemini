@@ -14,6 +14,8 @@
   .win.list { top: calc(env(safe-area-inset-top) + 204px); }
 }
 @media (min-width: 561px) and (max-height: 480px) {
+  /* 说明这一栏只有两百多宽：名字一行，说明另起一行占满，不并排 */
+  dialog.hub .opts { grid-template-columns: minmax(0, 1fr); } dialog.hub .opts > .opt-b { grid-column: auto; grid-template-columns: 22px minmax(0, 1fr); padding-block: 9px 10px; } dialog.hub .opts > .opt-b b { padding-right: 0; white-space: normal; } dialog.hub .opts > .opt-b > :is(small, .pc) { grid-column: 2; margin-top: 2px; }
   dialog.hub { --hd: 46px; } dialog.hub .brand, dialog.hub .keys, dialog.hub .wires, dialog.hub .sheet-x, dialog.hub .sheet-dim, dialog.hub .peek { display: none !important; }
   dialog.hub .deck { --h: calc(100dvh - 60px - env(safe-area-inset-bottom)); display: grid; zoom: 1; inset: 0; transform: none; perspective: 1500px; grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1.18fr); grid-template-rows: var(--h); align-content: start; align-items: stretch; column-gap: 9px; padding: 50px max(10px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left)); }
   dialog.hub .win, dialog.hub .win.list, dialog.hub .win.card { position: relative; inset: auto; height: var(--h); max-height: none; min-height: 0; visibility: visible; padding-bottom: 0; transition: none; } dialog.hub .win.list { transform: none; } dialog.hub .win.card { transform: rotateY(-4deg); transform-origin: 0 50%; background: linear-gradient(180deg, var(--win2), transparent 42%), var(--win); display: block; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; }

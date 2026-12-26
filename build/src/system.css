@@ -1,6 +1,7 @@
 /* 系统菜单：浮在当前这个世界上的几扇薄窗。
  * 直角、细线、烟色玻璃；亮起来的只有一样东西，就是琥珀色的光标，它在清单上滑来滑去，停在哪儿就讲哪儿。
  * 窗外的颜色取自玩家正在玩的那张卡（--aura），换一个游戏，整套菜单的气氛就跟着换。 */
+/* 苹果手机横过来会自己把字放大来排版，算出来的宽度就不对了，关掉 */ :host { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 dialog.hub { --deep-teal: #3f7f88; --find: var(--pop); --aura: 96, 128, 138; --win: rgba(17, 20, 24, .78);
   --num: "Hemini Num", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", system-ui, sans-serif; --serif: "Hemini Num", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; background: none; box-shadow: none; clip-path: none; -webkit-backdrop-filter: none; backdrop-filter: none; font-family: var(--sans); }
