@@ -223,6 +223,12 @@ const protocolEngine = (() => {
     const request = { type: kind(type), automatic: !!args?.automatic_trigger, ticket: ++tick, at, signal:args?.signal };
     semantic.cancel('query');
     if (mainTypes.has(request.type)) {
+      // 酒馆在插件执行完后另起一轮 normal 或 swipe。回执只归紧接着的主生成。
+      const batch = env.scope.pluginBatch;
+      if (batch) {
+        if (batch.ticket || !['normal', 'swipe'].includes(request.type)) delete env.scope.pluginBatch;
+        else batch.ticket = request.ticket;
+      }
       lastMainTicket = request.ticket; stream.clear();
       try { summaryEngine.prepareArchive(env.ctx, config); } catch { skipped++; }
     }
@@ -1160,6 +1166,7 @@ const protocolEngine = (() => {
     // 酒馆助手取消并行分析时带请求编号。酒馆的手动停止无参数，仍立即生效。
     if (variableRequests.has(id) && Date.now() - variableRequests.get(id).at < 600000) return;
     stoppedTicket = tick;
+    if (scope) delete scope.pluginBatch;
     semantic.cancel('query');
     HeminiToolBody?.clear();
     retry.cancel();
@@ -1218,7 +1225,11 @@ const protocolEngine = (() => {
     listen(ctx, 'CHARACTER_MESSAGE_RENDERED', (i, type) => onMessage(i, type, true));
     listen(ctx, 'GENERATION_STOPPED', onStop);
     listen(ctx, 'GENERATION_ENDED', onEnd);
-    listen(ctx, 'TOOL_CALLS_PERFORMED', () => {
+    listen(ctx, 'TOOL_CALLS_PERFORMED', calls => {
+      if (scope && lastMainTicket !== stoppedTicket && Array.isArray(calls) && calls.length) {
+        // 只记编号和工具名，参数、返回值及正文不另存。
+        scope.pluginBatch = { calls: calls.map(c => ({ id: c?.id, name: c?.name })) };
+      }
       const t = active(); if (t) { t.result.tool = true; t.authorized = false; review(t); }
     });
     for (const ev of ['MESSAGE_DELETED', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED'])

@@ -200,7 +200,7 @@ const heminiErrorLog = (() => {
   function recordDelivery(c, stopped, final) {
     if (c.epoch !== epoch || c.reportId == null || !c.requests.length || c.type === 'impersonate') return;
     if (stopped || c.turn?.result?.stopped) { deliveries.delete(c.id); return; }
-    const first = c.requests[0], last = c.requests.at(-1);
+    const first = c.requests[0], last = c.requests.at(c.keptOriginal ? -2 : -1);
     const a = resultOf(first), b = resultOf(last);
     const detail = q => ({ requested: modelLabel(q.data?.model), model: modelLabel(q.out.model) || modelLabel(q.out.version), version: modelLabel(q.out.version), provider: modelLabel(q.out.provider) });
     // 原始请求的结束标记优先。界面层还能识别正文丢失和结构残缺。
@@ -371,6 +371,8 @@ const heminiErrorLog = (() => {
     if (c.turn?.result && !c.stopped) try { c.lost = lostFormats(c.turn); } catch { c.lost = []; }
     const last = c.requests.at(-1), bad = c.requests.filter(q => q.kind && q.kind !== 'stopped'), final = judgeTurn(c.turn);
     const stopped = c.stopped || last?.kind === 'stopped';
+    c.keptOriginal = !stopped && !final && c.requests.length > 1 &&
+      !!c.turn?.report?.channel?.keptOriginal && !!c.turn.result?.bodyPresent;
     try { recordDelivery(c, stopped, final); } catch { }
     if (!c.requests.length) {
       if (!notices.some(n => n.level === 'error' && n.at >= c.at) && !faults.some(f => f.at >= c.at)) return;
@@ -379,7 +381,7 @@ const heminiErrorLog = (() => {
     } else if (stopped && !last?.out.story.trim() && last.end - last.at >= 45000 && last.kind === 'stopped') c.kind = 'slow';
     // 请求那一层看到的原因更具体，回合只知道断了或没有正文。
     else if (final) c.kind = ['cut', 'empty'].includes(final) && last?.kind && last.kind !== 'stopped' ? last.kind : final;
-    else if (bad.length) { c.kind = bad.at(-1).kind; c.recovered = !stopped && !last.kind; }
+    else if (bad.length) { c.kind = bad.at(-1).kind; c.recovered = c.keptOriginal || (!stopped && !last.kind); }
     else if (c.lost?.length && c.turn.result.ended && !c.turn.result.stopped) c.kind = 'format';
     else return;
     c.source = '正文'; c.light = !!c.recovered || ['malformed', 'format'].includes(c.kind);
@@ -459,7 +461,7 @@ const heminiErrorLog = (() => {
     const max = key?.data.max_tokens ?? key?.data.max_completion_tokens;
     lines.push('Hemini 错误日志', '内容包含本次对话和角色设定原文，密钥已移除。请仅发送给可信任的人。');
     section('一、结论');
-    lines.push('问题：' + c.title, '结果：' + (c.recovered ? '自动重试后已恢复，玩家看到的是正常回复' : c.source === '正文' ? '玩家没有得到完整的正常回复' : '后台任务失败，不影响已有正文'),
+    lines.push('问题：' + c.title, '结果：' + (c.keptOriginal ? '补发失败，已保留先前正常结束的回复' : c.recovered ? '自动重试后已恢复，玩家看到的是正常回复' : c.source === '正文' ? '玩家没有得到完整的正常回复' : '后台任务失败，不影响已有正文'),
       '时间：' + day(c.at) + '（时区 UTC' + (n => (n >= 0 ? '+' : '') + n)(-new Date(c.at).getTimezoneOffset() / 60) + '）',
       '类型：' + c.source + (c.type ? ' · ' + (mains[c.type] || c.type) : ''));
     if (key) lines.push('连接：' + [key.data.chat_completion_source, key.data.model, key.data.stream ? '流式' : '非流式'].filter(Boolean).join(' · '));

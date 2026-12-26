@@ -75,9 +75,10 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       Response.json({choices:[{message:{content,...other},finish_reason:end}]});
     const packet=()=>streaming ? stream(tool('车站回包')) : Response.json({choices:[
       {message:{tool_calls:[{function:{name:'hemini_reply',arguments:'{"reply_text":"车站回包"}'}}]},finish_reason:'tool_calls'}]});
-    const run=async (queue, active=()=>true, useGuard=true, cardLead) => {
+    const run=async (queue, active=()=>true, useGuard=true, cardLead, pluginFollowup=false) => {
       const w=world([],{clock:quick}), t=w.turn('normal','pending'), records=[];
       t.mainTools=true;
+      t.pluginFollowup=pluginFollowup;
       if (cardLead) t.expected={cardLead};
       if (!useGuard) {
         t.type='regenerate';
@@ -150,6 +151,20 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       }
     }
 
+    // 插件已经执行，宿主的续轮只给普通正文。两种静默重试设置、两种收包方式都只收一次。
+    for (const useGuard of [true,false]) {
+      const follow = steps => run(steps,()=>true,useGuard,leads,true);
+      const plain = await follow([()=>reply('天气结果。'),packet]);
+      same(plain.records,[false],'插件续轮已有普通正文，不补发');
+      same(streaming?text(plain.raw):JSON.parse(plain.raw).choices[0].message.content,'天气结果。','原样交付续轮正文');
+      same((await follow([packet])).records,[false],'插件续轮仍然接收正文工具');
+      for (const first of [none(),none({reasoning_content:'站内提示'}),replyTool({reply_text:prefix}),replyTool({reply_text:note})]) {
+        const fixed=await follow([first,()=>reply('续轮恢复。')]);
+        same(fixed.records,[false,true],'插件续轮空回仍然补发一次');
+        same(streaming?text(fixed.raw):JSON.parse(fixed.raw).choices[0].message.content,'续轮恢复。','续轮补发的普通正文保留');
+      }
+    }
+
     const blankSteps=[google([{thought:true,text:'思考'}]),google([callBody('')]),none(),none({content:' \n'}),replyTool(''),replyTool('{}'),replyTool('{"reply_text":""}'),
       replyTool({reply_text:'【reply】'+note+'<clock>夜|站|风|灯</clock><game></game>'}),
       replyTool({reply_text:'  '}),replyTool(JSON.stringify({turn_note:'旁支',reply_text:note})),replyTool({reply_text:note+'<game> </game>'},'stop')];
@@ -195,6 +210,31 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
     same(repeat.records,[false,true],'第二次未调用不能循环补发');
     same(repeat.report.retry,'failed','二次漏调不得误报成功');
     same(streaming?text(repeat.raw):JSON.parse(repeat.raw).choices[0].message.content,'普通文字甲','保住第一条');
+    const firstText='首份正常回复'.padEnd(11556,'甲'),secondText='失败的片段'.padEnd(2116,'乙');
+    for(const useGuard of [true,false]){
+      for(const [retry,why] of [
+        [none({content:secondText},'content_filter'),'filter'],
+        [none({content:secondText},'stop','SAFETY'),'filter'],
+        [none({content:secondText},'length'),'length'],
+        [none({content:secondText},'stop','MAX_TOKENS'),'length'],
+        [none({refusal:'测试'},'stop'),'filter'],
+        [replyTool(JSON.stringify({reply_text:secondText}),'content_filter'),'filter'],
+        [replyTool(JSON.stringify({reply_text:secondText}),'length'),'length'],
+        [replyTool('{"reply_text":"未完成'),'connection'],
+        [()=>new Response('',{status:429}),'connection'],
+      ]){
+        const saved=await run([()=>streaming?stream(say(firstText,'stop',34),{chunk:310}):reply(firstText),retry],()=>true,useGuard);
+        same(saved.records,[false,true],'原稿正常结束后补发最多一次');
+        same(streaming?text(saved.raw):JSON.parse(saved.raw).choices[0].message.content,firstText,'失败的补发不得替换原稿');
+        same([saved.report.channel.keptOriginal,saved.report.retryCause],[true,why],'保留原稿并记录实际失败原因');
+        if (streaming) same((saved.raw.match(/\[DONE\]/g)||[]).length,1,'只交付一份回包');
+      }
+      if(streaming){
+        const cut=()=>stream(say('补发中断',null),{fail:true});
+        const saved=await run([()=>reply('车站原稿'),cut],()=>true,useGuard);
+        same(text(saved.raw),'车站原稿','补发断流时保留原稿');
+      }
+    }
     const limited=await run([()=>reply('保留原稿'),()=>new Response('',{status:429})]);
     same(limited.records,[false,true],'补发被限流立即结束');
     ok(limited.raw.includes('保留原稿'),'限流未覆盖原稿');
@@ -206,6 +246,26 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       const mixed=await run([()=>stream(say(story,null)+tool('车站回包'),{chunk:9})]);
       same(mixed.records,[false],'文字后有工具不重复发包');
       ok(mixed.raw.includes('hemini_reply'),'迟到工具保留');
+      same(text(mixed.raw).startsWith(story),true,'正常前言保留');
+      const bad='格式示例'.padEnd(434,'甲')+'<think>未闭合<clock><options>'.padEnd(4236,'乙');
+      const body='<clock>白天|车站|晴|风</clock>\n正文';
+      for (const chunk of [1,377,100000]) {
+        const clean=await run([()=>stream(say(bad,null,38)+tool(body),{chunk})]);
+        same(clean.records,[false],'混合回复不重发');
+        same(text(clean.raw),text(tool(body)),'损坏的前导不提前显示，工具参数不改');
+        same((clean.raw.match(/\[DONE\]/g)||[]).length,1,'保留完整的终止帧');
+      }
+      const sameFrame=sse({choices:[{index:0,delta:{content:bad,tool_calls:[
+        {index:0,function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:body})}}]},finish_reason:'tool_calls'}],
+        usage:{completion_tokens:789}},'[DONE]');
+      const x=await run([()=>stream(sameFrame)]);
+      const kept=JSON.parse(x.raw.split('\n')[0].slice(6));
+      same([kept.usage.completion_tokens,kept.choices[0].delta.content,kept.choices[0].finish_reason],[789,'','tool_calls'],'同帧用量和收尾正常');
+      same(JSON.parse(kept.choices[0].delta.tool_calls[0].function.arguments).reply_text,body,'同帧工具正文正常');
+      const cut=sse({choices:[{index:0,delta:{tool_calls:[
+        {index:0,function:{name:'hemini_reply',arguments:'{"reply_text":"未收完'}}]},finish_reason:'length'}]},'[DONE]');
+      const part=await run([()=>stream(say(bad,null,45)+cut)]);
+      ok(text(part.raw).startsWith(bad),'没有有效工具正文时原样交还');
     } else {
       for (const extra of [{tool_calls:[{function:{name:'weather',arguments:'{}'}}]},{function_call:{name:'weather'}},{refusal:'true'}])
         same((await run([()=>reply(story,'stop',extra)])).records,[false],'原生插件、旧函数和明确拒绝不重复发包');
@@ -441,6 +501,21 @@ async function play(w, t, body = w.body(), patch = {}) {
   Object.assign(t.result, { ended: true, received: true, bodyPresent: true, rendered: true, classification: 'complete' }, patch); w.api.heminiErrorLog.turn(t); w.fire('ge'); return out;
 }
 test('正常回复不留日志', async () => { const w = world([() => stream(say(story))], { clock: quick }); await play(w, w.turn()); same((await logOf(w)).length, 0, '正常'); });
+test('失败的补发保留诊断，交付按实际写入的原稿计', async () => {
+  const w=world([()=>stream(say(story)),()=>stream(say('短片段','content_filter'))],{clock:quick});
+  const t=w.turn('normal','pending');
+  t.mainTools=true;
+  t.report.id=31;
+  const body=w.body({tools:[{type:'function',function:{name:'hemini_reply'}}]});
+  w.api.heminiWire.hook.take=(url,init,send)=>w.api.beforeChannel(url,init,send,t,()=>true);
+  const result=await play(w,t,body);
+  same(text(result),story,'恢复的是第一次的完整文字');
+  const [item]=await logOf(w),log=readLog(w);
+  same([item.recovered,item.light],[true,true],'原稿已交付，无需再次报错');
+  ok(log.includes('补发失败，已保留') && log.includes('content_filter'),'补发的错误和交付结果分别记录');
+  const {row,counts}=w.api.heminiErrorLog.stats(31);
+  same([row.count,row.last,counts.final],[2,'ok',1],'保留两次请求的统计与一次正常交付');
+});
 test('各类失败都有日志，输入输出齐全，没有密钥', async () => {
   const cut = say(story.slice(0, 60), ''), key = 'sk-abcdefghijklmnopqrst';
   for (const [title, reply, patch] of [

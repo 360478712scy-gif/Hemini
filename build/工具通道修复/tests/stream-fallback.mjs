@@ -5,7 +5,8 @@ const src=fs.readFileSync(new URL('../channel.js',import.meta.url),'utf8');
 const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
 const name='hemini_reply';
 const usage=[];
-const run=Function('W','current','REPLY','HeminiResponse','protocolEngine',part('function showScene(', '// 1.19 给解析器')+part('function unpack(', 'async function finish(')+';return streamFallback;')(globalThis,t=>!t.stopped,name,{finishReason:(a,b)=>a||b,evidence:(t,v)=>Object.assign(t,v)},{reportUsage:(d,v)=>usage.push(v)});
+const responseChecks=Function(fs.readFileSync(new URL('../../src/response.js',import.meta.url),'utf8')+';return HeminiResponse;')();
+const run=Function('W','current','REPLY','HeminiResponse','protocolEngine',part('function showScene(', '// 1.19 给解析器')+part('function unpack(', 'async function finish(')+';return streamFallback;')(globalThis,t=>!t.stopped,name,{...responseChecks,finishReason:(a,b)=>a||b,evidence:(t,v)=>Object.assign(t,v)},{reportUsage:(d,v)=>usage.push(v)});
 const job=()=>({data:{stream:true},turn:{report:{channel:{path:'pending',frames:0,updates:0},notes:[]},result:{}}});
 const sse=m=>'data: '+(typeof m==='string'?m:JSON.stringify(m))+'\r\n\r\n';
 const enc=new TextEncoder();
@@ -203,7 +204,7 @@ console.log('空回修复：思考后末包、重复前缀、旧函数、分段�
  const note='【局势】清晨\n【因果】起雾\n【黑箱】信号\n【活人】站务员\n【镜头】车站';
  const tag='<think>\n'+note+'\n</think>';
  const readBrief=async(frames,source='custom',size=1)=>{
-   const j=job(); j.turn.sceneBrief=true; j.data.chat_completion_source=source;
+   const j=job(); j.main=true; j.turn.sceneBrief=true; j.data.chat_completion_source=source;
    const r=await run(repair(response(frames,size),j.turn.report.channel),j);
    const raw=await r.text();
    const items=raw.split('\n').filter(x=>x.startsWith('data: {')).map(x=>JSON.parse(x.slice(6)));
@@ -219,6 +220,15 @@ console.log('空回修复：思考后末包、重复前缀、旧函数、分段�
    assert.equal(items[0].choices[0].delta.content,'甲'); assert(!status.incomplete);
  }
  const full=JSON.stringify({scene_brief:note,reply_text:'甲乙'});
+ for (const size of [1,35,8192]) {
+   const lead=[oai({content:'格式<thi'}),oai({content:'nk>残留'})];
+   const readText=async frames=>show((await readBrief([...frames,'[DONE]'],'custom',size)).items);
+   assert.equal(await readText([...lead,first,final]),tag+'\n甲乙');
+   assert.equal(await readText([...lead,first]),'格式<think>残留甲');
+   assert.equal(await readText(lead),'格式<think>残留');
+   assert.equal(await readText([oai({content:'前言'}),first,final]),'前言甲乙');
+   assert.equal(await readText([oai({content:'前言'},'stop')]),'前言');
+ }
  assert.equal(show((await readBrief([oai({tool_calls:[fn(full,true)]}),'[DONE]'])).items),tag+'\n甲乙');
  for(const [s,body] of [['不完整','甲'],[note,''],[note,tag+'\n正文']]) {
    const {items}=await readBrief([oai({tool_calls:[fn(JSON.stringify({scene_brief:s,reply_text:body}),true)]}),'[DONE]']);

@@ -413,6 +413,35 @@ for (const args of [nested,texts[1]]) {
 }
 const partial=await run([frame([call('{"reply_text":"截断\\')])]);
 assert.equal(partial.last.text,'截断');assert(partial.turn.result.failed);
+// 同一候选先回普通文本，最后才收到包含完整正文和五栏的工具。
+{
+  const note='【局势】晨雾\n【因果】晚点\n【黑箱】道岔\n【活人】站员\n【镜头】车站';
+  const intro='示例'.padEnd(434,'例')+'<think>示例<lang_draft><clock><options>';
+  const duplicate=intro.padEnd(4670,'例');
+  const story='<lang_draft>草稿</lang_draft>\n<clock>晨|站|风|灯</clock>\n<game>列车驶进了站台。</game>';
+  const reply=JSON.stringify({scene_brief:note,reply_text:story});
+  const expected='<think>\n'+note+'\n</think>\n'+story;
+  const opts={type:'swipe',late:x=>x.turn.sceneBrief=true};
+  const start=Array.from({length:125},(_,i)=>frame([],duplicate.slice(0,Math.ceil((i+1)*4670/125))));
+  for (const tag of ['think','THINKING','reasoning','lang_draft']) {
+    const extra=duplicate.replace('<think>','<'+tag+'>');
+    const result=await run([...start,frame([call(reply)],extra)],opts);
+    assert.equal(result.last.text,expected);
+    assert.equal(result.turn.report.channel.path,'tool');
+    assert(!result.turn.result.failed);
+  }
+  const part=reply.slice(0,-2);
+  assert.equal((await run([frame([call(part)],duplicate),frame([call(reply)],duplicate)],opts)).last.text,expected);
+  assert((await run([frame([call(part)],duplicate)],opts)).last.text.includes(duplicate));
+  for (const prefix of ['序言','<think>成对</think>','<UpdateVariable>变量</UpdateVariable>','<clock>晨</clock>','<div>卡片</div>']) {
+    assert.equal((await run([frame([call(reply)],prefix)],opts)).last.text,prefix+'\n'+story);
+  }
+  for (const reply_text of ['','<think>无正文</think>','<clock>时间</clock>','<think>也不完整']) {
+    const result=await run([frame([call(JSON.stringify({reply_text}))],duplicate)],opts);
+    assert(result.last.text.startsWith(duplicate));
+  }
+  assert.equal((await run([frame([],duplicate)])).last.text,duplicate);
+}
 const extra=await run([frame([call(nested),call(nested,'next'),call(nested,'other','unrequested')])]);
 assert.equal(extra.last.text,body);assert.equal(extra.last.toolCalls.length,0);
 const redirected=await run([frame([call('{"reply_text":"前')]),frame([call(nested,'changed')])]);

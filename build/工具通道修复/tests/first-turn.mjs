@@ -9,7 +9,7 @@ assert(i >= 0 && j > i);
 const {buildRequest, TOOL_DEFS, SLATE_START, definitions} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS,SLATE_START,definitions};})()');
 // 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'b72c065a201a5cf5a1179ca67d1699776db5f2b7b4d6668e49900ffe5a11ec7e');
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'61daed8cc57348cb32563754a9cc517cd47a03850ad980dd1b739d6493fe650e');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});

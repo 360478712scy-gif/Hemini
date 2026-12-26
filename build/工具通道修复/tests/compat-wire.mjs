@@ -85,6 +85,24 @@ for(const stream of [false,true,false,true]){
   mockGoogle=null;
 }
 {
+  const lead='模拟残留<think>未闭合';
+  const image={type:'image_url',image_url:{url:'about:blank'}};
+  for (const [content,expected] of [[lead,'到站'],['前言','前言\n到站'],['<think>保留</think>','<think>保留</think>\n到站'],
+      [[image,{type:'text',text:lead}],[image,{type:'text',text:'到站'}]]]) {
+    mockGoogle={choices:[{message:{...reply,content},finish_reason:'tool_calls'}]};
+    const {send}=fixture(false);
+    assert.deepEqual((await (await send()).json()).choices[0].message.content,expected);
+  }
+  const thought={thought:true,text:'测试标记'};
+  const tool={functionCall:{name:own,args:{reply_text:'到站'}}};
+  mockGoogle={choices:[{message:{content:''}}],responseContent:{parts:[thought,{text:lead},tool]}};
+  const {send}=fixture(false,{chat_completion_source:'makersuite',model:'gemini-4-neon'});
+  const value=await (await send()).json();
+  assert.equal(value.choices[0].message.content,'到站');
+  assert.deepEqual(value.responseContent.parts,[thought,{text:'到站'}]);
+  mockGoogle=null;
+}
+{
   const {data,c,send,proc}=fixture(true,{tools:[ext()],tool_choice:'auto',reasoning_effort:'auto'},true);
   data.temperature=.2;await send();
   const packet=packets.at(-1);

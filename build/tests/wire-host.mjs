@@ -148,6 +148,45 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       }
     }
     console.log('PG 模拟流通过。逐字符修复、未闭合标签、截断码、草稿保护、同楼续写和中断保文。');
+    // 只用合成消息。这里核对酒馆实际发出、收到和写进楼层的值。
+    const pre='格式示例'.padEnd(434,'例')+'<think>残片<clock><options>'.padEnd(4236,'例');
+    const frame=(delta,finish_reason=null)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+    const whole=(message,finish_reason)=>({choices:[{index:0,message:{role:'assistant',...message},finish_reason}]});
+    const written='列车到了。<clock>早晨|站台|晴天|微风</clock>\n旅客陆续下车。';
+    const tool={index:0,id:'case238',type:'function',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:written})}};
+    const heads=Array.from({length:125},(_,i)=>frame({content:pre.slice(Math.floor(i*pre.length/125),Math.floor((i+1)*pre.length/125))})).join('');
+    for(const live of [true,false]){
+      response=d=>d.stream ? heads+frame({tool_calls:[tool]},'tool_calls')+'data: [DONE]\n\n' :
+        whole({content:pre,tool_calls:[tool]},'tool_calls');
+      const m=await generate('观察站台。',live);
+      assert.equal((await snapshot()).mes,written);
+      assert.equal(m.channel.path,'tool');
+      assert(!m.result.malformed?.length);
+      const n=packets.length;
+      const original='车门打开，旅客已经下车。';
+      response=d=>{
+        const second=packets.length===n+2;
+        const value={content:second?'片段未完':original},reason=second?'content_filter':'stop';
+        return d.stream ? frame(value)+frame({},reason)+'data: [DONE]\n\n' : whole(value,reason);
+      };
+      await page.evaluate(async stream=>{
+        const st=await import('/script.js'), ctx=SillyTavern.getContext();
+        st.setOnlineStatus('fixture');
+        ctx.chatCompletionSettings.stream_openai=stream;
+        document.querySelector('#send_textarea').value='看看车门。';
+        await ctx.generate('normal');
+      },live);
+      await page.waitForTimeout(300);
+      assert.equal(packets.length,n+2);
+      assert.equal(packets[n].body.tool_choice,'required');
+      assert.deepEqual(packets[n+1].body.tool_choice,{type:'function',function:{name:'hemini_reply'}});
+      assert.equal((await snapshot()).mes,original);
+      assert((await text.innerText()).includes(original));
+      const r=(await inspect()).records[0];
+      assert(r.channel.keptOriginal && r.retryCause==='filter');
+      assert.equal(r.result.upstream,'stop');
+    }
+    console.log('混合回复和补发失败保留原稿通过，流式和非流式均核对了工具选择与实际楼层。');
     await page.evaluate(()=>{
       const c=SillyTavern.getContext();
       c.chat.splice(1);

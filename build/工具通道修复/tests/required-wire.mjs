@@ -98,5 +98,33 @@ for (const [choice,inc,exc,want] of [
   assert.equal(JSON.stringify(data),before);
   assert.deepEqual(req.tools.map(t=>t.function.name),['mvu_VariableUpdate','hemini_reply','hemini_scene']);
 }
+// 只有刚执行完的整组工具调用及其回执才能标记为插件续轮。旧记录与插件注册本身都不算。
+{
+  const ask = {role:'assistant',tool_calls:['weather','clock'].map((name,i)=>({
+    id:'receipt'+i,type:'function',function:{name,arguments:'{}'}}))};
+  const replies = ask.tool_calls.map(c=>({role:'tool',tool_call_id:c.id,content:'测试结果'}));
+  const receipts = ask.tool_calls.map(c=>({id:c.id,name:c.function.name}));
+  const full = [ask,...replies];
+  for (const [batch,messages,expected] of [
+    [{ticket:3,calls:receipts},[...full,{role:'system',content:'尾注'}],true],
+    [{ticket:3,calls:receipts},[ask,...replies.slice().reverse()],true],
+    [undefined,full,false],[{ticket:2,calls:receipts},full,false],
+    [{ticket:3,calls:receipts},[...full,{role:'user',content:'下一轮'}],false],
+    [{ticket:3,calls:receipts},[ask,replies[0]],false],
+    [{ticket:3,calls:receipts},[ask,replies[0],replies[0]],false],
+    [{ticket:3,calls:[receipts[0],{...receipts[1],name:'other'}]},full,false],
+  ]) {
+    const turn={ticket:3,type:'normal',scope:{chat:ctx.chat,key:'["x",null,null]',pluginBatch:batch},
+      result:{},report:{mode:'full',notes:[],trusted:false}};
+    const data={model:'test',type:'normal',stream:false,chat_completion_source:'custom',
+      messages:[{role:'user',content:'测试'},...messages],
+      tools:receipts.map(({name})=>({type:'function',function:{name,parameters:{type:'object'}}}))};
+    const before=JSON.stringify(data);
+    ch.configure(ctx,data,turn,{},config,{});
+    await W.fetch(wire.endpoint,{body:before});
+    assert.equal(turn.pluginFollowup,expected);
+    assert.equal(JSON.stringify(data),before);
+  }
+}
 for (const clean of cleanupFns) clean();
 console.log('并发发包、连接附加参数、归档工具参数切换、重挂验证通过');

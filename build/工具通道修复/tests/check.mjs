@@ -30,6 +30,8 @@ function previousFile(from) {
     { encoding:'utf8', maxBuffer:4*1024*1024 });
   if (from === '1.2.5') return execFileSync('git', ['-C', repo, 'show', '9b7f0e1:' + filename],
     { encoding:'utf8', maxBuffer:4*1024*1024 });
+  if (from === '1.2.10') return execFileSync('git', ['-C', repo, 'show', 'bc2bc32:' + filename],
+    { encoding:'utf8', maxBuffer:4*1024*1024 });
   if (from === '1.0.1') return fs.readFileSync(path.join(repo, filename), 'utf8');
   if (['1.1.3','1.1.4','1.1.5','1.2.7'].includes(from))
     return execFileSync('git', ['-C', repo, 'show', '4b8a8ad59819dc353c9e6e39e03e7092b24a4381:' + filename],
@@ -171,6 +173,7 @@ import {sendTool} from './host-cases.mjs';
       ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
       ['1.1.3','469262c4087f7a7d632f3eb169e85bee3027b5f1c585ec242bd4234f83f67ff6'],
       ['1.1.4','498876df3596efbcaf32d572af04144cc81dfdacef18f5c3d6db9eefa5aed213'],
+      ['1.2.10','374d35de7e7a22b146428ae33c129004173d756ed48ac3c143f9f2fe20a2e9cb'],
       ['1.2.7','e15cfc0e83240dc34e54426d59e999da82260f712849392cef7c6d4fd7474474'],
       ['1.2.6','a7bf75dfd3bc4f020bb4ec69b1d552d1b91cc787d7b85cbf016f155f96e25c5d'],
       ['1.2.5','d5f8ab6050c9c7a17d317f6d01f787f992d56b35d752175bcee98e91ffa1adcd'],

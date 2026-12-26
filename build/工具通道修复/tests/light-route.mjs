@@ -1,5 +1,6 @@
 // 在项目根目录运行 node 工具通道修复/tests/light-route.mjs。只用合成消息和内存回包。
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
@@ -97,7 +98,11 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
 // 先核对原始字节，再规范化自带引导句和状态说明的空白，核对其余字段。
 function compare(on,off,changedHead,changedTail) {
   const [header, intro] = on.messages, tail = on.messages.at(-1);
-  assert.deepEqual(header,{role:'system',content:'Hemini 互动叙事。场景资料与本轮输入分开提供，按当前对话的格式交付回复。'});
+  // 锁定已发布的 1.2.10 完整首条消息，所有线路只发送一份创作协议。
+  assert.deepEqual(header,{role:'system',content:header.content});
+  assert.equal(createHash('sha256').update(header.content).digest('hex'),'4890efec8fac57aa0ca66c50737806eba8c4002249f1e00dd2189e74ff83e4a0');
+  const protocol = header.content.slice(header.content.indexOf('\n\n') + 2);
+  assert(protocol.length && !on.messages.slice(1).some(m => m.content?.includes(protocol)));
   assert.equal(off.messages[1].content,'从 `hemini_scene` 取得初始资料，按设定接续当前场景。');
   assert.equal(intro.content !== off.messages[1].content,changedHead);
   assert.match(intro.content,/^从[ \n]`hemini_scene`[ \n]取得初始资料，\n?按设定接续当前场景。$/);
