@@ -41,7 +41,7 @@ try {
   const config = fs.readFileSync(local('default/config.yaml'), 'utf8')
     .replace(/(browserLaunch:[\s\S]*?enabled: )true/, '$1false')
     .replace(/(autoDownload|enableDownloadableTokenizers|autoUpdate|enableServerPluginsAutoUpdate): true/g, '$1: false');
-  fs.writeFileSync(local('config.yaml'), config);
+  fs.writeFileSync(local('config.yaml'), process.env.HEMINI_ARCHIVE_TEST==='relay' && process.env.HEMINI_TEST_RESPONSES_PROXY ? config.replace('enableCorsProxy: false','enableCorsProxy: true') : config);
   const out = fs.openSync(local('host.log'), 'w');
   host = spawn(process.execPath, ['server.js','--port',String(port),'--browserLaunchEnabled','false','--dataRoot',local('data')],
     { cwd: folder, stdio: ['ignore', out, out], env: { PATH: process.env.PATH, HOME: folder, TMPDIR: folder, NODE_ENV: 'production' } });

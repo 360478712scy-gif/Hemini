@@ -37,7 +37,7 @@ function summaryApiFields() {
     line('归档模型','<div class="arc-pick"><select class="sum-select" data-sapi="list" aria-label="可用模型" hidden></select>' +
       field('model','模型名称',c.model) + '<button class="quiet" type="button" data-sapi="fetch">获取模型</button></div>') +
     '<p class="p-note" role="status" aria-live="polite" data-sapi="message">' +
-    (c.enabled ? '密钥只在本页有效。刷新后请重新连接。' : '归档时，待总结的对话和账本会发往此地址。密钥只在本页有效。') + '</p>' +
+    (c.enabled ? '刷新后请重新填写密钥。' : '待归档的对话和账本会发往所填地址。') + '无法直连时，酒馆会转发请求和密钥。</p>' +
     '<div class="sum-acts"><button class="quiet" type="button" data-sa="backApi">返回</button>' +
     '<button class="quiet" type="button" data-sapi="forget"' + (c.enabled ? '' : ' hidden') + '>断开连接</button>' +
     '<button class="primary" type="button" data-sapi="save">保存连接</button></div></div>';

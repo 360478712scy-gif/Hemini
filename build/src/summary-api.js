@@ -1,5 +1,5 @@
 // 独立总结连接只处理归档。每种协议的地址和模型留在当前浏览器，密钥与启用凭据只在本页。
-function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool) {
+function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool, getCtx) {
   const storageKey = 'hemini-archive-api-v1';
   const services = [
     ['chat','OpenAI 兼容','https://api.openai.com/v1'],
@@ -56,8 +56,10 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     return view();
   }
   function cancelList() { pending?.abort(); pending = null; }
-  function dispose() { cancelList(); active = null; revision++; }
-  async function send(c,path,body,signal) {
+  // 已从酒馆列出模型的站点直接转发，避免再发一次会被浏览器拦下的总结。Responses 另用独立路径。
+  const relayed = new Set();
+  function dispose() { cancelList(); active = null; relayed.clear(); revision++; }
+  function serviceHeaders(c, body) {
     const headers = { Accept:'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
     if (c.provider === 'claude') {
@@ -67,20 +69,90 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     } else if (c.provider === 'gemini') {
       if (c.key) headers['x-goog-api-key'] = c.key;
     } else if (c.key) headers.Authorization = 'Bearer ' + c.key;
-    let res;
-    try {
-      res = await W.fetch(c.url + path, { method:body ? 'POST' : 'GET', headers, signal, redirect:'error',
-        cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', body:body ? JSON.stringify(body) : undefined });
-    } catch {
-      if (signal?.aborted) throw new ArchiveError('总结请求已取消。','stale');
-      throw new ArchiveError('无法连接服务。若接口不允许浏览器直连，请改用酒馆连接配置。','net');
+    return headers;
+  }
+  function viaTavern(c, path, body, messages, signal) {
+    const ctx = getCtx?.();
+    if (!ctx?.getRequestHeaders) throw new ArchiveError('无法直连总结接口，当前酒馆没有提供转发功能。','net');
+    const options = {method:'POST', cache:'no-store', credentials:'same-origin', signal, redirect:'error',
+      referrerPolicy:'no-referrer', headers:ctx.getRequestHeaders()};
+    // Responses 没有等价的酒馆聊天转换器。只用宿主已有的原协议转发，不切换为聊天协议。
+    if (body && c.provider === 'responses') {
+      const headers = {...options.headers, Authorization:'', ...serviceHeaders(c,body)};
+      return W.fetch('/proxy/'+encodeURIComponent(c.url+path), {...options,headers,body:JSON.stringify(body)});
     }
+    // custom 默认读取主聊天的密钥。即使独立站免密，也必须显式覆盖 Authorization。
+    const custom = () => ({chat_completion_source:'custom', custom_url:c.url, custom_prompt_post_processing:'',
+      custom_include_headers:JSON.stringify({Authorization:'',...serviceHeaders(c,false)})});
+    const gemini = c.provider === 'gemini';
+    let payload;
+    if (!body) {
+      payload = custom();
+    } else if (gemini || c.provider === 'claude') {
+      // 酒馆原生接口接收聊天格式，再由后端翻译成 Gemini 或 Claude；仍只允许提交归档。
+      payload = {chat_completion_source:gemini ? 'makersuite' : 'claude',
+        reverse_proxy:gemini ? c.url.replace(/\/v1(?:beta)?$/i,'') : c.url, proxy_password:c.key,
+        messages, model:c.model, max_tokens:gemini ? body.generationConfig.maxOutputTokens : body.max_tokens,
+        stream:false, use_sysprompt:true, show_thoughts:false};
+      const fn = gemini ? body.tools?.[0]?.functionDeclarations?.[0] : body.tools?.[0];
+      if (fn) {
+        payload.tools = [{type:'function',function:{name:fn.name,description:fn.description,parameters:fn.parameters || fn.input_schema}}];
+        payload.tool_choice = gemini ? {type:'function',function:{name:fn.name}} : 'any';
+      }
+    } else {
+      payload = {...body, ...custom()};
+    }
+    return W.fetch('/api/backends/chat-completions/'+(body?'generate':'status'), {...options,body:JSON.stringify(payload)});
+  }
+  async function send(c,path,body,signal,messages) {
+    const route = JSON.stringify([c.provider,c.url,c.provider==='responses' && !!body]);
+    let usingHost = relayed.has(route);
+    const check = () => {
+      if (signal?.aborted || (body && active !== c)) throw new ArchiveError('总结请求已取消或连接已更换。','stale');
+    };
+    check();
+    let res;
+    if (!usingHost) {
+      try {
+        res = await W.fetch(c.url+path, {method:body?'POST':'GET',headers:serviceHeaders(c,body),signal,redirect:'error',
+          cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',body:body ? JSON.stringify(body) : undefined});
+      } catch (e) {
+        check();
+        if (e?.name === 'AbortError') throw new ArchiveError('总结请求已取消。','stale');
+        if (e?.status || (e?.name !== 'TypeError' && !/failed to fetch|networkerror|fetch failed|network request failed|load failed|cors/i.test(e?.message || '')))
+          throw serviceFailure(e);
+        usingHost = true;
+      }
+    }
+    if (usingHost) {
+      check();
+      try { res = await viaTavern(c,path,body,messages,signal); }
+      catch (e) {
+        check();
+        if (e instanceof ArchiveError) throw e;
+        throw new ArchiveError('酒馆未能转发总结请求，请核对连接地址和网络。','net');
+      }
+    }
+    check();
     let data;
-    try { data = await res.json(); } catch { if (res.ok) throw fail('接口未返回 JSON，请核对地址和协议。'); }
-    if (!res.ok || data?.error) throw serviceFailure({ status:res.status, error:data?.error });
-    if (signal?.aborted) throw new ArchiveError('总结请求已取消。','stale');
+    try { data = await res.json(); }
+    catch {
+      check();
+      if (usingHost && body && c.provider === 'responses' && res.status === 404)
+        throw fail('该站不允许浏览器直连，酒馆也没有可用的 Responses 转发。若该站支持聊天接口，请选择 OpenAI 兼容。');
+      if (res.ok) throw fail('接口未返回 JSON，请核对地址和协议。');
+    }
+    check();
+    if (data?.quota_error) throw serviceFailure('insufficient_quota');
+    if (!res.ok || data?.error) throw serviceFailure({status:res.status, error:data?.error, message:data?.message});
+    if (usingHost) {
+      relayed.add(route);
+      // 酒馆 status 只支持获取第一页，不能用同一个请求反复拉取同一页。
+      if (!body && !Array.isArray(data)) return data?.data || data?.models || [];
+    }
     return data;
   }
+
   async function models(form) {
     const c = details(form);
     cancelList();
@@ -140,7 +212,7 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     }
     const res = await archiveTool.request(body,c.provider,signal,payload=>{
       if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
-      return send(c,path,payload,signal);
+      return send(c,path,payload,signal,messages);
     });
     if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
     if (c.provider === 'responses' && res?.status && !['completed','incomplete'].includes(res.status))

@@ -802,6 +802,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   rt.dispose('test');
   (await import('./tidy.mjs')).testTidy(check);
+  (await import('./card-pages.mjs')).testCardPages(check);
+  await (await import('./archive-relay.mjs')).testArchiveRelayCases(check);
   const { testFormatV2 } = await import('./format-v2-guard.mjs');
   await testFormatV2({ preset, check });
   const { testSemantic } = await import('./semantic.mjs');

@@ -56,7 +56,7 @@ try {
   }
   if (flags.length === 0 || flags.includes('--all')) {
     fs.mkdirSync(path.join(temp,'src'));
-    for (const id of ['stamp','context','archive-facts','memory','archive-evidence','semantic','layers','turn-state','display-repair','chat-css']) {
+    for (const id of ['stamp','context','archive-facts','memory','archive-evidence','semantic','layers','turn-state','summary-api','summary','summary-controls','display-repair','chat-css']) {
       const name = id + '.js', module = read('../src/' + name);
       let emitted = module.trimEnd();
       if (id === 'chat-css') {

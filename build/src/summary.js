@@ -23,7 +23,7 @@ const summaryEngine = (() => {
     constructor(message, kind = 'temp') { super(message); this.kind = kind; }
   }
   const archiveTool = createArchiveTool(ArchiveError, serviceFailure, LEDGER_FIELDS);
-  const independent = createArchiveService(ArchiveError, serviceFailure, extractServiceText, archiveTool);
+  const independent = createArchiveService(ArchiveError, serviceFailure, extractServiceText, archiveTool, getCtx);
   const isHemini = ctx => Array.isArray(ctx?.chatCompletionSettings?.prompts) && CORE_SIGNATURE_IDS.every(id => ctx.chatCompletionSettings.prompts.some(p => p?.identifier === id));
   // 群聊每说一句都会换当前角色，不能算作换聊天。
   const chatKey = ctx => JSON.stringify([ctx?.chatId ?? ctx?.getCurrentChatId?.(), ctx?.groupId ? null : ctx?.characterId, ctx?.groupId]);
@@ -520,7 +520,9 @@ const summaryEngine = (() => {
   // 先读与所选正文对应的结束原因。JSON 恰好闭合也不能覆盖明确的截断标记。
   function extractServiceText(res, ctx) {
     if (typeof res === 'string') return res;
-    const choice = res?.choices?.[0], candidate = res?.candidates?.[0], result = res?.results?.[0] ?? res?.[0];
+    const choice = res?.choices?.[0], result = res?.results?.[0] ?? res?.[0];
+    // 酒馆把 Gemini 的文字包成 choices，把归档函数和参数另放在 responseContent.parts。
+    const candidate = res?.candidates?.[0] ?? (res?.responseContent && {content:res.responseContent});
     const feedback = res?.promptFeedback ?? res?.prompt_feedback;
     const block = String((feedback?.blockReason ?? feedback?.block_reason) || '').trim().toLowerCase();
     if (block && !/^(?:block_reason_unspecified|unspecified|0)$/.test(block)) throw new ArchiveError(inputBlocked, 'blocked');
@@ -528,7 +530,7 @@ const summaryEngine = (() => {
     const output = Array.isArray(res?.output) ? res.output.filter(x => x?.type === 'message') : [];
     const blocks = output.flatMap(item => Array.isArray(item.content) ? item.content : []);
     if (blocks.some(b => b?.type === 'refusal')) throw new ArchiveError('模型拒绝生成纪要。','blocked');
-    const values = [choice, candidate, result, res, ...output].filter(Boolean);
+    const values = [choice, candidate, res?.responseContent, result, res, ...output].filter(Boolean);
     const reasons = values.flatMap(x => [x.finish_reason, x.finishReason, x.stop_reason, x.native_finish_reason, x.incomplete_details?.reason])
       .filter(x => typeof x === 'string').map(x => x.trim().toLowerCase());
     if (choice?.message?.refusal || reasons.includes('refusal')) throw new ArchiveError('模型拒绝生成纪要。', 'blocked');

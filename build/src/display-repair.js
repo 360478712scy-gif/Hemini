@@ -327,6 +327,41 @@ const HeminiDisplay = (() => {
     return text;
   }
 
+  // 角色卡将标签替换成整页 HTML 时，代码围栏有时紧贴前后的正文。
+  // 酒馆会把结束围栏认作新开头，把后续对白全部包成代码。只处理显示副本中的页边界。
+  function alignCardPages(text, meta, live) {
+    if (meta?.isUser || meta?.isSystem || meta?.isReasoning || typeof text !== 'string' ||
+        !/\x60{3}html[ \t]*\r?\n/i.test(text)) return text;
+    const card = live?.characters?.[live.characterId];
+    const msg = live?.chat?.[Number(meta?.messageId)];
+    if (!msg || msg.is_user || msg.is_system || !card ||
+        !live.extensionSettings?.character_allowed_regex?.includes(card.avatar)) return text;
+    const rules = card.data?.extensions?.regex_scripts;
+    const opening = /^\s*\x60{3}html[ \t]*\r?\n\s*(?:<!doctype html>\s*)?<html\b/i;
+    const closing = /<\/html>\s*\x60{3}\s*$/i;
+    if (!Array.isArray(rules) || !rules.some(r => r && !r.disabled && r.enabled !== false &&
+        r.markdownOnly && r.placement?.includes(2) && opening.test(r.replaceString) && closing.test(r.replaceString))) return text;
+    // 原文自带的代码示例、已有正确换行的网页、未完成的网页都保持原样。
+    if (/\x60{3}html\b/i.test(msg.mes || '')) return text;
+    const edge = /\x60{3}html[ \t]*\r?\n\s*(?:<!doctype html>\s*)?<html\b|<\/html>\s*\x60{3}/gi;
+    let start = -1, pos = 0, result = '', m;
+    while ((m = edge.exec(text))) {
+      if (m[0][0] !== '<') { start = m.index; continue; }
+      if (start < 0) continue;
+      const end = edge.lastIndex;
+      if (start > pos && !/[\r\n]/.test(text[start-1])) {
+        result += text.slice(pos,start) + '\n\n';
+        pos = start;
+      }
+      if (end < text.length && !/[\r\n]/.test(text[end])) {
+        result += text.slice(pos,end) + '\n\n';
+        pos = end;
+      }
+      start = -1;
+    }
+    return pos ? result + text.slice(pos) : text;
+  }
+
   function install(ctx, enabled) {
     const fmt = ctx?.messageFormatter, stage = fmt?.stage?.BEFORE_REGEX;
     if (!stage || typeof fmt.addHook !== 'function') return false;
@@ -373,9 +408,20 @@ const HeminiDisplay = (() => {
       }
       return result;
     }
+    if (fmt.stage.AFTER_REGEX && !slot.afterInstalled) {
+      const bridge = slot;
+      fmt.addHook((text, meta) => bridge.after?.(text,meta) ?? text, {stage:fmt.stage.AFTER_REGEX});
+      slot.afterInstalled = true;
+    }
+    function after(text, meta) {
+      if (runtimeDisposed || !enabled() || typeof text !== 'string' || !text.includes('\x60\x60\x60')) return text;
+      return alignCardPages(text, meta, adapter.getST());
+    }
+    slot.after = after;
     slot.current = display;
     cleanupFns.push(()=>{
       if (slot.current===display) slot.current=null;
+      if (slot.after===after) slot.after=null;
       D.querySelectorAll('#chat [data-hm-original]').forEach(el=>{ if (owned.has(el)) el.remove(); });
     });
     return true;

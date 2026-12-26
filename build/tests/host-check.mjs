@@ -18,6 +18,10 @@ const ver = read(path.join(root, 'version.json')).version;
 const preset = read(path.join(root, 'dist/Hemini-' + ver + '.json'));
 const data = path.join(tmp, 'data/default-user');
 const settings = read(path.join(tmp, 'default/content/settings.json'));
+if (process.env.HEMINI_ARCHIVE_TEST === 'relay') {
+  fs.writeFileSync(path.join(data, 'secrets.json'), JSON.stringify({api_key_custom:[
+    {id:'e9917ab8-3dd3-40ba-b3a0-33b645bd6d7e',value:'unused-main-secret-fixture',active:true,label:'main test'}]}));
+}
 settings.firstRun = false;
 settings.main_api = 'openai';
 const useHelper = !!process.env.HEMINI_HELPER;
@@ -189,6 +193,9 @@ try {
   } else if (process.env.HEMINI_ARCHIVE_TEST === 'wire') {
     const { testArchiveWire } = await import('./archive-wire-host.mjs');
     await testArchiveWire({page,errors});
+  } else if (process.env.HEMINI_ARCHIVE_TEST === 'relay') {
+    const { testArchiveRelay } = await import('./archive-relay-host.mjs');
+    await testArchiveRelay({page,url});
   } else if (process.env.HEMINI_ARCHIVE_TEST === 'api') {
     const { testArchiveApi } = await import('./archive-api-host.mjs');
     await testArchiveApi({page,errors,url});
