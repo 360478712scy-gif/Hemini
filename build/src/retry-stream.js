@@ -51,8 +51,7 @@ function createRetryStream() {
     const url = new W.URL('/api/backends/chat-completions/generate', W.location.origin);
     const init={ method:'POST', headers:ctx.getRequestHeaders(),
       body:request, signal, mode:'same-origin', credentials:'same-origin', redirect:'error' };
-    const send=opts=>W.fetch(url.href,opts);
-    const response=await (turn && heminiWire.hook?.timed ? heminiWire.hook.timed(send,init,turn) : send(init));
+    const response=await W.fetch(url.href,init);
     // 部分酒馆版本转发流时只复制状态码和响应体。按实际事件边界解析，不能要求存在 Content-Type。
     if (!response.ok || !response.body?.getReader) {
       await response.body?.cancel?.();

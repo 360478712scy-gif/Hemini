@@ -23,7 +23,7 @@ const heminiChatCss = (() => {
   const face = rxOf('025'), closing = rxOf('026');
   // 没有头像时，先让卡片拿到完整的标记。若仍是普通对白，再把明确的姓名留给读屏前端。
   // 不猜上一段是谁说话，也不把元数据作为正文插入，标签内的脚本和代码示例保持原样。
-  let deferVoice = false;
+  let deferVoice = false, veilHeading = false;
   // 带属性的同名组件和代码示例交给原渲染器，成对标签也要保留结束标记。
   function customVoice(mes) {
     if (/<say(?=[\s/>])(?:\s*>|[^<>\r\n]*[="'&])/i.test(mes)) return true;
@@ -44,7 +44,7 @@ const heminiChatCss = (() => {
   }
   // 防闪那条里有几段专收写歪的时间栏和心声，让给卡片时只拿掉对应的几段，半截选项照样藏着
   const LOOSE = { clock: ['<clock>[^<>\\r\\n]*<\\/clock\\s*>|'], mind: ['<mind_veil(?=[\\s>])[^>]*>[^<>\\r\\n]*<\\/mind_veil\\s*>|', '<mind(?=[\\s>])[^>]*>[^<>\\r\\n，。！？…、,.!?~～—]{0,8}<\\/mind\\s*>|'] };
-  let napping = []; const wake = () => { deferVoice = false; for (const [r, k, v] of napping) r[k] = v; napping = []; };
+  let napping = []; const wake = () => { deferVoice = veilHeading = false; for (const [r, k, v] of napping) r[k] = v; napping = []; };
   function cardOwn(c, meta) {
     const card = c.characters?.[c.characterId], list = c.extensionSettings?.character_allowed_regex?.includes(card?.avatar) && card.data?.extensions?.regex_scripts, out = new Set(); if (!Array.isArray(list)) return out;
     const id = Number(meta?.messageId), chat = c.chat;
@@ -54,9 +54,12 @@ const heminiChatCss = (() => {
       for (let i = id + 1; i < chat.length; i++) if (!chat[i]?.is_system) depth++;
     }
     // 和酒馆显示阶段一致。只发给模型的规则、已禁用的规则和深度范围外的规则都不接管按钮。
-    const finds = list.filter(r => r && !r.disabled && r.enabled !== false && r.markdownOnly && r.placement?.includes?.(2) &&
-      !(depth < r.minDepth || r.maxDepth != null && r.maxDepth >= 0 && depth > r.maxDepth))
-      .map(r => String(r.findRegex || ''));
+    const active = list.filter(r => r && !r.disabled && r.enabled !== false && r.markdownOnly && r.placement?.includes?.(2) &&
+      !(depth < r.minDepth || r.maxDepth != null && r.maxDepth >= 0 && depth > r.maxDepth));
+    const finds = active.map(r => String(r.findRegex || ''));
+    // 这类卡把整段正文换成空挂点，再从原楼层独立排版。它把 summary 当作正文结束。
+    out.proseSlot = active.some(r => /\bdata-cs-content(?:\s|=|>)/i.test(r.replaceString) &&
+      /<(?:content|story_content|game)\b/i.test(r.findRegex) && /<summary\b/i.test(r.findRegex));
     if (!finds.length) return out;
     for (const y of YIELD) {
       if (!finds.some(f => y.re.test(f))) continue;
@@ -65,10 +68,81 @@ const heminiChatCss = (() => {
     }
     return out;
   }
+  // 正文由卡片重画后，心声可能是几个带姓名着色的文本节点。沿用现有折叠样式，
+  // 只移动这一行的节点，保留姓名着色，既不执行卡片文本，也不改存档或卡片脚本。
+  const csLine = ':is([data-cs-content],[data-cs-auto-content]) .cs-floor .cs-para';
+  const veilId = rxOf('011'), heading='<summary class="hm-vo-sum">', pendingHeading='<hm-vo-pending class="hm-vo-sum">';
+  function foldLine(p) {
+    if (!p.isConnected || p.closest('pre,code,template,details') ||
+        p.querySelector(':not(span,b,em,strong,i)')) return;
+    const m = /^(\s*<mind_veil>\s*)([^<>|｜:：\n]{1,64}?)(\s*[|｜:：]\s*)([^<>\n]+?)(\s*<\/mind_veil>\s*)$/i.exec(p.textContent);
+    if (!m || !m[2].trim() || !m[4].trim()) return;
+    const el = (name,cls) => { const n=D.createElement(name); if (cls) n.className='custom-hm-'+cls; return n; };
+    const fold=el('details','vo'), sum=el('summary','vo-sum'), who=el('span','vo-who'), say=el('span','vo-say'), dots=el('span','vo-dots');
+    // 标记可能在不同的文本节点，不能以整段 innerHTML 重新解析。
+    const walker=D.createTreeWalker(p,4);
+    let off=0;
+    const cut=m[1].length+m[2].length, start=cut+m[3].length, end=start+m[4].length;
+    for (let node; (node=walker.nextNode());) {
+      const to=off+node.length;
+      for (const [dst,a,b] of [[who,m[1].length,cut],[say,start,end]]) {
+        if (a>=to || b<=off) continue;
+        const value=node.data.slice(Math.max(0,a-off),b-off);
+        if (node.parentNode===p) dst.append(value);
+        else {
+          const src=node.parentNode, span=D.createElement(src.localName);
+          span.className=src.className; span.style.color=src.style.color;
+          span.textContent=value; dst.append(span);
+        }
+      }
+      off=to;
+    }
+    fold.classList.add('custom-hm-vo-veil'); dots.setAttribute('aria-hidden','true');
+    dots.append(el('i'),el('i'),el('i')); sum.append(who,dots); fold.append(sum,say);
+    p.replaceChildren(fold);
+  }
+  // 复用现有楼层观察器，只收集卡片刚插入的正文行，普通消息无需再扫描。
+  let slotCard;
+  function cardLines(changes) {
+    if (!slotCard || runtimeDisposed) return;
+    const parts=new Set();
+    for (const change of changes) for (const n of change.addedNodes) {
+      if (n.nodeType!==1 || !n.isConnected) continue;
+      if (n.matches('.cs-para')) parts.add(n);
+      else if (n.matches('.mes,.mes_text,.cs-floor,.cs-floor-content,[data-cs-content],[data-cs-auto-content]'))
+        for (const p of n.querySelectorAll('.cs-para')) parts.add(p);
+    }
+    if (!parts.size) return;
+    const c=st(), s=c?.chatCompletionSettings;
+    if (c?.characters?.[c.characterId]?.avatar!==slotCard) { slotCard=null; return; }
+    if (c?.mainApi!=='openai' || c.extensionSettings?.disabledExtensions?.includes('regex') ||
+        !c.extensionSettings?.preset_allowed_regex?.openai?.includes(s?.preset_settings_openai) ||
+        !s?.extensions?.regex_scripts?.some(r=>r.id===veilId && !r.disabled)) return;
+    for (const p of parts) {
+      if (!p.matches(csLine) || !/<mind_veil>/i.test(p.textContent)) continue;
+      const row=p.closest('.mes[is_user="false"]'), id=Number(row?.getAttribute('mesid'));
+      if (!row || !c.chat?.[id]?.mes?.includes?.('<mind_veil>')) continue;
+      const own=cardOwn(c,{messageId:id});
+      if (own.proseSlot && !own.has(veilId)) foldLine(p);
+    }
+  }
   function nap(mes, meta) {
     wake(); if (typeof mes !== 'string' || meta?.isReasoning || meta?.isUser || meta?.isSystem || runtimeDisposed) return mes;
     const c = st(), rules = c?.chatCompletionSettings?.extensions?.regex_scripts; if (!Array.isArray(rules)) return mes;
     const mine = kept.size && el.isConnected && core(), own = cardOwn(c, meta);
+    if (own.proseSlot) {
+      slotCard=c.characters[c.characterId].avatar;
+      // 在角色卡划分正文之前，不插入会被当成区块边界的 summary。
+      if (/<(?:content|story_content|game)\b/i.test(mes) && /<mind_veil\b/i.test(mes) && !own.has(veilId)) {
+        const r=rules.find(x=>x?.id===veilId && !x.disabled);
+        // 暂时换掉自己的开标签，卡片截取后恢复留在外面的心声，避免误伤正文区以外的排版。
+        if (r?.replaceString?.includes(heading) && !mes.includes(pendingHeading)) {
+          napping.push([r,'replaceString',r.replaceString]);
+          r.replaceString=r.replaceString.replace(heading,pendingHeading);
+          veilHeading=true;
+        }
+      }
+    }
     if (own.size && /^\s*</.test(mes)) for (const id of IDS) own.add(id);
     const voice = !own.has(closing) && /<\/?say\b/i.test(mes), hasFace = voice && rules.find(r => r?.id === face);
     if (voice && (/<[a-z][^<>]*["'][^<>]*<\/?say\b/i.test(mes) || !hasFace?.disabled && customVoice(mes))) {
@@ -104,10 +178,14 @@ const heminiChatCss = (() => {
     // 钩子只能挂不能摘，所以整页只挂一次，里面做什么由当前这份脚本说了算；函数用酒馆页面自己的，脚本重载后也不会失效
     if (!W.__heminiMesHook) { W.__heminiMesHook = { run: null }; f.addHook(W.Function('box', 'return mes => box.run ? box.run(mes) : mes')(W.__heminiMesHook), { stage: f.stage?.AFTER_REGEX || 'afterRegex', order: f.order?.LATEST ?? 100 }); }
     const box = W.__heminiMesHook; if (!('first' in box)) { box.first = null; f.addHook(W.Function('box', 'return (mes, meta) => box.first ? box.first(mes, meta) : mes')(box), { stage: f.stage?.BEFORE_REGEX || 'beforeRegex', order: f.order?.LATEST ?? 100 }); }
-    box.first = nap; box.run = mes => { const voice = deferVoice; wake(); return strip(voice ? voiceMetadata(mes) : mes); }; const c = st(), es = c.eventSource, off = es?.removeListener || es?.off;
+    box.first = nap; box.run = mes => {
+      const voice=deferVoice, pending=veilHeading; wake();
+      if (pending && typeof mes==='string') mes=mes.replaceAll(pendingHeading,heading);
+      return strip(voice ? voiceMetadata(mes) : mes);
+    }; const c = st(), es = c.eventSource, off = es?.removeListener || es?.off;
     for (const n of ['OAI_PRESET_CHANGED_AFTER', 'CHAT_CHANGED', 'MAIN_API_CHANGED', 'SETTINGS_UPDATED', 'APP_READY']) { const e = c.eventTypes?.[n]; if (e) { es.on(e, soon); cleanupFns.push(() => off?.call(es, e, soon)); } }
     cleanupFns.push(() => { W.clearTimeout(queued); wake(); if (box.first === nap) box.first = box.run = null; kept.clear(); part(); }); sync();
   }
-  return { start, sync: soon, cardVoice: messageId => cardOwn(st(), {messageId}).has(face), get on() { return kept.size > 0; } };
+  return { start, sync: soon, cardLines, cardVoice: messageId => cardOwn(st(), {messageId}).has(face), get on() { return kept.size > 0; } };
 })();
 heminiChatCss.start();

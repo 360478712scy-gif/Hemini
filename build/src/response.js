@@ -368,7 +368,52 @@ const HeminiResponse = (() => {
     return done.every((x, i) => i === at || !(/[\u3400-\u9fff]/.test(x) ? taleZh : taleEn).test(x.toLowerCase()) && (/[\u3400-\u9fff]/.test(x) ? restZh : restEn).test(x.toLowerCase()) || refuses(x)) && (at >= 0 || done.length < 3);
   }
 
-  function inspect(value, expected = {}) {
+  // 只认角色卡明确同时从显示和历史中清空的前导块。只取静态标签名，不执行外部正则。
+  function cardLead(ctx) {
+    const ex=ctx?.extensionSettings, card=ctx?.characters?.[ctx.characterId];
+    if (!card || ex?.disabledExtensions?.includes('regex') || !ex?.character_allowed_regex?.includes(card.avatar)) return;
+    const list=card.data?.extensions?.regex_scripts;
+    if (!Array.isArray(list)) return;
+    const active=list.filter(r=>r && !r.disabled && r.enabled!==false && r.markdownOnly && r.placement?.includes?.(2) &&
+      !(r.minDepth>0) && typeof r.findRegex==='string');
+    if (!active.some(r=>/\bdata-cs-content(?:\s|=|>)/i.test(r.replaceString) && /<content\b/i.test(r.findRegex))) return;
+    for (const r of active) {
+      if (!r.promptOnly || r.replaceString!=='' || r.substituteRegex) continue;
+      const m=/^\/<(\(\?:[\u3400-\u9fff]{2,16}(?:\|[\u3400-\u9fff]{2,16})*\))>/.exec(r.findRegex);
+      if (m && r.findRegex.includes('<\\/'+m[1]+'>') && r.findRegex.includes('<(?:game|content)>'))
+        return m[1].slice(3,-1).split('|').map(k=>'<'+k+'>');
+    }
+  }
+  // 只检查有没有正文。不会改写返回值，也不把选项、变量、图片或卡片组件按空回处理。
+  function emptyBody(value, partial = false, leads) {
+    let s = value.trim().replace(/^【reply】\s*/i,'');
+    while (s.startsWith('<')) {
+      const block = s.match(/^<(think|thinking|reasoning|lang_draft)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/i)
+        || s.match(/^<clock>[^<>]{0,240}<\/clock>/i)
+        || s.match(/^<(game|story_body|content)>\s*<\/\1\s*>/i);
+      if (!block) {
+        if (!leads?.length) break;
+        if (partial && leads.some(tag=>tag.startsWith(s))) return true;
+        const open=leads.find(tag=>s.startsWith(tag));
+        if (!open) break;
+        const close='</'+open.slice(1);
+        const end=s.indexOf(close,open.length);
+        if (end<0) return partial && !/<(?:game|content|template|UpdateVariable)\b|\x60{3}html/i.test(s);
+        if (/<[a-zA-Z]|\x60{3}html/.test(s.slice(open.length,end))) break;
+        s=s.slice(end+close.length).trimStart();
+        continue;
+      }
+      s = s.slice(block[0].length).trimStart().replace(/^【reply】\s*/i,'');
+    }
+    if (!s) return true;
+    if (!partial) return false;
+    // 流式只等到第一个正文字符。原生 reasoning 帧不经过这里。
+    return '【reply】'.startsWith(s.toLowerCase()) || /^<clock>[^<>]{0,240}(?:<\/?[a-z]*)?$/i.test(s) ||
+      /^<[a-z_]{0,16}$/i.test(s) || /^<(?:game|story_body|content)>\s*(?:<\/[a-z_]*)?$/i.test(s) ||
+      (s.length <= 6000 && /^<(?:think|thinking|reasoning|lang_draft)(?:\s[^<>]*)?>/i.test(s));
+  }
+
+  function inspect(value, expected = {}, reading = false) {
     const original = typeof value === 'string' ? value : '';
     const malformed = [], found = new Set();
     // 一次线性扫描。只计算可靠正文范围，不返回或保存思考文本。
@@ -408,6 +453,12 @@ const HeminiResponse = (() => {
     if (stack.some(thought)) {
       const boundary = original.match(/\r?\n[ \t]*(?:<clock>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/clock>|<(?:game|story_body)>)([^<]+)/i);
       if (boundary) segments.push(boundary[1]);
+    }
+    // 仅在已入楼但页面空白时，给本机查看入口提取纯文字。任何文本都不放进诊断记录。
+    if (reading === true) {
+      const text = segments.join('\n').replace(/<\/?(?:game|story_body|content)>|<say\s+[^<>]*\/>/gi, '')
+        .trim().replace(/^【reply】\s*/i, '');
+      return malformed.length || /<[^<>]*>|[\x60]{3}|^\s*[\[{][\s"]/.test(text) ? '' : text;
     }
     const body = segments.join(' ').replace(/<[^<>]{1,2048}>|[*_#\x60~]/g, '').trim().replace(/^【reply】\s*/i, '');
     const pg = expected.pg === true && original.length <= 4096;
@@ -462,6 +513,7 @@ const HeminiResponse = (() => {
   function read(o, message, expected, rendered = false) {
     if (typeof message?.mes !== 'string' || message.is_user) return;
     Object.assign(o, inspect(message.mes, expected), { received: true, storedChars: message.mes.length });
+    if (expected?.cardLead && o.bodyPresent && emptyBody(message.mes,false,expected.cardLead)) o.bodyPresent=false;
     // 原始缺尾仍需报告。只有已确认的独立正文才能纠正“空回复”，不改变重试授权。
     if (expected?.formatRepair && !o.bodyPresent && o.malformed.some(k=>/^think/.test(k))) {
       const fixed = HeminiDisplay.boundaries(message.mes);
@@ -499,7 +551,7 @@ const HeminiResponse = (() => {
     if (!o.bodyPresent || !root.cloneNode || o.storedChars > 100000) return;
     const copy = root.cloneNode(true);
     copy.querySelectorAll('style,script,template,[hidden],[data-hemini-recovered],[data-hemini-continue],[data-hm-original],[data-hemini-deck],.custom-hm-options,.custom-hm-slate,.custom-hm-clock,.custom-hm-vo,.custom-hm-log,.custom-hm-past').forEach(n => n.remove());
-    o.suspectedLoss = !copy.textContent.trim() && !copy.querySelector('img,iframe,video,audio,canvas');
+    o.suspectedLoss = !copy.textContent.trim() && !copy.querySelector('img,iframe,video,audio,canvas,svg,button,input,textarea,select,object,embed');
   }
 
   // 保留原始上游结束原因。只有本轮已解出完整正文，且没有其他工具待执行时才等价于 stop。
@@ -523,5 +575,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, finishReason, mayRefuse, inspect, serviceOnly, protectedReply, failedHistory, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
+  return { labels, outcome, evidence, finishReason, mayRefuse, cardLead, emptyBody, inspect, savedText:value=>inspect(value,{},true), serviceOnly, protectedReply, failedHistory, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
 })();

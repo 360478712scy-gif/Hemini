@@ -843,7 +843,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   ctx.chat.at(-1).mes = '用户修正片段'; await advance(900);
   check(rawCalls === 1, '已被用户编辑的消息禁止续写');
   activate('addon_scene_clock'); activate('addon_guided_options');
-  // 共享预算与 40 秒普通首字计时可以恰好同一毫秒，测试不受机器执行速度影响。
+  // 冻结时钟，验证长时间等待与手动取消。
   const realNow = TestClock.now, wall = Date.now();
   TestClock.now = () => wall + virtualNow;
   try {
@@ -1331,9 +1331,13 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const switched = se.summarizeNow(false), oldMeta = ctx.chatMetadata;
   const releaseOld = release; makeLongChat(); releaseOld(sample);
   check(!(await switched).ok && preserved() && !oldMeta.hemini_summary, '等待时切换聊天不写入任一聊天');
-  const pendingTimeout = se.summarizeNow(false);
-  await advance(180000);
-  check(!(await pendingTimeout).ok && preserved() && !se.getBadge().busy, '辅助模型超时后解除占用，不需要刷新页面');
+  let rejectRemote;
+  ctx.generateRaw = () => new Promise((_, reject) => { rejectRemote = reject; });
+  const pendingRemote = se.summarizeNow(false);
+  await advance(180000); await advance(300000);
+  check(se.getBadge().busy && preserved(), '仍在等待归档服务时不按时长强制取消');
+  rejectRemote(Error('HTTP 504 Gateway Timeout'));
+  check(!(await pendingRemote).ok && preserved() && !se.getBadge().busy, '服务端实际超时后解除占用，保留原文');
   ctx.generateRaw = async () => '{"volume_summary":{}}';
   check(!(await se.summarizeNow(false)).ok && preserved(), '无效总结内容不能代替已写正文');
   makeLongChat();

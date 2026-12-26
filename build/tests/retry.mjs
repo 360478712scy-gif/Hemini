@@ -53,6 +53,11 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     sendAnswer(m, opts.type || 'normal', stream);
     return { m, request };
   }
+  const answerAgain = (text,reason='stop') => {
+    const m=ctx.chat.at(-1);
+    m.mes=text;m.swipes.push(text);m.extra={finish_reason:reason};
+    sendAnswer(m,'swipe',true);
+  };
   async function flush() {
     for (let i = 0; i < 6; i++) { await advance(100); await advance(350); }
     await advance(12000);
@@ -168,12 +173,16 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     ]) {
       start(); second = async () => { fn(); await advance(12000); };
       submit(); await flush();
-      check(calls === 1 && stops === 0, event + ' 后计时器不得点停其他生成');
+      check(calls === 1 && stops === 0, event + ' 后不得点停其他生成');
     }
-    start(); second = async () => { fire('STREAM_TOKEN_RECEIVED', ' '); await advance(12000); };
+    start(); second = async () => {
+      fire('STREAM_TOKEN_RECEIVED', ' ');
+      elapse(360000); await advance(12000); await advance(180000);
+      answerAgain(ok);
+    };
     submit(); await flush();
-    check(calls === 1 && stops === 1 && latest().retry === 'timeout' && latest().result.classification === 'retry_timeout',
-      '无有效回包超时只终止本轮原生重抽，区别于用户主动停止');
+    check(calls === 1 && !stops && latest().retry === 'received' && ctx.chat.at(-1).mes === ok,
+      '普通重抽收到空白帧后等待六分钟仍能正常接收正文');
     const pg = { chat_completion_source: 'custom', model: 'pg-gemini-4-neon', stream: true };
     const marker = '\n<StatusPlaceHolderImpl/>';
     const notice = 'blockReason: PROHIBITED_CONTENT\nblockReasonMessage: Your prompt may violate a content policy. Send feedback at https://example.google.com/test';
@@ -182,11 +191,6 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       const first=submit(text,{params},true);
       api.reportTransport(first.request,{reason:why});
       return first.m;
-    };
-    const answerAgain = (text,reason='stop') => {
-      const m=ctx.chat.at(-1);
-      m.mes=text;m.swipes.push(text);m.extra={finish_reason:reason};
-      sendAnswer(m,'swipe',true);
     };
     for(const [i,initial] of [en,zh+marker,notice,notice+marker].entries()){
       start();
@@ -319,8 +323,9 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     check(!calls,'玩家引用道歉模板时，状态占位不能让复述变成自动重抽');
     start();api.setConfig({apologyRetry:false});pgSubmit(notice+marker);await flush();
     check(!calls && latest().retrySkip==='本轮未开启','旧版主动关闭道歉重试的偏好同样适用于 PG');
-    start();second=()=>{elapse(283000);answerAgain(zh);};pgSubmit(en);await flush();
-    check(calls===1&&latest().retry==='budget','第一轮慢回包后无足够首帧预算，不发第二次请求');
+    start();second=()=>{elapse(283000);answerAgain(calls===1?zh:ok);};pgSubmit(en);await flush();
+    check(calls===2&&!stops&&latest().retry==='received'&&ctx.chat.at(-1).mes===ok,
+      '两次慢回包各等 283 秒后仍收到正文，重抽次数按实际请求计');
     for(const scenario of ['unchanged','updated','uninitialized','missing','extra','object','cyclic']){
       start();const m=pgSubmit(notice+marker),u=ctx.chat[1];
       u.variables=[{counter:5}];u.variables_initialized=[true];
@@ -351,18 +356,27 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       ['原候选被编辑',()=>ctx.chat.at(-1).swipes[0]=ok],['点停',()=>fire('GENERATION_STOPPED')],
       ['手动切楼',()=>fire('MESSAGE_SWIPED',2)],['编辑用户发言',()=>ctx.chat[1].mes+='改动'],
       ['切聊天',()=>fire('CHAT_CHANGED')],['新任务',()=>fire('GENERATION_STARTED','quiet',{},false)],
-      ['混入其他候选',()=>ctx.chat.at(-1).swipes.push(ok)],['候选等待已过期',()=>elapse(2000)]
+      ['混入其他候选',()=>ctx.chat.at(-1).swipes.push(ok)]
     ]){
       start();second=()=>answerAgain(zh);pgSubmit(en);
       await advance(350);change();await flush();
       check(calls===1&&!stops,'首次重抽完成后取消第二次 '+name);
     }
+    start();second=()=>answerAgain(calls===1?zh:ok);pgSubmit(en);
+    await advance(350);elapse(240000);await flush();
+    check(calls===2&&!stops&&latest().retry==='received'&&ctx.chat.at(-1).mes===ok,
+      '浏览器暂停后恢复，仍属于同一楼层的排队重试继续执行');
     for (const [label, change] of [['非流式', { stream: false }], ['其他渠道', { chat_completion_source: 'openai' }],
       ['近似模型名', { model: 'not-pg-gemini-4-neon' }], ['其他自定义模型', { model: 'gemini' }]]) {
       start(); params = { ...pg, ...change };
-      second = async () => { fire('STREAM_TOKEN_RECEIVED', ''); await advance(12000); };
+      second = async () => {
+        fire('STREAM_TOKEN_RECEIVED', '');
+        elapse(360000); await advance(12000); await advance(180000);
+        answerAgain(ok);
+      };
       submit(en, { params }); await flush();
-      check(stops === 1 && latest().retryWait === 12, label + ' 不套用 PG 流式的时间上限');
+      check(calls === 1 && !stops && latest().retry === 'received' && ctx.chat.at(-1).mes === ok,
+        label + ' 等六分钟后仍能收到正文');
     }
     for (const scenario of ['silent', 'progress', 'empty', 'cancel', 'superseded']) {
       start(); params = pg;
@@ -371,7 +385,9 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         check(!stops, 'PG 首段数据可能超过 12 秒 ' + scenario);
         if (scenario !== 'silent') fire('STREAM_TOKEN_RECEIVED', '');
         await advance(20000);
-        if (scenario === 'silent') return;
+        if (scenario === 'silent') {
+          elapse(600000); await advance(180000); answerAgain(ok); return;
+        }
         check(!stops && latest().result.firstFrameMs >= 0 && latest().result.firstTextMs == null,
           'PG 空数据与文字分开计时 ' + scenario);
         if (scenario === 'cancel') fire('GENERATION_STOPPED');
@@ -379,9 +395,8 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         if (scenario === 'progress') fire('STREAM_TOKEN_RECEIVED', '雨');
         else for (let i = 0; i < 40; i++) fire('STREAM_TOKEN_RECEIVED', ' ');
         await advance(40000);
-        if (scenario === 'progress') {
-          const m = ctx.chat.at(-1);
-          m.mes = ok; m.swipes.push(ok); sendAnswer(m, 'swipe', true);
+        if (scenario === 'progress' || scenario === 'empty') {
+          elapse(600000); await advance(180000); answerAgain(ok);
         }
       };
       submit(en, { params }); await flush();
@@ -389,8 +404,8 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       if (scenario === 'progress') check(!stops && latest().retry === 'received' &&
         latest().result.firstTextMs >= latest().result.firstFrameMs, 'PG 迟到文字保留，接收后不代替用户点停');
       else if (['cancel', 'superseded'].includes(scenario)) check(!stops, 'PG 计时不干涉用户停止或别的生成 ' + scenario);
-      else check(calls === 1 && stops === 1 && latest().retryWait === (scenario === 'silent' ? 20 : 40) &&
-        latest().retry === 'timeout', 'PG 没回传或只回传空包，硬上限有效 ' + scenario);
+      else check(calls === 1 && !stops && latest().retry === 'received' && ctx.chat.at(-1).mes === ok,
+        'PG 静默或空帧持续十分钟后仍可正常完成 ' + scenario);
     }
     if (ctx.chatCompletionSettings.function_calling) {
       class NativeStream {
@@ -420,29 +435,30 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       await flush();
       check(calls === 1 && stops === 0 && orig.swipes.length === 2 && orig.swipes[0] === en && orig.mes === ok,
         '完整工具正文的 tool_calls 结束码不影响同楼重抽，原始短答保留');
-      for (const remaining of [24000,40000,65000]) {
+      for (const wait of [24000,40000,65000]) {
         start();
         ctx.canPerformToolCalls=()=>true;
         const stream=new NativeStream();
         second=async()=>{
           if(calls===1){
-            elapse(180000-remaining);
+            elapse(180000-wait);
             answerAgain(zh);
             ctx.streamingProcessor=stream;
             return;
           }
           stream.generator=async function*(){
             yield {text:'',toolCalls:[]};
-            await advance(20000);
-            if(remaining>40000) await advance(40000);
-            check(!stops,'工具回传在共享预算截止前未误停 '+remaining);
-            await advance(remaining);
+            await advance(20000); await advance(40000); await advance(wait);
+            elapse(600000); await advance(180000);
+            check(!stops,'第二次工具重试等待十分钟未被自动点停 '+wait);
+            yield {text:'',toolCalls:[[{id:'late',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:ok})}}]]};
           };
           await stream.generate();
+          answerAgain(ok,'tool_calls');
         };
         pgSubmit(en);await flush();ctx.streamingProcessor=null;
-        check(calls===2&&stops===1&&latest().retry==='timeout'&&latest().retryWait===remaining/1000,
-          'PG 第二次重试只等剩余首字预算 '+remaining);
+        check(calls===2&&!stops&&latest().retry==='received'&&ctx.chat.at(-1).mes===ok,
+          '前一次耗时不再限制下一次工具重试 '+wait);
       }
       for (const mode of ['slow','late','empty','silent','cancel','changed']) {
         start(); params = pg;
@@ -482,7 +498,8 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
           fire('TOOL_CALLS_PERFORMED');
           check(latest().result.classification === 'tool' && state().ledgerSize === 0, '真实其他工具被执行时撤回成功账本');
         } else if (mode === 'silent' || mode === 'empty') {
-          check(stops === 1 && latest().retryWait === 180, '工具自动重抽始终有绝对上限 ' + mode);
+          check(!stops && latest().retry === 'failed' && !latest().retryWait,
+            '工具流由服务端结束且确实无正文时按失败处理，不代替玩家点停 ' + mode);
         } else check(!stops,'手动停止和切聊不再代替玩家点停 ' + mode);
       }
     }

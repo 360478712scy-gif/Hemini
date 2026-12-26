@@ -72,6 +72,20 @@ for (const raw of texts) {
     splitCount++;
   }
 }
+{
+  const obj={turn_note:'标记',reply_text:[{type:'text',text:'甲'},{type:'output_text',text:'乙😀'}]};
+  for (const msg of [obj, JSON.stringify(obj)]) {
+    const scan=reader();
+    if (typeof msg==='string') for(let i=1;i<msg.length;i++) assert.equal(scan.read(msg.slice(0,i)),'');
+    assert.equal(scan.read(msg),'甲乙😀');
+    assert.equal(scan.complete(),true);
+  }
+  for (const item of [{type:'thinking',text:'内部'},{type:'text',thought:true,text:'内部'},null,{text:'未指定'}]) {
+    const args={reply_text:[{type:'text',text:'甲'},item]};
+    assert.equal(reader().read(args),'');
+    assert.equal(reader().read(JSON.stringify(args)),'');
+  }
+}
 for (const [bad,expected] of [
   ['"reply_text":"缺左括号"',''], ['{"other":{"reply_text":"忽略"}}',''], ['{"reply_text":null}',''],
   ['{"reply_text":[]}',''], ['{"reply_text":{"reply_text":"嵌套"}}',''], ['{"reply_text":"好\\u123','好'],
@@ -580,3 +594,26 @@ for (const [name,frames,expected] of [
   assert(!turn.result.conflict,name+' 不应判为冲突');
 }
 console.log(finishCases.length,'种结束码、用量解析与清理路径通过，含并发、只读、替换、原生码、点停与切换。');
+
+// 先到或晚到的场记不能替代正文。分片、对象、转义出错和截断均校验。
+{
+  const a='【局势】晨雾\n【因果】晚点\n【黑箱】道岔\n【活人】站员\n【镜头】车站';
+  for (const obj of [{reply_text:body,scene_brief:a},{scene_brief:a,reply_text:body}]) {
+    for(const input of [obj,JSON.stringify(obj),JSON.stringify(obj).replaceAll('\\n','\n')]){
+      const dec=reader();
+      if(typeof input==='string') for(let i=0;i<input.length;i++){
+        assert(body.startsWith(dec.read(input.slice(0,i))));
+        assert(!dec.complete());
+      }
+      assert.equal(dec.read(input),body);assert(dec.complete());assert.equal(dec.brief(),a);
+    }
+  }
+  for(const extra of [null,a.replace('活人','人物'),'<tag>'+a,'x'.repeat(4097)]) {
+    const d=reader();
+    assert.equal(d.read(JSON.stringify({scene_brief:extra,extra:{scene_brief:a},turn_note:a,reply_text:body})),body);
+    assert.equal(d.brief(),''); assert(d.complete());
+  }
+  for (const x of [JSON.stringify({scene_brief:a,reply_text:''}), {scene_brief:a},JSON.stringify({scene_brief:a})]) {
+    const d=reader();assert.equal(d.read(x),'');assert(!d.complete());
+  }
+}

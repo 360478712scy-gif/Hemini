@@ -75,9 +75,10 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       Response.json({choices:[{message:{content,...other},finish_reason:end}]});
     const packet=()=>streaming ? stream(tool('车站回包')) : Response.json({choices:[
       {message:{tool_calls:[{function:{name:'hemini_reply',arguments:'{"reply_text":"车站回包"}'}}]},finish_reason:'tool_calls'}]});
-    const run=async (queue, active=()=>true, useGuard=true) => {
+    const run=async (queue, active=()=>true, useGuard=true, cardLead) => {
       const w=world([],{clock:quick}), t=w.turn('normal','pending'), records=[];
       t.mainTools=true;
+      if (cardLead) t.expected={cardLead};
       if (!useGuard) {
         t.type='regenerate';
         const alt={...t};
@@ -102,6 +103,93 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       same(res.records,[false,true],'漏调只补一次');
       ok(!res.raw.includes('推开门') && res.raw.includes('hemini_reply'),'只交付新的工具结果');
       same(res.report.attempts[0].reason,'missingTool','单独记录漏调');
+    }
+    const note='<think>【局势】测试记录</think>';
+    const none=(delta={},end='stop',native)=>{
+      const choice={index:0,finish_reason:end,native_finish_reason:native};
+      return ()=>streaming ? stream(sse(
+        {choices:[{index:0,delta:{role:'assistant'}}]},
+        {choices:[{index:0,delta:{reasoning_content:'合成思考'}}]},
+        {choices:[{...choice,delta}]},{choices:[],usage:{completion_tokens:9}},'[DONE]'),{chunk:5}) :
+        Response.json({choices:[{...choice,message:{role:'assistant',reasoning_content:'合成思考',...delta}}]});
+    };
+    const replyTool=(args,end='tool_calls')=>none({tool_calls:[{index:0,function:{name:'hemini_reply',arguments:args}}]},end);
+    const google=(parts,finishReason='STOP')=>()=>streaming ?
+      stream(sse({candidates:[{content:{parts:[{thought:true,text:'测试'}]}}]},{candidates:[{content:{parts},finishReason}]}),{chunk:4}) :
+      Response.json({choices:[{message:{content:''}}],responseContent:{parts}});
+    const callBody=reply_text=>({functionCall:{name:'hemini_reply',args:{reply_text}}});
+
+    // 卡片自己的正则会把这类前导块从页面和下轮提示中移走。只发前导块的情况必须能恢复。
+    const prefix='<进场记录>已到站</进场记录>';
+    const emptyRule={markdownOnly:true,promptOnly:true,placement:[2],replaceString:'',
+      findRegex:String.raw`/<(?:进场记录|站内提示)>[\s\S]*?(?:<\/(?:进场记录|站内提示)>|(?=^[ \t]*<(?:game|content)>)|(?![\s\S]))/gim`};
+    const slot={markdownOnly:true,placement:[2],findRegex:'/<content>/i',replaceString:'<div data-cs-content="1"></div>'};
+    const c={characterId:0,characters:[{avatar:'a',data:{extensions:{regex_scripts:[slot,emptyRule]}}}],extensionSettings:{character_allowed_regex:['a']}};
+    const rr=world([]).api.HeminiResponse;
+    const leads=rr.cardLead(c);
+    ok(leads?.includes('<进场记录>'),'从已启用的卡片规则识别隐藏前置块');
+    for (let i=1;i<=prefix.length;i++) ok(rr.emptyBody(prefix.slice(0,i),true,leads),'前置块任意分帧都保留补试机会');
+    for (const off of [{disabled:true},{minDepth:1},{markdownOnly:false},{promptOnly:false},{placement:[1]},{replaceString:'保留'}]) {
+      c.characters[0].data.extensions.regex_scripts=[slot,{...emptyRule,...off}];
+      ok(!rr.cardLead(c),'未同时隐藏的内容不由预设处理');
+    }
+    for (const useGuard of [true,false]) {
+      for (const reply_text of [prefix,prefix+'<clock>夜</clock><content> </content>',note+prefix]){
+        const step=replyTool({reply_text});
+        const repaired=await run([step,packet],()=>true,useGuard,leads);
+        same(repaired.records,[false,true],'卡片仅输出隐藏前导块时补试一次');
+        const native=await run([google([callBody(reply_text)]),packet],()=>true,useGuard,leads);
+        same(native.records,[false,true],'原生回包也处理隐藏前导块');
+        same((await run([step],()=>true,useGuard)).records,[false],'没有卡片规则时同名标签仍然保留');
+      }
+      for (const v of ['嗯','<content>好。</content>','<UpdateVariable>测试</UpdateVariable>','<options>继续</options>','<img src="a">']) {
+        same((await run([replyTool({reply_text:prefix+v})],()=>true,useGuard,leads)).records,[false],'短正文、变量、选项与图片不重发');
+      }
+      for(const finish of ['length','content_filter']){
+        same((await run([replyTool({reply_text:prefix},finish)],()=>true,useGuard,leads)).records,[false],'截断和拦截不触发空回补发');
+      }
+    }
+
+    const blankSteps=[google([{thought:true,text:'思考'}]),google([callBody('')]),none(),none({content:' \n'}),replyTool(''),replyTool('{}'),replyTool('{"reply_text":""}'),
+      replyTool({reply_text:'【reply】'+note+'<clock>夜|站|风|灯</clock><game></game>'}),
+      replyTool({reply_text:'  '}),replyTool(JSON.stringify({turn_note:'旁支',reply_text:note})),replyTool({reply_text:note+'<game> </game>'},'stop')];
+    for(const useGuard of [true,false]){
+      for(const first of blankSteps){
+        const fixed=await run([first,packet],()=>true,useGuard);
+        same(fixed.records,[false,true],'只有思考或空参数时只补一次');
+        same(fixed.report.attempts.map(x=>x.reason),['empty','received'],'空回补发与收件分开记账');
+        ok(fixed.raw.includes('hemini_reply') && !fixed.raw.includes('测试记录'),'思考标签没有被当成成功正文');
+        if(streaming){
+          same((fixed.raw.match(/\[DONE\]/g)||[]).length,1,'只交付一个终止包');
+          ok(fixed.raw.indexOf('[DONE]')>fixed.raw.indexOf('hemini_reply'),'补发前不会提前关闭酒馆读取器');
+        }
+        const saved=await run([()=>reply('车站原稿'),first],()=>true,useGuard);
+        same(saved.records,[false,true],'有原稿时补发次数不变');
+        same(streaming?text(saved.raw):JSON.parse(saved.raw).choices[0].message.content,'车站原稿','空的补发不会覆盖普通文字');
+      }
+      for(const [last,why] of [[none(),'empty'],[none({},'content_filter'),'filter'],[none({},'stop','MAX_TOKENS'),'length']]){
+        const empty=await run([none(),last],()=>true,useGuard);
+        same([empty.records,empty.report.retry,empty.report.retryCause],[[false,true],'failed',why],'连续空回结束并保留原因');
+      }
+      const backup=await run([none(),()=>reply('找回的文字')],()=>true,useGuard);
+      same(streaming?text(backup.raw):JSON.parse(backup.raw).choices[0].message.content,'找回的文字','只有补发有文字时保住它');
+      for(const step of [none({},'length'),none({},'content_filter'),none({},'stop','MAX_TOKENS'),none({},'tool_calls','SAFETY'),
+          replyTool({reply_text:'嗯'}),replyTool({reply_text:'<UpdateVariable>合成状态</UpdateVariable>'}),
+          google([callBody('文字')]),google([{functionCall:{name:'foreign',args:{}}}]),
+          replyTool({reply_text:[{type:'text',text:'消息'}]}),
+          replyTool({reply_text:'<game>正文</game>'}),replyTool({reply_text:'<canvas></canvas>'}),
+          none({tool_calls:[{index:0,function:{name:'weather',arguments:'{}'}}]},'tool_calls')]){
+        same((await run([step],()=>true,useGuard)).records,[false],'非空、其他工具、过滤和截断不重复请求');
+      }
+    }
+    if(streaming){
+      for (const finish of ['MAX_TOKENS','SAFETY']) same((await run([google([],finish)])).records,[false],'原生过滤、截断不补发');
+      const first=await run([()=>stream(tool(note),{chunk:7}),packet]);
+      same(first.records,[false,true],'分开的思考块不提前算作有正文');
+      const real=await run([()=>stream(tool(note+'<game>继续</game>'),{chunk:7})]);
+      same(real.records,[false],'思考后有正文不再发包');
+      const stopped=await run([none(),packet],()=>false);
+      same(stopped.records,[false],'切换聊天后不补空包');
     }
     const repeat=await run([()=>reply('普通文字甲'),()=>reply('普通文字乙')]);
     same(repeat.records,[false,true],'第二次未调用不能循环补发');
@@ -283,15 +371,19 @@ test('首次报错、断流和空回复照常交给酒馆，不重发', async ()
   w = world([() => stream(say('抱歉，我'), { fail: true })]); w.turn(); await assert.rejects(async () => (await w.W.fetch(URL_GEN, { body: w.body() })).text(), /network error/); same(w.sent.length, 1, '断流不重发');
   w = world([() => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]'))]); w.turn(); await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(w.sent.length, 1, '空回复不重发');
 });
-test('首包等待计入同一轮，重试无回包也不会再开启下一组计时', async () => {
-  const stuck=()=>new Promise(()=>{});
-  const w=world([()=>stream(say(no)),stuck,()=>stream(say(story))],{clock:quick}),t=w.turn();
-  t.replyDeadline=Date.now()+1200;
-  const raw=await (await w.W.fetch(URL_GEN,{body:w.body()})).text();
-  same([text(raw),w.sent.length,t.report.retry,t.result.waitTimeout],[no,2,'budget','first'],'耗完预算交还最后可用回复');
-  ok(w.sent[1].init.signal.aborted,'中止无回应的重试');
+test('旧截止时间已过，仍等待当前重试拿到正文', async () => {
+  let resolve;
+  const late=new Promise(r=>{resolve=r;});
+  const w=world([()=>stream(say(no)),()=>late],{clock:quick}),t=w.turn();
+  t.replyDeadline=Date.now()-3600000;
+  const ctl=new AbortController();
+  const result=(await w.W.fetch(URL_GEN,{body:w.body(),signal:ctl.signal})).text();
+  for(let i=0;i<100 && w.sent.length<2;i++)await wait(2);
+  ok(w.sent[1]?.init.signal===ctl.signal&&!ctl.signal.aborted,'手停信号透传');
+  resolve(stream(say(story)));
+  same([text(await result),w.sent.length,t.result.waitTimeout],[story,2,null],'迟到回复保留一次');
 });
-test('预算内的空回复、连接错误和坏数据接着试', async () => {
+test('空回复、连接错误和坏数据接着试', async () => {
   const empty = () => stream(sse({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }, '[DONE]')), hang = () => { throw new DOMException('网关超时', 'TimeoutError'); }, broken = () => stream('data: {"choices":[\n\n');
   const w = world([() => stream(say(no)), empty, broken, () => stream(sse({ error: { message: 'x' } })), hang, () => stream(say(story))], { clock: quick }), t = w.turn();
   same(text(await (await w.W.fetch(URL_GEN, { body: w.body() })).text()), story, '最后拿到正文');

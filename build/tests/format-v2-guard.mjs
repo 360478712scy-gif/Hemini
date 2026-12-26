@@ -85,6 +85,19 @@ export async function testFormatV2({ preset, check }) {
       check(JSON.stringify(list) === state, '渲染结束不改动头像或清理开关');
       return text;
     };
+    // 卡片重排整楼时会把 summary 误认成正文结尾。验证它完整拿到正文，且只对有效楼层让出排版。
+    {
+      const slot={...native,findRegex:'/<content>([\\s\\S]*?)(?=<summary|<\\/content>)/gi',replaceString:'<div data-cs-content="1"></div>'};
+      const msg='<content>前段\n<mind_veil>站员｜今天是周五。</mind_veil>\n后段</content>';
+      const x=paint(msg,[slot]);
+      check(x.includes('data-cs-content') && !x.includes('后段') && !x.includes('今天是周五'), '卡片接管整段，正文不会在心声后重复');
+      const mixed=paint(msg+'\n<mind_veil>路人｜站外心声</mind_veil>',[slot]);
+      check(mixed.includes('站外心声') && mixed.includes('<summary class="hm-vo-sum">') && !mixed.includes('hm-vo-pending'), '保留卡片正文区域以外的心声');
+      for(const rules of [[],[{...slot,disabled:true}],[{...slot,minDepth:1}]]){
+        const v=paint(msg,rules);
+        check(v.includes('今天是周五') && v.includes('后段') && v.includes('hm-vo-veil'), '普通楼层和不生效规则仍保留原心声');
+      }
+    }
     ctx.chatCompletionSettings.prompt_order[0].order.push({identifier:'addon_speaker_mark',enabled:true});
     for (const disabled of [false,true]) {
       avatar.disabled=disabled;

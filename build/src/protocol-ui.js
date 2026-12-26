@@ -222,7 +222,7 @@ function createProtocolUI(semantic) {
       (r.channel?.envelope ? group('已还原整包回复',r.channel.envelope==='json' ? '接口直接返回了整包 JSON' : '流式连接收到了一条完整消息') : '') +
       (r.channel?.coalesced ? group('已合并 ' + r.channel.coalesced + ' 次空白刷新',
         '共收到 ' + r.channel.frames + ' 段数据') : '') +
-      (r.retry ? field('拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
+      (r.retry ? field(r.attempts?.[0]?.reason==='empty' ? '空回补发' : r.attempts?.[0]?.reason==='missingTool' ? '工具补发' : '拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
         (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryText) :
         r.retrySkip ? field('拒答重试', r.retrySkip) :
         o.ended && o.contentFilter && !o.apologyOnly && !o.pgNotice && !o.explanationOnly ?

@@ -1,8 +1,8 @@
 // 仅处理完整、独立的服务提示。PG 还可识别纯拒答说明与手动重新生成。
 // PG 工具流在入楼前静默处理，其余路径保留原生同楼重抽。不接管全局网络接口，不直接改聊天。
 function createApologyRetry({ read, active, ctxNow, refresh }) {
-  // PG 流式请求可能先返回一段没有文字的数据。每次限制首帧和首字，另设共享预算，空数据不续期。
-  const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = heminiWire.firstMs || 180000;
+  // 让酒馆先完成上一轮收尾。等待回包期间不按时间点停。
+  const delay = 350;
   const spent = new WeakSet();
   const quiet=createRetryStream(), view=createRetryView(ctxNow);
   let pending, job, abortBackground;
@@ -69,7 +69,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       !HeminiResponse.quoted(user?.mes, m?.mes || '') &&
       !ctx.groupId && ctx.mainApi === 'openai' && ctx.onlineStatus !== 'no_connection' &&
       ctx.powerUserSettings?.auto_swipe === false && ctx.powerUserSettings?.auto_continue?.enabled === false &&
-      typeof ctx.swipe?.to === 'function' && typeof ctx.stopGeneration === 'function' &&
+      typeof ctx.swipe?.to === 'function' &&
       ctx.swipe.state?.() === 'none' && ctx.swipe.isAllowed?.() === true &&
       user === s.user && spent.has(user) === (index > 0) && route(ctx) === s.route &&
       m && m === ctx.chat.at(-1) && ctx.chat.length === t.floor + 2 && !m.is_user && !m.is_system &&
@@ -103,18 +103,15 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   async function* background(t,{source,decode,stream,signal,data,clearWait,toolName,canReplay}) {
     const s=t.retrySource, r=t.report, ch=r.channel, o=t.result;
     const reply=t.scope.chat[t.floor+1];
-    let current=source, last, timer, controller, deadline, why, interrupted=false;
-    const clear=()=>clearTimeout(timer);
+    let current=source, last, controller, interrupted=false;
     const stop=()=>{ interrupted=true; controller?.abort(); };
-    const timed=()=>{ why='timeout'; controller?.abort(); };
-    const allowed=()=>{ try { return !interrupted && !o.waitTimeout && canRepeat(t,ctxNow(),stream,reply,signal); } catch { return false; } };
+    const allowed=()=>{ try { return !interrupted && canRepeat(t,ctxNow(),stream,reply,signal); } catch { return false; } };
     const trace=[];
     const save=(reason)=>{
       trace.push({ reason, usage:r.usage, finish:o.contentFilter?'content_filter':o.upstream });
       r.attempts=trace;
     };
     const end=(status,reason)=>{
-      clear();
       r.retry=status;
       if (reason) r.retryCause=reason;
       refresh();
@@ -122,7 +119,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     signal.addEventListener('abort',stop,{once:true});
     try {
       for (let n=0;n<=s.limit;n++) {
-        let held, visible=false;
+        let held, why, visible=false;
         try {
           for await (const frame of decode(current,n===0)) {
             if (interrupted || signal.aborted) return;
@@ -134,7 +131,6 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
             }
             if (text.trim() || frame.toolCalls?.length || frame.swipes?.length || frame.state?.images?.length) {
               visible=true;
-              clear();
               if (abortBackground===stop) abortBackground=null;
             }
             if (!held || visible) {
@@ -149,15 +145,15 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
             if (n) { save('connection'); end('failed','connection'); }
             throw err;
           }
-          why=why || 'connection';
-        } finally { clear(); }
+          why='connection';
+        }
         if (interrupted || signal.aborted) return;
         const reason=!visible && !why && quiet.brief(held?.text,o,ch,true);
         if (!reason) {
           if (n) {
             const failure=why || (!visible && !held ? 'empty' : '');
             save(failure || (o.contentFilter ? 'filter' : 'received'));
-            end(failure ? why==='timeout'?'timeout':'failed' : (o.contentFilter||o.failed?'failed':'received'),failure);
+            end(failure || o.contentFilter || o.failed ? 'failed' : 'received',failure);
           }
           if (held) yield held;
           else if (!visible && n && last) yield last;
@@ -179,11 +175,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
           if (n) end('interrupted',reason);
           yield held; return;
         }
-        const now=Date.now();
-        deadline??=t.replyDeadline ?? now+pgBudgetMs;
-        const remain=Math.min(pgBudgetMs,deadline-now);
         save(reason);
-        if (remain<pgSilentMs) { end('budget','budget'); yield held; return; }
         t.retryChecked=true; spent.add(s.user);
         r.retry='running'; r.background=true; r.retryAttempt=n+1; r.retryLimit=s.limit;
         last=held;
@@ -195,13 +187,10 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
         refresh();
         controller=new W.AbortController();
         abortBackground=stop;
-        // PG 可能在整个工具结果就绪前不发送任何帧。两次重试共享绝对截止时间，入正文后撤销。
-        timer=setTimeout(timed,remain);
         current=quiet.receive(ctxNow(),packet,toolName,controller.signal,
           parsed=>protocolEngine.reportUsage(data,parsed),t);
       }
     } finally {
-      clear();
       if (abortBackground===stop) abortBackground=null;
       signal.removeEventListener('abort',stop);
       if (r.retry==='running') end('interrupted');
@@ -221,11 +210,6 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     t.report.retrySkip = message;
     refresh();
   }
-  function clearTimers(j) {
-    clearTimeout(j.silent);
-    clearTimeout(j.timer);
-    clearTimeout(j.toolTimer);
-  }
   function mark(s, status) {
     for (const r of s.reports) {
       r.retry = status;
@@ -236,7 +220,6 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   }
   function finish(j, status) {
     if (!j || j !== job) return;
-    clearTimers(j);
     job = null;
     mark(j.origin.retrySource, status);
     if (status !== 'pending') view.update(j.turn?.reply ? j.turn : j.origin);
@@ -248,7 +231,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     finish(job, 'interrupted');
   }
 
-  // 只有同一消息进入原生右滑流程、随后出现唯一一次 swipe 生成，才取得等待计时权。
+  // 只认领同一消息的原生右滑生成，手动切楼或切换聊天时结束原重试。
   function sameSwipe(j, ctx) {
     const t = j.origin, m = t.reply;
     return ctx?.chat === t.scope.chat && ctx.chat.at(-1) === m && ctx.chat[t.floor] === t.retrySource.user &&
@@ -274,8 +257,6 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
   function bound(t, ctx) {
     if (job && t.ticket === job.ticket && t.type === 'swipe' && sameSwipe(job, ctx)) {
       job.turn = t;
-      t.replyDeadline = job.origin.retrySource.deadline;
-      job.buffered = t.report.channel?.path === 'pending';
       job.origin.retrySource.reports.push(t.report);
       t.report.retryFirst=job.origin.retrySource.first;
       mark(job.origin.retrySource, 'running');
@@ -293,34 +274,6 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       view.beforePaint(t,read().enabled && !!item && !!serviceReply(item));
       if (!possible) t.paintDone=true;
     }
-    if (!job || job.receiving || job.turn !== t) return;
-    if (text !== undefined && !text.trim()) {
-      if (job.silent != null && t.pgStream && !t.result.stopped && !t.result.ended) {
-        clearTimeout(job.silent);
-        job.silent = null;
-      }
-      return;
-    }
-    job.receiving = true;
-    clearTimers(job);
-  }
-  function timeout(j, ms, allowBuffered = false) {
-    if (j !== job || j.receiving) return;
-    // 已接管的工具正文可能只在结束时一次返回。普通 PG 和外部工具仍走原上限。
-    const channel = j.turn?.report.channel;
-    if (allowBuffered && j.buffered && channel?.path === 'pending') return;
-    try {
-      const c = ctxNow(), t = j.turn;
-      // stopGeneration 是宿主级接口。换聊天、新任务、进入编辑或已经收到文字，均不可代替用户点停。
-      if (!t || t !== active() || j !== job || j.ticket !== read().ticket || !sameSwipe(j, c) ||
-          t.result.ended || t.result.received || t.result.stopped || !D.getElementById('mes_stop')?.offsetParent) {
-        finish(j, 'interrupted'); return;
-      }
-      t.result.retryTimeout = true;
-      for (const r of j.origin.retrySource.reports) r.retryWait = Math.ceil(ms / 1000);
-      finish(j, 'timeout');
-      c.stopGeneration();
-    } catch { finish(j, 'interrupted'); }
   }
   async function launch(p) {
     if (p !== pending) return;
@@ -328,29 +281,18 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     const t = p.turn, s = t.retrySource;
     let j;
     try {
-      const c = ctxNow(), now = Date.now();
-      if (job || now - p.at > 1800 || !c || !eligible(t, c)) {
+      const c = ctxNow();
+      if (job || !c || !eligible(t, c)) {
         if (s.stamps.length) mark(s, 'interrupted');
-        else skipped(t, now - p.at > 1800 ? '等待过久，已取消' : '酒馆暂时无法安全切换候选，保留原回复');
+        else skipped(t, '酒馆暂时无法安全切换候选，保留原回复');
         return;
       }
-      // 首次发送和同轮重试共用首字预算。正常增长的正文继续接收。
-      if (s.deadline == null) s.deadline = t.replyDeadline ?? now + pgBudgetMs;
-      const remaining = Math.min(pgBudgetMs, s.deadline - now);
-      if (remaining < pgSilentMs) { mark(s, 'budget'); t.report.retryCause='budget'; view.update(t); return; }
       s.first ??= view.reason(t.result);
       t.report.retryFirst=s.first;
       spent.add(s.user);
       s.stamps.push(t.replyStamp);
-      j = job = { origin: t, swiped: false, receiving: false };
+      j = job = { origin: t, swiped: false };
       mark(s, 'running');
-      const limit = t.pgStream ? pgFirstTextMs : firstTextMs;
-      j.timer = setTimeout(() => timeout(j, limit, t.pgStream), limit);
-      if (t.pgStream) {
-        j.silent = setTimeout(() => timeout(j, pgSilentMs, true), pgSilentMs);
-        // 与 20 / 40 秒计时一起开始，不按空帧重置，也不接管玩家手动生成的时限。
-        j.toolTimer = setTimeout(() => timeout(j, remaining), remaining);
-      }
       await c.swipe.to(null, 'right', { message: t.reply, forceDuration: 0 });
       if (job !== j) return;
       const next = j.turn, result = next?.result;
@@ -369,8 +311,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
     }
   }
   function review(t) {
-    if (job?.turn === t && t.result.received) progress(t);
-    if (t.result.received && (t.retrySource || job?.turn===t || t.report.background)) {
+    if (t.result.received && (t.retrySource || job?.turn===t || t.report.background || (t.mainTools && t.result.ended))) {
       view.update(t, !t.report.background && !t.report.retrySkip &&
         (!t.retryChecked || pending?.turn===t || job?.turn===t) && read().enabled);
     }
@@ -385,7 +326,7 @@ function createApologyRetry({ read, active, ctxNow, refresh }) {
       skipped(t, '设置或生成任务已变化，保留原回复');
       return;
     }
-    const p = pending = { turn: t, at: Date.now() };
+    const p = pending = { turn: t };
     p.timer = setTimeout(() => launch(p), delay);
   }
   return { review, started, bound, progress, cancel, cancelPending, invalidate };

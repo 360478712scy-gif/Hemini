@@ -5,7 +5,7 @@ const src=fs.readFileSync(new URL('../channel.js',import.meta.url),'utf8');
 const part=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)));
 const name='hemini_reply';
 const usage=[];
-const run=Function('W','current','REPLY','HeminiResponse','protocolEngine',part('function reader(', '// 1.19 给解析器')+part('function unpack(', 'async function finish(')+';return streamFallback;')(globalThis,t=>!t.stopped,name,{finishReason:(a,b)=>a||b,evidence:(t,v)=>Object.assign(t,v)},{reportUsage:(d,v)=>usage.push(v)});
+const run=Function('W','current','REPLY','HeminiResponse','protocolEngine',part('function showScene(', '// 1.19 给解析器')+part('function unpack(', 'async function finish(')+';return streamFallback;')(globalThis,t=>!t.stopped,name,{finishReason:(a,b)=>a||b,evidence:(t,v)=>Object.assign(t,v)},{reportUsage:(d,v)=>usage.push(v)});
 const job=()=>({data:{stream:true},turn:{report:{channel:{path:'pending',frames:0,updates:0},notes:[]},result:{}}});
 const sse=m=>'data: '+(typeof m==='string'?m:JSON.stringify(m))+'\r\n\r\n';
 const enc=new TextEncoder();
@@ -103,7 +103,7 @@ const end=oai({tool_calls:[fn('好🌸！"}')]});
 console.log('SSE fallback synthetic 17/17');
 
 // 流式请求只收到一次性回包时，正文、工具、来源、用量均要保留。
-const repair=Function('W',part('function streamEnvelope(', 'async function finish(')+';return streamEnvelope;')(globalThis);
+const repair=Function('W','REPLY',part('function streamEnvelope(', 'async function finish(')+';return streamEnvelope;')(globalThis,name);
 const whole={model:'demo',provider:'fixture',usage:{total_tokens:83},choices:[{message:{content:null,
  tool_calls:[fn('{"reply_text":"到站🌸"}',true),{...fn('{}',true,1),function:{name:'weather',arguments:'{}'}}]},finish_reason:'tool_calls'}]};
 const normalized={...whole,choices:[{index:0,delta:whole.choices[0].message,finish_reason:'tool_calls'}]};
@@ -124,3 +124,124 @@ for (const msg of [ordinary,sse(start)+sse(end)+sse('[DONE]'),sse({error:{messag
  for(const size of [1,7,61,65536]) assert.equal(await repair(pieces(msg,size),{}).text(),msg);
 }
 console.log('整包回复转流式及普通增量原样转交 28/28');
+
+const single=name=>({index:0,id:'a',function:{name,arguments:''}});
+const drop=Function('REPLY',part('function replyParts(', 'function unpack(')+';return replyParts;')(name);
+const expectedArg=JSON.stringify({reply_text:'站台🌸回执'});
+const messageEnd={choices:[{index:0,delta:{},message:{role:'assistant',tool_calls:[fn(expectedArg,true)]},finish_reason:'tool_calls'}]};
+const envelopeEvents=async (frames,size,strip)=>{
+ const payload=typeof frames==='string'?frames:[...frames,'[DONE]'].map(sse).join('');
+ const raw=await repair(pieces(payload,size),{},strip).text();
+ assert.equal((raw.match(/\[DONE\]/g)||[]).length,1);
+ return raw.split('\n').filter(x=>x.startsWith('data:') && !x.includes('[DONE]')).map(x=>JSON.parse(x.slice(5)));
+};
+for (const size of [1,7,50000]){
+ for(const frames of [
+    [oai({reasoning_content:'仅思考'}),oai({content:'\n'}),{usage:{total_tokens:51}},messageEnd],
+    [oai({tool_calls:[single(name)]}),messageEnd],
+    [{choices:[{...messageEnd.choices[0],delta:{content:'\n'}}]}],
+    [oai({tool_calls:[fn(expectedArg.slice(0,18),true)]}),messageEnd],
+    [oai({tool_calls:[fn(expectedArg,true)]}),messageEnd],
+    [oai({function_call:{name,arguments:expectedArg.slice(0,12)}}),oai({function_call:{arguments:expectedArg.slice(12)}},'function_call')],
+    [oai({tool_calls:[single('hemi')]}),oai({tool_calls:[{index:0,function:{name:'ni_reply',arguments:expectedArg}}]},'tool_calls')],
+    [oai({tool_calls:[fn(expectedArg,true)]},'tool_calls'),'[DONE]'].map(sse).join('').replaceAll('\r\n\r\n','\n')
+ ]){
+   const events=await envelopeEvents(frames,size);
+   const calls=events.flatMap(x=>x.choices?.[0]?.delta?.tool_calls||[]);
+   assert.equal(calls.find(c=>c.function?.name)?.function.name,name);
+   assert(calls.every(c=>!c.function?.name || c.function.name===name));
+   assert.equal(calls.map(c=>c.function?.arguments).join(''),expectedArg);
+   assert.equal(events.at(-1).choices[0].finish_reason,'tool_calls');
+ }
+ const other=oai({tool_calls:[single('weather')]},'tool_calls');
+ const foreign=oai({tool_calls:[single('hemi')]});
+ const mixed=[foreign,oai({tool_calls:[{index:0,function:{name:'_weather',arguments:'{}'}}]},'tool_calls')];
+ for (const frames of [[other],mixed,[oai({function_call:{name:'weather',arguments:'{}'}},'function_call')]])
+   assert.deepEqual(await envelopeEvents(frames,size),frames);
+ const scene=oai({tool_calls:[single('hemini_scene')]});
+ const parts=[scene,oai({tool_calls:[fn('{"query":"sync"}')]}),oai({tool_calls:[fn(expectedArg,true,1)]},'tool_calls')];
+ const cooked=await envelopeEvents(parts,size,drop('hemini_scene'));
+ assert.deepEqual(cooked.flatMap(j=>j.choices[0].delta.tool_calls||[]),[fn(expectedArg,true,1)]);
+ assert.deepEqual(await envelopeEvents(parts,size,drop(null)),parts);
+}
+console.log('空回修复：思考后末包、重复前缀、旧函数、分段、插件和内部查询全部通过');
+
+// Vertex 增量协议。首包有签名，每个字段末尾可有空片，最终还有一包空调用。
+{
+ const g=(fn,sig)=>({candidates:[{index:0,content:{role:'model',parts:[{functionCall:fn,...(sig?{thoughtSignature:'sig'}:{})}]}}]});
+ const arg=(key,t)=>g({willContinue:true,partialArgs:[{jsonPath:'$.'+key,stringValue:t,...(t?{willContinue:true}:{})}]});
+ const a='【局势】晨雾\n【因果】晚点\n【黑箱】道岔\n【活人】站员\n【镜头】车站';
+ const first=g({name,id:'vertex-1',willContinue:true},true);
+ const end={candidates:[{index:0,finishReason:'STOP'}],usageMetadata:{totalTokenCount:999}};
+ const fragments=[arg('reply_text','甲\n"'),arg('reply_text','😀\\'),arg('reply_text','')];
+ const extras=[arg('scene_brief',a),arg('scene_brief','')];
+ const readNative=async(events,step=1)=>{
+  const status={},res=repair(response(events,step),status);
+  const raw=await res.text();
+  const frames=raw.split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));
+  const calls=frames.flatMap(x=>x.choices?.[0]?.delta?.tool_calls||[]);
+  return {frames,calls,raw: calls.map(x=>x.function.arguments).join(''),status};
+ };
+ for(const size of [1,5,4096])for(const order of [[...fragments,...extras],[...extras,...fragments]]) {
+  const s=await readNative([{usageMetadata:{promptTokenCount:1}},first,...order,g({}),end],size);
+  assert.equal(s.calls.length,7);assert.equal(s.calls[0].thoughtSignature,'sig');
+  assert.equal(s.calls[0].function.name,name);assert(s.calls.every(x=>x.index===0));
+  assert.equal(s.status.argumentStream,true);
+  assert.deepEqual(JSON.parse(s.raw),{reply_text:'甲\n"😀\\',scene_brief:a});
+  assert.deepEqual(s.frames.at(-1),end);
+ }
+ const truncated=await readNative([first,...fragments]);
+ assert.throws(()=>JSON.parse(truncated.raw));
+ assert(truncated.raw.includes('甲'));
+ for(const event of [g({name:'other',willContinue:true}),g({name,args:{reply_text:'甲'}}),arg('reply_text','忽略')])
+   assert.deepEqual((await readNative([event])).frames,[event]);
+ assert.deepEqual((await readNative([first,...fragments,g({})])).calls.map(c=>c.index),[0,0,0,0,0]);
+}
+
+// 第三方接管后只追加可见文字，不会因最后才回传场记吞掉正文尾段。
+{
+ const note='【局势】清晨\n【因果】起雾\n【黑箱】信号\n【活人】站务员\n【镜头】车站';
+ const tag='<think>\n'+note+'\n</think>';
+ const readBrief=async(frames,source='custom',size=1)=>{
+   const j=job(); j.turn.sceneBrief=true; j.data.chat_completion_source=source;
+   const r=await run(repair(response(frames,size),j.turn.report.channel),j);
+   const raw=await r.text();
+   const items=raw.split('\n').filter(x=>x.startsWith('data: {')).map(x=>JSON.parse(x.slice(6)));
+   return {raw,items,status:j.turn.report.channel};
+ };
+ const tail='乙","scene_brief":'+JSON.stringify(note)+'}';
+ const first=oai({tool_calls:[fn('{"reply_text":"甲',true)]});
+ const final=oai({tool_calls:[fn(tail)]});
+ const another=oai({tool_calls:[fn('{"reply_text":"丙"}',true,1)]});
+ for (const end of [[],[oai({},'tool_calls'),'[DONE]']]) {
+   const {items,status}=await readBrief([first,final,another,...end]);
+   assert.equal(show(items),'甲乙丙\n'+tag);
+   assert.equal(items[0].choices[0].delta.content,'甲'); assert(!status.incomplete);
+ }
+ const full=JSON.stringify({scene_brief:note,reply_text:'甲乙'});
+ assert.equal(show((await readBrief([oai({tool_calls:[fn(full,true)]}),'[DONE]'])).items),tag+'\n甲乙');
+ for(const [s,body] of [['不完整','甲'],[note,''],[note,tag+'\n正文']]) {
+   const {items}=await readBrief([oai({tool_calls:[fn(JSON.stringify({scene_brief:s,reply_text:body}),true)]}),'[DONE]']);
+   assert.equal(show(items),body);
+ }
+ const b=(partial_json)=>({type:'content_block_delta',index:0,delta:{type:'input_json_delta',partial_json}});
+ const claude=await readBrief([{type:'content_block_start',index:0,content_block:{type:'tool_use',name,input:{}}},b('{"reply_text":"甲'),b(tail),{type:'content_block_stop',index:0}],'claude');
+ assert.equal(claude.items.map(x=>x.delta?.text).join(''),'甲乙\n'+tag);
+ const g=(functionCall)=>({candidates:[{index:0,content:{role:'model',parts:[{functionCall}]}}]});
+ const arg=(key,t)=>g({willContinue:true,partialArgs:[{jsonPath:'$.'+key,stringValue:t}]});
+ const start=g({name,id:'x',willContinue:true});
+ const end={candidates:[{index:0,finishReason:'STOP'}],usageMetadata:{totalTokenCount:78}};
+ const readGoogle=items=>items.map(x=>x.candidates?.[0]?.content?.parts?.find(p=>!p.thought)?.text || '').join('');
+ for (const n of [1,7,50000]) for(const src of ['vertexai','makersuite','custom']) {
+   const {items,status,raw}=await readBrief([start,arg('reply_text','甲'),arg('reply_text','乙'),arg('scene_brief',note),g({}),end],src,n);
+   const output=src==='custom'?items.map(x=>x.choices?.[0]?.delta.content).join(''):readGoogle(items);
+   assert.equal(output,'甲乙\n'+tag);assert(!status.incomplete);assert.equal(status.path,'tool');
+   if(src!=='custom') { assert.equal(readGoogle([items[1]]),'甲'); assert.deepEqual(items.at(-1),end);assert(!raw.includes('"choices"')); }
+   assert.deepEqual(usage.pop(),end.usageMetadata);
+ }
+ const broken=await readBrief([start,arg('reply_text','甲')],'vertexai');
+ assert.equal(readGoogle(broken.items),'甲');assert.equal(broken.status.incomplete,true);
+ const empty=await readBrief([start,arg('scene_brief',note),g({}),end],'vertexai');
+ assert.equal(readGoogle(empty.items),'');assert.equal(empty.status.incomplete,true);
+}
+console.log('第三方流式接管通过，含 Vertex 逐段正文、迟到五栏、连续工具、停流与空回。');

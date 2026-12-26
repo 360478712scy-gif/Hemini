@@ -451,7 +451,7 @@ const protocolEngine = (() => {
     }
     const matches = draft.requests.filter(r => r.type === type);
     const request = matches.findLast(r => !r.bound);
-    if (!request || request.signal?.aborted || Date.now() - request.at > 180000) return null;
+    if (!request || request.signal?.aborted) return null;
     request.bound = true;
     awaiting.delete(request);
     draft.ticket = request.ticket;
@@ -758,7 +758,7 @@ const protocolEngine = (() => {
     }
     // 有的插件复制或重建整份消息。只有本轮主生成起点可以补认，后台任务不能占用它。
     const ticket=draft?.ticket ?? [...awaiting].find(r=>r.ticket===lastMainTicket &&
-      r.type===type && !r.bound && !r.signal?.aborted && time-r.at<180000 &&
+      r.type===type && !r.bound && !r.signal?.aborted &&
       (data.type || (data.messages.some(m=>links.get(m)?.requests?.includes(r)) ||
         (r.signal && r.signal===env.ctx.streamingProcessor?.abortController?.signal))))?.ticket;
     const main=ticket && ticket!==stoppedTicket && mainTypes.has(type) && config.mode==='full' &&
@@ -957,7 +957,7 @@ const protocolEngine = (() => {
       pgStateOnly: pg && !engineState && plan.stateOnly && !draft.mixed && map.addon_mvu_force !== true,
       stamp: userStamp(chat[floor]), dynamic: snap.dynamic, automatic: draft.automatic,
       restricted: guarded || plan.staticCard, allowSwipe: !guarded, chatLen: chat.length,
-      expected: { pg, formatRepair:config.formatRepair,
+      expected: { pg, formatRepair:config.formatRepair, cardLead:response.cardLead(ctx),
         slate: !!(map.hemini_slate_cot || map.hemini_cot_full_mode) && data.messages.some(m =>
           m.role === 'system' && typeof m.content === 'string' && /<(?:slate_cot|cot_full_mode)\b/i.test(m.content)),
         options: !!map.addon_guided_options, clock: !!map.addon_scene_clock } };
@@ -1000,7 +1000,7 @@ const protocolEngine = (() => {
   }
 
   function active() {
-    if (!current || current.scope !== scope || Date.now() - current.at > 1800000) return null;
+    if (!current || current.scope !== scope) return null;
     const env = live();
     if (!env || !current || current.scope !== env.scope || current.stamp !== userStamp(env.ctx.chat[current.floor])) return null;
     return current;
@@ -1075,7 +1075,6 @@ const protocolEngine = (() => {
     t.result.streamChars = value.length;
     if (t.result.firstFrameMs == null) t.result.firstFrameMs = Math.max(0, Date.now() - t.at);
     if (t.result.firstTextMs == null && /\S/.test(value)) t.result.firstTextMs = Math.max(0, Date.now() - t.at);
-    heminiWire.progress?.(t, value);
     retry.progress(t, value);
     if (t.report.channel.path === 'pending') {
       if (t.result.firstTextMs == null) stream.wait(t, ctxNow());
@@ -1148,7 +1147,12 @@ const protocolEngine = (() => {
     }
     clearTimeout(lateTimer);
     lateTimer = setTimeout(() => {
-      if (t === active()) review(t);
+      if (t !== active()) return;
+      // 角色卡会在首次渲染后再替换内容。等同一楼的渲染结束，再确认正文是否可见。
+      if (t.mainTools && t.reply && t.reply===t.scope.chat.at(-1) && t.replyStamp===userStamp(t.reply) &&
+          t.replySwipe===(t.reply.swipe_id ?? 0) && t.result.bodyPresent)
+        response.checkView(t.result, t.scope.chat.length-1);
+      review(t);
     }, 100);
   }
   function onStop(id) {

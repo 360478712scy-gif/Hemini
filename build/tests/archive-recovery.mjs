@@ -64,8 +64,33 @@ export async function testArchiveRecovery({ se, ctx, oai, check, reset, fire, ti
   open(); answer(() => { throw Error('This operation was aborted'); });
   for (let i = 0; i < 16; i++) await auto();
   check(count <= 6 && se.getBadge().issue, '上游自己中断不会被当成玩家点停 ' + count);
-  open(); let hang; answer(() => new Promise(() => {})); hang = auto(); await advance(180000);
-  check((await hang).msg.includes('3 分钟') && !se.getBadge().busy, '等待上限三分钟，超时后解除占用');
+  // 旧版在三分钟或五分钟后强制取消。自动和手动任务都应等到实际返回。
+  const waitLong = async () => {
+    // 这里的模拟时钟按定时器间隔精确匹配，两个旧上限都要单独触发。
+    for (const ms of [180000, 300000, 600000]) await advance(ms);
+  };
+  for (const start of [auto, manual]) {
+    open();
+    let resolve;
+    answer(() => new Promise(done => { resolve = done; }));
+    const run = start();
+    await waitLong();
+    check(se.getBadge().busy && count === 1 && !hidden().length, '等待十分钟仍只请求一次，原文保留');
+    resolve(reply(1));
+    check((await run).ok && !se.isBusy() && ranges() === '1-6', '迟到的完整总结正常归档');
+  }
+  {
+    open();
+    let resolve;
+    answer(() => new Promise(done => { resolve = done; }));
+    const run = manual(), id = ctx.chatId;
+    await waitLong();
+    ctx.chatId = 'another-chat'; fire('CHAT_CHANGED');
+    check(!se.isBusy() && !(await run).ok, '玩家切换聊天时立即释放仍在等待的归档任务');
+    resolve(reply(1)); await advance(1);
+    ctx.chatId = id; fire('CHAT_CHANGED');
+    check(!hidden().length && !ranges(), '已取消的归档结果不再写入原聊天');
+  }
 
   // 内容被拦
   open(); ctx.chat[5].mes = '敏感片段';

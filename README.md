@@ -2,13 +2,13 @@
 
 任意尺度 · Gemini 全系列通用 SillyTavern OpenAI 预设（Pro / Flash / Thinking 均可，其他模型自行尝试）。
 
-- **当前版本** `v1.2.9`（设置面板 `v2.0`）
+- **当前版本** `v1.2.10`（设置面板 `v2.0`）
 - **前置依赖**：[酒馆助手（Tavern Helper / JS-Slash-Runner）](https://github.com/N0VI028/JS-Slash-Runner)
 
 ## 安装
 
-1. 下载预设文件 [`Hemini-1.2.9.json`](./Hemini-1.2.9.json)（点进文件后点右上角 **Download raw file**）。
-2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.9.json` 并启用。
+1. 下载预设文件 [`Hemini-1.2.10.json`](./Hemini-1.2.10.json)（点进文件后点右上角 **Download raw file**）。
+2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.10.json` 并启用。
 3. 按酒馆提示启用预设脚本和正则。第一次打开可以直接选主题和入口。魔法棒、底栏齿轮、悬浮按钮和输入框上方横条可以多选。也可以在输入框发送 `/hemini` 打开面板。
 
 ### 从旧版升级
@@ -77,6 +77,14 @@ node 工具通道修复/tests/check.mjs
 完整的隔离酒馆测试可运行 `HEMINI_TEST_TIMEOUT=1 node 工具通道修复/tests/check.mjs --all`。需要安装 Git、rsync、Chrome、Playwright、酒馆助手和 SPreset。升级测试会从本地完整 Git 历史读取旧版原件。若临时测试目录无法解析 Playwright 包，可通过 `PLAYWRIGHT_PATH` 指定其绝对路径。测试使用临时配置和模拟回复。
 
 ## 更新日志
+### v1.2.10（2026-12-27）
+
+- 取消正文、自动重试和归档的本地生成时限，保留手动停止。
+- 把标准五栏提要和正式正文分开提交，减少只收到提要的空回；补发失败时保留已有回复。
+- 修复部分角色卡重复显示正文、心声标签外露的问题，保留卡片原有排版。
+- 兼容流式末包和分段回传。支持分段工具参数的连接可随酒馆流式设置逐段显示正文。
+- 补充角色扮演创作协议：在完全虚构的成人向互动中，所有参与角色均为成年人，并减少高敏感场景下的误拒答与不必要中断。
+
 ### v1.2.9（2026-12-27）
 
 - 修复角色卡立绘和场景页紧贴正文时，后续文字与对白整段显示成代码的问题。

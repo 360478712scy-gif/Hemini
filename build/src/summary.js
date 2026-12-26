@@ -12,7 +12,7 @@ const summaryEngine = (() => {
   // 每个聊天、每个总结模型各记一份失败后的退让，刷新或换聊天后接着用。只存计数和固定文案。
   // wait 还要让过几次新回复，limit 是临时缩小的批次，lone 是连着几个单楼没成功。
   const HOLD_KEY = 'hemini-summary-hold-v1';
-  const calm = () => ({ count: 0, wait: 0, limit: 0, why: '', good: 0, need: 3, grown: false, marked: false, ok: false, lone: 0, broke: 0, slow: false, issue: '' });
+  const calm = () => ({ count: 0, wait: 0, limit: 0, why: '', good: 0, need: 3, grown: false, marked: false, ok: false, lone: 0, broke: 0, issue: '' });
   let holds = null;
   const bindings = new WeakMap();
   const lengths = new WeakMap();
@@ -617,7 +617,7 @@ const summaryEngine = (() => {
   }
 
   // 参数由酒馆按当前连接和模型组装，和正文同一套规则，不同模型的特殊要求都由它处理。
-  // 自己发出请求，失败时酒馆不会弹窗，点停正文不会误伤，超时能真正取消，也读得到额度错误。
+  // 自己发出请求，失败时酒馆不会弹窗，点停正文不会误伤，切换聊天时能真正取消，也读得到额度错误。
   async function sendOnConnection(ctx, messages, model, own, signal) {
     const mod = ctx.mainApi === 'openai' ? await adapter.loadStOpenAi().catch(() => null) : null;
     if (typeof mod?.createGenerationParameters !== 'function' || typeof ctx.getRequestHeaders !== 'function') return null;
@@ -810,7 +810,6 @@ const summaryEngine = (() => {
     return true;
   }
   function finishTask(task) {
-    clearTimeout(task.timer);
     if (pendingTask !== task) return;
     pendingTask = null; busy = false; unpark();
     try { quickBar.renderOnly(); } catch { }
@@ -821,7 +820,6 @@ const summaryEngine = (() => {
     const task = pendingTask;
     if (!task) return;
     pendingTask = null; busy = false;
-    clearTimeout(task.timer);
     task.cancel?.(); unpark();
   }
   function updateHidden(row, i, hidden, id) {
@@ -1161,7 +1159,7 @@ const summaryEngine = (() => {
     saveHold(cfg, hold);
   }
   function settle(batch, cfg) {
-    const { limit, why, good, need, grown, marked, slow } = readHold(cfg), next = { ...calm(), slow, ok: true };
+    const { limit, why, good, need, grown, marked } = readHold(cfg), next = { ...calm(), ok: true };
     if (limit) {
       Object.assign(next, { limit, why, need, good: good + 1 });
       // 找出被拦的那一楼后，下一楼能过就恢复原来的批次。批次过大造成的，连着成功几次再放大。
@@ -1228,19 +1226,16 @@ const summaryEngine = (() => {
         (next ? '这是重写较早的一段，上面是本段开始前的账本。以本批原文为准。' + (old?.summary ? '玩家改过这段原文，改动前的纪要是：' + old.summary + '\n' : '\n') +
           'ledger 更新到本批结束为止。旧纪要仅供定位改动，已被改写的事实以原文为准。\n' : '') + '请输出严格 JSON：';
 
-      // 超过三分钟的模型，下一次多等两分钟。
-      const minutes = hold.slow ? 5 : 3;
-      const controller = typeof W.AbortController==='function' ? new W.AbortController() : null;
-      const raw = await Promise.race([callSummaryModel(sysPrompt, userPrompt, cfg,controller?.signal)
-        .catch(error=>{ throw serviceFailure(error); }), new Promise((_, reject) => {
-        task.cancel = (timeout=false) => {
-          task.slow = timeout;
-          reject(timeout ? new ArchiveError('等待总结超过 ' + minutes + ' 分钟。') : new ArchiveError('总结任务已过期', 'stale'));
+      // 等模型正常返回。切换聊天或卸载时立即释放任务，兼容不响应取消信号的连接。
+      const controller = typeof W.AbortController === 'function' ? new W.AbortController() : null;
+      const cancelled = new Promise((_, reject) => {
+        task.cancel = () => {
+          reject(new ArchiveError('总结任务已过期', 'stale'));
           controller?.abort();
         };
-        task.timer = setTimeout(()=>task.cancel(true), minutes * 60000);
-      })]);
-      clearTimeout(task.timer);
+      });
+      const raw = await Promise.race([cancelled, callSummaryModel(sysPrompt, userPrompt, cfg, controller?.signal)
+        .catch(error => { throw serviceFailure(error); })]);
       // 只核对开工时选定的这批楼。继续聊天、重抽或改设置都不影响它。
       if (!validTask(task) || !stillOld(task.chat, batch, stamps)) throw new ArchiveError('这几楼在总结期间有改动。', 'stale');
       const parsed = parseSummaryJson(raw), live = task.chat;
@@ -1285,7 +1280,6 @@ const summaryEngine = (() => {
       let kind = task.failure ? 'net' : err?.kind || 'temp';
       // 走酒馆原生接口时，点停正文会连带停掉总结。确实收到过停止信号才这样认定。
       if (task.stopped && kind !== 'blocked') kind = 'stale';
-      if (task.slow) saveHold(cfg, { ...readHold(cfg), slow: true });
       easeOff(kind, errMsg, batch, task.chat, cfg);
       const smaller = readHold(cfg).limit && kind !== 'net' && kind !== 'fatal';
       setModalStatus(kind === 'stale' ? '总结被打断，原文已保留。' : errMsg + (cfg.autoEnabled ? '稍后会自动再试。' : smaller ? '再点一次会换成更小的一批。' : ''), true);

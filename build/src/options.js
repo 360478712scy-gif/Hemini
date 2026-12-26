@@ -366,6 +366,7 @@ const heminiOptionVeil = (() => {
   const chat = D.getElementById('chat');
   if (W.MutationObserver && chat) {
     observer = new W.MutationObserver(changes => {
+      if (typeof heminiChatCss !== 'undefined') heminiChatCss.cardLines(changes);
       for (const change of changes) {
         if (change.target === chat) {
           if ([...change.addedNodes].some(n => n.matches?.('.mes'))) schedule();

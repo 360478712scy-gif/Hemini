@@ -122,7 +122,12 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
           const after=await snapshot();
           assert.equal(after.len,m.len);
           assert(after.mes.includes(body) && after.mes.endsWith('风吹进了站台。'));
-          assert.equal(packets.length,n+2);
+          // 续写只给普通文字时也会补发一次。第二次仍给文字，第一份正文只能拼接一次。
+          assert.equal(packets.length,n+3);
+          assert.deepEqual(packets[n+1].body.messages,packets[n+2].body.messages);
+          assert.deepEqual(packets[n+1].body.tools,packets[n+2].body.tools);
+          assert.equal(packets[n+2].body.tool_choice.function.name,'hemini_reply');
+          assert.equal(after.mes.split('风吹进了站台。').length,2);
           assert.equal(await next.count(),0);
         }
       }

@@ -12,7 +12,7 @@ const HeminiRetryCopy = Object.freeze({
 function createRetryView(ctxNow) {
   const copy=HeminiRetryCopy;
   const css = [
-    '#chat .mes[data-hemini-reply]>.mes_block>:is(.mes_text,.mes_reasoning_details,[data-hemini-parsed-slate],[data-hemini-wait]){display:none!important}',
+    '#chat .mes[data-hemini-reply]:not([data-hemini-reply=empty])>.mes_block>:is(.mes_text,.mes_reasoning_details,[data-hemini-parsed-slate],[data-hemini-wait]){display:none!important}',
     '#chat .mes[data-hemini-reply=pending] :is(.swipe_left,.swipeRightBlock,.mes_timer,.tokenCounterDisplay,.mes_swipe_picker){visibility:hidden!important}',
     '#chat .mes[data-hemini-reply] [data-hemini-diagnosis]{font-size:.94em;line-height:1.65;overflow-wrap:anywhere;color:inherit;padding:.9em 1em;margin:.55em 0 1em;border-inline-start:2px solid color-mix(in srgb,#c4903f 70%,currentColor);background:color-mix(in srgb,currentColor 4%,transparent)}',
     '#chat [data-hemini-diagnosis] strong{font-family:var(--mainFontFamily,serif);font-weight:600;letter-spacing:.09em}',
@@ -30,7 +30,7 @@ function createRetryView(ctxNow) {
       old.box.remove();
     }
   }
-  function show(t, pending, streaming=false) {
+  function show(t, pending, streaming=false, blank=false) {
     if (t.originalShown) return;
     const ctx=ctxNow(), id=t.floor+1, m=ctx?.chat?.[id];
     if (!m || ctx.chat!==t.scope.chat || ctx.chat.at(-1)!==m || m.is_user || m.is_system ||
@@ -39,7 +39,7 @@ function createRetryView(ctxNow) {
     const row=D.querySelector('#chat .mes.last_mes[mesid="'+id+'"]');
     const text=row?.querySelector?.(':scope > .mes_block > .mes_text');
     if (!text?.isConnected || row.querySelector('.edit_textarea,.reasoning_edit_textarea')) return;
-    const mode=pending?'pending':'diagnosis';
+    const mode=pending?'pending':blank || 'diagnosis';
     if (target?.t===t && target.box.isConnected && target.mode===mode) return;
     clear();
     const box=D.createElement('aside');
@@ -47,6 +47,18 @@ function createRetryView(ctxNow) {
       const node=D.createElement(tag);
       node.textContent=content; parent.appendChild(node);return node;
     };
+    if (mode==='saved') {
+      const saved=HeminiResponse.savedText(m.mes);
+      if (!saved || text.querySelector('[data-hm-original]')) return;
+      const fold=add(box,'details','');
+      fold.setAttribute('data-hemini-saved','');
+      add(fold,'summary','正文已保存，展开查看');
+      const body=add(fold,'div',saved);
+      body.style.whiteSpace='pre-wrap';
+      text.before(box);
+      target={row,box,t,mode};
+      return;
+    }
     add(box,'style',css);
     if (pending) {
       box.setAttribute('data-hemini-pending','');
@@ -54,14 +66,16 @@ function createRetryView(ctxNow) {
     } else {
       const report=t.report;
       const first=report.attempts?.[0]?.reason || report.retryFirst;
-      const last=report.retryCause || reason(t.result);
+      const last=blank ? (t.result.upstream==='length' ? 'length' : t.result.upstream==='blocked' ? 'filter' :
+        t.result.waitTimeout ? 'timeout' : report.retryCause || reason(t.result)) : report.retryCause || reason(t.result);
       box.setAttribute('data-hemini-diagnosis','');
       box.setAttribute('role','status');
       add(box,'strong',copy.title);
       add(box,'div',(first && first!==last && copy[first] ? copy.mixed.replace('{first}',copy[first]).replace('{last}',copy[last]) : copy[last])+'。');
-      add(box,'small',copy.attempts.replace('{n}',report.retryAttempt)+'。'+copy.next+'。');
+      add(box,'small',(report.retryAttempt ? copy.attempts.replace('{n}',report.retryAttempt)+'。' : '')+copy.next+'。');
       const actions=add(box,'footer','');
       for (const [label,action] of [[copy.log,()=>protocolEngine.action('logSave')],[copy.details,()=>protocolEngine.open('health')],[copy.original,()=>{t.originalShown=true;clear();}]]) {
+        if (blank && label===copy.original) continue;
         const button=add(actions,'button',label);
         button.type='button';
         button.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();action();});
@@ -77,6 +91,12 @@ function createRetryView(ctxNow) {
   function update(t, pending=false) {
     try {
       const o=t?.result, r=t?.report;
+      // 仅给本轮确实没收到正文的助手楼加提示，不替换原消息，不隐藏卡片自己的组件。
+      if (t?.mainTools && r.channel?.sent && o.ended && o.rendered && !o.stopped && !o.tool && !o.recoveredChars &&
+          typeof t.reply?.mes==='string') {
+        if (HeminiResponse.emptyBody(t.reply.mes,false,t.expected?.cardLead)) { show(t,false,false,'empty'); return; }
+        if (o.bodyPresent && o.suspectedLoss) { show(t,false,false,'saved'); return; }
+      }
       if (!t || o.stopped || t.originalShown || r.retrySkip || o.bodyPresent || o.recoveredChars ||
           !(o.apologyOnly || o.explanationOnly || o.pgNotice)) { clear(); return; }
       if (pending) show(t,true);

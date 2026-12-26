@@ -6,10 +6,10 @@ const src = readFileSync(new URL('../channel.js', import.meta.url), 'utf8');
 const anchor = '  const compat = (() => {';
 const i = src.indexOf(anchor), j = src.indexOf('    let pending;', i);
 assert(i >= 0 && j > i);
-const {buildRequest, TOOL_DEFS} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS};})()');
+const {buildRequest, TOOL_DEFS, SLATE_START, definitions} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS,SLATE_START,definitions};})()');
 // 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'016031dd807f3443196eda429425609a417d449f986ef3842085e6c0137d59c1');
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'b72c065a201a5cf5a1179ca67d1699776db5f2b7b4d6668e49900ffe5a11ec7e');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});
@@ -112,4 +112,25 @@ console.log('发布版组包核对通过，覆盖无玩家开场、连续发言�
   assert.deepEqual(Array.from(TOOL_DEFS[0].function.parameters.required),['turn_note','reply_text']);
   assert.ok(history.every((h,i)=>h.reply_text==='剧情'+(i+1)));
   assert.equal(JSON.parse(messages.at(-1).content).user_input,'选择30');
+}
+
+// 单列场记只处理内置标准五栏，不改写原消息、卡片同名格式和用户自选的完整模式。
+{
+  const stock=SLATE_START+'\n【局势】【因果】【黑箱】【活人】【镜头】\n</slate_cot>';
+  for (const [prompt,on] of [[stock,true],['',false],['<slate_cot>自定</slate_cot>',false],[stock+'\n<cot_full_mode>完整</cot_full_mode>',false]]) {
+    const d={messages:[sys(world),sys(prompt),user('初次输入'),reply('上次正文'),user(latest)]};
+    const before=JSON.stringify(d);
+    const out=buildRequest(d);
+    assert.equal(out.sceneBrief,on);
+    assert.equal(JSON.stringify(d),before);
+    const payload=JSON.stringify(out.messages);
+    assert.equal(payload.includes('scene_brief'),on);
+    assert.equal(payload.includes('动笔前思维链'),!on && prompt.includes('动笔前思维链'));
+    assert(payload.includes('上次正文'));
+    assert.equal((payload.match(/几点开车/g)||[]).length,1);
+    const [r,c]=definitions('book',out.sceneBrief);
+    assert.equal(c.function.name,'book');
+    assert.deepEqual([...r.function.parameters.required],[on?'scene_brief':'turn_note','reply_text']);
+    if (!on) assert.equal(JSON.stringify(r),JSON.stringify(TOOL_DEFS[0]));
+  }
 }
