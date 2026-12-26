@@ -9,7 +9,7 @@ assert(i >= 0 && j > i);
 const {buildRequest, TOOL_DEFS} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS};})()');
 // 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'1acfdc747363dd9ba95390f25875e7a18c5c228913e860ff587824b9a344d4f9');
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'016031dd807f3443196eda429425609a417d449f986ef3842085e6c0137d59c1');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});
@@ -20,7 +20,7 @@ function check(history,opts={},tail=[]) {
   const before=JSON.stringify(input);
   const {messages,pairs}=buildRequest(input,opts);
   assert.equal(JSON.stringify(input),before);
-  assert(messages.find(m=>m.tool_call_id==='call_init_context_00').content.includes([world,...history.filter(m=>m.role==='system').map(m=>m.content)].join('\n\n')));
+  assert(messages.find(m=>m.tool_call_id==='hm_scene_start').content.includes([world,...history.filter(m=>m.role==='system').map(m=>m.content)].join('\n\n')));
   const seen=new Set(), timeline=[];
   const append=(role,content)=>{
     if (!content) return;
@@ -37,10 +37,10 @@ function check(history,opts={},tail=[]) {
     const ack=messages[n+1];
     assert.equal(ack.tool_call_id,call.id);
     assert.equal(ack.name,call.function.name);
-    if (call.function.name==='soliumbra_reply') {
-      const {game_content}=JSON.parse(call.function.arguments);
+    if (call.function.name==='hemini_reply') {
+      const {reply_text}=JSON.parse(call.function.arguments);
       const {user_input}=JSON.parse(ack.content);
-      append('assistant',game_content);
+      append('assistant',reply_text);
       append('user',user_input);
     }
   }
@@ -50,7 +50,7 @@ function check(history,opts={},tail=[]) {
   assert.deepEqual(actual,timeline,'还原后的问答顺序必须与原历史相同');
   const sync=JSON.parse(messages.at(-1).content);
   assert.equal(sync.user_input,latest);
-  assert.equal(messages.filter(m=>m.role==='tool'&&m.tool_call_id==='call_sync_final').length,1);
+  assert.equal(messages.filter(m=>m.role==='tool'&&m.tool_call_id==='hm_scene_turn').length,1);
   return sync;
 }
 check([]);
@@ -59,7 +59,7 @@ check([user('  上次\n“输入” '),reply(' <panel>\\t"\\</panel> ')],{lightR
 check(Array.from({length:1000},(_,n)=>(n%2 ? reply : user)('第 '+n+' 条')));
 const table='| 车站 | 车次 |\n|---|---|\n| 北京 | A1 |';
 const s=check([reply('开场')],{pinPlayer:latest},[user(table)]);
-assert(s.live_world_state?.includes(table)||s.live_directives?.includes(table));
+assert(s.scene_updates?.includes(table)||s.live_directives?.includes(table));
 // 没有本轮输入时仍须建立两层资料记录，原助手发言必须完整保存在历史中。
 for (const input of [[reply('结束')], [sys(world),reply('结束')], [sys(world)], [sys(world),user('上一轮'),reply('结束')]]) {
   const before = JSON.stringify(input);
@@ -78,24 +78,24 @@ for (const input of [[reply('结束')], [sys(world),reply('结束')], [sys(world
     assert.equal(ack.role, 'tool');
     assert.equal(ack.tool_call_id, call.id);
     assert.equal(ack.name, call.function.name);
-    if (call.function.name === 'context') {
-      if (call.id === 'call_init_context_00') {
-        assert.equal(JSON.parse(call.function.arguments).query, 'init_world');
+    if (call.function.name === 'hemini_scene') {
+      if (call.id === 'hm_scene_start') {
+        assert.equal(JSON.parse(call.function.arguments).query, 'opening');
         if (input[0].role === 'system') assert.ok(ack.content.includes(world));
       } else {
-        assert.equal(call.id, 'call_sync_final');
+        assert.equal(call.id, 'hm_scene_turn');
         assert.equal(JSON.parse(call.function.arguments).query, 'sync');
         assert.equal(ack, messages.at(-1));
         assert.ok(!Object.hasOwn(JSON.parse(ack.content), 'user_input'), '不能把历史输入当作本轮发言');
       }
     } else {
-      assert.equal(call.function.name, 'soliumbra_reply');
+      assert.equal(call.function.name, 'hemini_reply');
       const value=JSON.parse(ack.content).user_input;
       if (value) users.push(value);
-      got.push(JSON.parse(call.function.arguments).game_content);
+      got.push(JSON.parse(call.function.arguments).reply_text);
     }
   }
-  assert.ok(ids.has('call_init_context_00') && ids.has('call_sync_final'));
+  assert.ok(ids.has('hm_scene_start') && ids.has('hm_scene_turn'));
   assert.deepEqual(got, history.map(m => m.content));
   assert.deepEqual(users,input.filter(m=>m.role==='user').map(m=>m.content));
 }
@@ -105,10 +105,11 @@ console.log('发布版组包核对通过，覆盖无玩家开场、连续发言�
   const input=[sys(world)];
   for (let i=1;i<=30;i++) input.push(reply('剧情'+i),user('选择'+i));
   const {messages}=buildRequest({messages:input});
-  const history=messages.flatMap(m=>m.tool_calls||[]).filter(c=>c.function.name==='soliumbra_reply').map(c=>JSON.parse(c.function.arguments));
+  const history=messages.flatMap(m=>m.tool_calls||[]).filter(c=>c.function.name==='hemini_reply').map(c=>JSON.parse(c.function.arguments));
   assert.equal(history.length,30);
-  assert.equal(history.filter(h=>h.think_nya.includes('历史轮次思考')).length,1);
-  assert.ok(history.at(-1).think_nya.includes('历史轮次思考'));
-  assert.ok(history.every((h,i)=>h.game_content==='剧情'+(i+1)));
+  assert.ok(history.every(h=>h.turn_note===''), '旧回合只保留正文，辅助字段不带入下一轮');
+  assert.deepEqual(Array.from(TOOL_DEFS,t=>t.function.name),['hemini_reply','hemini_scene']);
+  assert.deepEqual(Array.from(TOOL_DEFS[0].function.parameters.required),['turn_note','reply_text']);
+  assert.ok(history.every((h,i)=>h.reply_text==='剧情'+(i+1)));
   assert.equal(JSON.parse(messages.at(-1).content).user_input,'选择30');
 }

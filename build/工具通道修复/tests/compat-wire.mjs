@@ -14,7 +14,7 @@ class Stream {
   async generate(){let frame;for await(frame of this.generator()){}return frame;}
 }
 const ext=()=>({type:'function',function:{name:'weather',parameters:{type:'object',properties:{city:{type:'string'}}}}});
-const own='soliumbra_reply', reply={role:'assistant',content:null,tool_calls:[{type:'function',index:0,id:'test',function:{name:own,arguments:'{"game_content":"到站"}'}}]};
+const own='hemini_reply', reply={role:'assistant',content:null,tool_calls:[{type:'function',index:0,id:'test',function:{name:own,arguments:'{"reply_text":"到站"}'}}]};
 const packets=[],cleanupFns=[],ctx={chatId:'x',chat:[],mainApi:'openai',ToolManager:{tools:[]},
   canPerformToolCalls:()=>true,chatCompletionSettings:{function_calling:true}};
 let mockError, mockGoogle;
@@ -56,7 +56,7 @@ for(const stream of [false,true,false,true]){
   }
   const r=await send();
   assert.equal(packets.length,n+1+Number(stream));
-  assert.deepEqual(packets.at(-1).tools.map(t=>t.function.name),[own,'context']);
+  assert.deepEqual(packets.at(-1).tools.map(t=>t.function.name),[own,'hemini_scene']);
   assert(c.sent && c.compat);
   if(stream) {
     proc.generator=async function*(){yield {text:'',toolCalls:[reply.tool_calls]};};
@@ -66,7 +66,7 @@ for(const stream of [false,true,false,true]){
   assert.notEqual(W.fetch,superseded);
 }
 {
-  const tool={functionCall:{name:own,args:{game_content:'到站'}}};
+  const tool={functionCall:{name:own,args:{reply_text:'到站'}}};
   const thought={thought:true,text:'测试标记'}, weather={functionCall:{name:'weather',args:{city:'测试'}}};
   for(const [parts,content,expected] of [
     [[tool],'','到站'],
@@ -92,7 +92,7 @@ for(const stream of [false,true,false,true]){
   assert.equal(packet.reasoning_effort,'auto');
   assert.equal(packet.tool_choice,'required');
   assert.deepEqual(packet.tools[0],ext());
-  assert.deepEqual(packet.tools.map(t=>t.function.name),['weather',own,'context']);
+  assert.deepEqual(packet.tools.map(t=>t.function.name),['weather',own,'hemini_scene']);
   assert.deepEqual(packet.toolConfig.functionCallingConfig,{mode:'ANY',allowedFunctionNames:['weather',own]});
   data.tools[0].function.name='changed_after_dispatch';
   proc.generator=async function*(){yield {text:'',toolCalls:[reply.tool_calls]};};
@@ -145,18 +145,18 @@ for(const stream of [true,false]){
   const {proc,send}=fixture(stream,{tools:[ext()],tool_choice:'auto'},true,true);
   await send();
   assert.equal(packets.at(-1).tool_choice,'required');
-  assert.deepEqual(packets.at(-1).tools.map(x=>x.function.name),['weather',own,'context']);
+  assert.deepEqual(packets.at(-1).tools.map(x=>x.function.name),['weather',own,'hemini_scene']);
   proc.abortController.abort();
 }
 ctx.canPerformToolCalls=()=>false;
 ctx.chatCompletionSettings.function_calling=false;
 for(const stream of [true,false]) for(const chat_completion_source of ['custom','openai','makersuite','vertexai','claude','openrouter']){
   const {c,send,proc}=fixture(stream,{model:'market/anko的/gemini-4-helium',chat_completion_source,
-    custom_prompt_post_processing:'semi',custom_url:'https://casino.soliumbra.com/api/relay/market/v1'});
+    custom_prompt_post_processing:'semi',custom_url:'https://market.example.org/api/relay/market/v1'});
   await send();
   const p=packets.at(-1);
   assert(c.sent && c.compat);
-  assert.deepEqual(p.tools.map(t=>t.function.name),[own,'context']);
+  assert.deepEqual(p.tools.map(t=>t.function.name),[own,'hemini_scene']);
   assert.deepEqual(p.tool_choice,chat_completion_source==='claude'?'any':{type:'function',function:{name:own}});
   assert.equal(p.custom_prompt_post_processing,'semi_tools');
   if(['custom','makersuite','vertexai'].includes(chat_completion_source))

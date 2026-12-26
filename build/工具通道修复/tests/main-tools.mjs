@@ -15,8 +15,8 @@ class Stream {
   async generate(){let frame;for await(frame of this.generator()){}return frame;}
 }
 
-const own = 'soliumbra_reply', reply = { role: 'assistant', content: null, tool_calls: [
-  {type: 'function', index: 0, id: 'test', function: {name: own, arguments: '{"game_content":"到站"}'}}
+const own = 'hemini_reply', reply = { role: 'assistant', content: null, tool_calls: [
+  {type: 'function', index: 0, id: 'test', function: {name: own, arguments: '{"reply_text":"到站"}'}}
 ]};
 const sys = content => ({role: 'system', content});
 const player = content => ({role: 'user', content});
@@ -42,12 +42,21 @@ const history = [charter, player('测试天气'), {
 }, {role:'tool', tool_call_id:'test-weather', name:'weather', content:'晴'}, user];
 const thirdParty = {functionCallingConfig:{mode:'AUTO'}, retrievalConfig:{latLng:{latitude:0, longitude:1}}};
 const collisions = [charter, player('上次发言'), assistant('上次回复'),
-  ...['call_init_context_00','call_hist_01','call_sync_final','call_sync_final_1'].flatMap(id => [
+  ...['hm_scene_start','hm_turn_1','hm_scene_turn','hm_scene_turn_1'].flatMap(id => [
     player('请求 ' + id),
     {role:'assistant',content:null,tool_calls:[{type:'function',id,function:{name:'weather',arguments:'{}'}}]},
     {role:'tool',name:'weather',tool_call_id:id,content:'回执 ' + id}
   ]),user];
+const missing=[charter,user,{role:'assistant',tool_calls:[{type:'function',id:'station-context',
+  function:{name:'context',arguments:'{"query":"时刻表"}'}}]},
+  {role:'tool',tool_call_id:'station-context',content:'Error: No tool with the name "context" has been registered.'},sys('附注')];
 const cases = [
+  {name:'未注册查询只剔除失败记录',messages:missing,restore:true,standard:true},
+  {name:'发包前加入查询工具保留原生历史',messages:missing,late:d=>{d.tools=[plugin('context')];}},
+  {name:'发包前撤销查询工具恢复本轮',messages:missing,extra:{tools:[plugin('context')]},late:d=>{delete d.tools;},restore:true,standard:true},
+  {name:'发包前撤销旧函数恢复本轮',messages:missing,extra:{functions:[{name:'context'}]},late:d=>{delete d.functions;},restore:true,standard:true},
+  {name:'发包前撤销额外连接工具恢复本轮',messages:missing,extra:{additional_parameters:{include_body:'tools: [{name: context}]'}},late:d=>{delete d.additional_parameters;},restore:true,standard:true},
+
   {name: '普通生成', messages: ordinary, standard: true},
   {name: '仅系统开场', type: 'regenerate', messages: [charter, sys('开始')], opening: true},
   {name: '有用户重生成', type: 'regenerate', messages: ordinary, standard: true},
@@ -78,17 +87,17 @@ const cases = [
   {name: '成员署名与附件同名资料工具', groupId:42, messages:[charter,
     {...player('甲发言'),name:'Member_A'}, {...assistant('乙发言'),name:'Member_B'},
     {...player([{type:'text',text:'附图说明'},{type:'image_url',image_url:{url:'data:image/png;base64,Aw=='}}]),name:'Member_C'}
-  ], extra:{tools:[plugin('context'),clock]}},
-  {name: '插件占用两个资料工具名', extra:{tools:[plugin('context'),plugin('hemini_context')]}, alias:'hemini_context_2'},
+  ], extra:{tools:[plugin('hemini_scene'),clock]}},
+  {name: '插件占用两个资料工具名', extra:{tools:[plugin('hemini_scene'),plugin('hemini_scene_1')]}, alias:'hemini_scene_2'},
   {name: '已有工具历史', messages:history, extra:{tools:[weather]}},
-  {name: '宿主注册了同名工具', registered:[{name:own},{name:'context'}], standard:true},
+  {name: '宿主注册了同名工具', registered:[{name:own},{name:'hemini_scene'}], standard:true},
   {name: '同名正文工具', extra:{tools:[plugin(own)]}, standard:true},
   {name: '插件工具中夹有同名正文工具', extra:{tools:[clock,plugin(own),weather]}, standard:true},
   {name: '带同名工具的历史', messages:history.map(m=>m.role==='assistant'
-    ? {...m,tool_calls:[{type:'function', id:'test-weather', function:{name:'context',arguments:'{"city":"测试"}'}}]}
-    : m.role==='tool' ? {...m,name:'context'} : m), extra:{tools:[weather,plugin('context'),clock]}},
-  {name: '同名资料工具', extra:{tools:[plugin('context')]}},
-  {name: '发包前加入同名资料工具', late:d=>{d.tools=[plugin('context')];}},
+    ? {...m,tool_calls:[{type:'function', id:'test-weather', function:{name:'hemini_scene',arguments:'{"city":"测试"}'}}]}
+    : m.role==='tool' ? {...m,name:'hemini_scene'} : m), extra:{tools:[weather,plugin('hemini_scene'),clock]}},
+  {name: '同名资料工具', extra:{tools:[plugin('hemini_scene')]}},
+  {name: '发包前加入同名资料工具', late:d=>{d.tools=[plugin('hemini_scene')];}},
   {name: '初始禁选', extra:{tool_choice:'none'}, standard:true},
   {name: '发包前禁选', late:d=>{d.tool_choice='none';}, standard:true},
   {name: '插件已指定工具', extra:{tools:[clock,weather], tool_choice:{type:'function',function:{name:'clock'}}}, standard:true},
@@ -138,7 +147,7 @@ function assertLayers(messages, originals, contextName) {
     if (result.m.name) assert.equal(result.m.name, contextName);
     contexts.push(JSON.parse(call.function.arguments).query);
   }
-  assert.equal(contexts[0], 'init_world', '缺少本轮资料初始化');
+  assert.equal(contexts[0], 'opening', '缺少本轮资料初始化');
   assert.equal(contexts.at(-1), 'sync', '缺少本轮资料同步');
   assert.ok(!previous.has(messages.at(-1).tool_call_id), '不能复用历史工具编号');
 
@@ -168,7 +177,7 @@ function assertLayers(messages, originals, contextName) {
 
 async function verify({
   messages = ordinary, type = 'normal', opening, injected, standard, real, groupId, alias, extra = {}, late,
-  registered = [], trusted = true, automatic = false, mixed = false, disabled = false
+  restore = false, registered = [], trusted = true, automatic = false, mixed = false, disabled = false
 }, stream) {
   const requireBody = !disabled && ['normal','swipe','regenerate','continue'].includes(type);
   const packets = [], cleanupFns = [];
@@ -215,9 +224,14 @@ async function verify({
     const ids = peers.map(t => t.function.name);
     assert.equal(packet.tools?.filter(t => t.function?.name === own).length, 1, c.reason || '缺少正文工具');
     assert.deepEqual(packet.tools.slice(0, peers.length), peers, '插件工具定义或顺序发生变化');
-    const contextName = alias || (ids.includes('context') ? 'hemini_context' : 'context');
+    const contextName = alias || (ids.includes('hemini_scene') ? 'hemini_scene_1' : 'hemini_scene');
     assert.deepEqual(packet.tools.map(t => t.function.name), [...ids, own, contextName]);
-    assertLayers(packet.messages, data.messages, contextName);
+    if (restore) {
+      assert.equal(packet.messages.some(m=>m.tool_call_id==='station-context'),false);
+      assert(!JSON.stringify(packet.messages).includes('has been registered.'));
+      assert.equal(JSON.stringify(packet.messages).split(user.content).length,2);
+    }
+    assertLayers(packet.messages, restore ? ordinary : data.messages, contextName);
     assert.deepEqual(packet.tool_choice, peers.length ? 'required' : {type:'function', function:{name:own}});
     assert.deepEqual(packet.toolConfig?.functionCallingConfig, {mode:'ANY', allowedFunctionNames:[...ids,own]});
     if (data.toolConfig?.retrievalConfig)
@@ -229,10 +243,10 @@ async function verify({
     if (standard) {
       assert.ok(packet.tools.some(t => t.function?.name === contextName));
       const last = packet.messages.at(-1);
-      assert.equal(last.tool_call_id, 'call_sync_final');
+      assert.equal(last.tool_call_id, 'hm_scene_turn');
       const sync = JSON.parse(last.content);
       assert.equal(sync.user_input, user.content);
-      const init = packet.messages.find(m => m.tool_call_id === 'call_init_context_00')?.content || '';
+      const init = packet.messages.find(m => m.tool_call_id === 'hm_scene_start')?.content || '';
       for (const m of messages.filter(m => m.role === 'system')) assert.ok(init.includes(m.content), '系统消息丢失');
       if (injected) {
         assert.ok(init.includes(note.content) || sync.live_directives?.includes(note.content), '第 18 条必须完整保留');

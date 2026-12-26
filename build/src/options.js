@@ -7,7 +7,9 @@ function mountHeminiOptions(source, raw, live) {
   const kinds = ['稳妥', '博弈', '大胆'];
   const clean = value => value.replace(/\x60{3}(?:html)?|~{3}/gi, '')
     .replace(/<br\s*\/?>/gi, ' ').replace(/<[^<>]*>/g, '').replace(/\s+/g, ' ').trim();
-  const block = [...raw.matchAll(/<options(?=[\s>])[^<>]*>([\s\S]*?)<\/options\s*>/gi)].at(-1)?.[1];
+  // 只取真正的行动选项，卡片脚本里的模板不能覆盖同楼的可见选项。
+  const choices = raw.replace(/<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi, '');
+  const block = [...choices.matchAll(/<options(?=[\s>])[^<>]*>([\s\S]*?)<\/options\s*>/gi)].at(-1)?.[1];
   if (!block || block.length > 16384 || /<(?:script|style|iframe|object|embed|svg|img|audio|video)(?=[\s/>])/i.test(block)) return;
   let items = [...block.matchAll(/<option(?=[\s>])[^<>]*>([\s\S]*?)<\/option\s*>/gi)].map(m => clean(m[1])).filter(Boolean);
   if (!items.length) items = block.split(/\r?\n/).map(s => clean(s).replace(/^(?:[-•·]|\d+[.)、．])\s*/, '')).filter(Boolean);

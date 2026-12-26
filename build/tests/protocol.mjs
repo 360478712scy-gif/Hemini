@@ -233,6 +233,24 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     const story=testOld(block);
     check(story.includes('站长在招手') && story.includes('车速') && story.includes('八十公里') && story.includes('JSONPatch') &&
       !/计算过程|StatusPlaceHolderImpl|window\.train|color:red|<clock>/.test(story), '旧面板只留可见文字，缺当前快照时保留原始变量操作');
+    const screen=source=>'\x60\x60\x60html\n<html><head><style>.scene{color:red}</style></head><body><div id="line"></div>'+
+      '<button>继续</button>'+source+'<script>document.querySelector("button").onclick=()=>parent.click()</script></body></html>\n\x60\x60\x60';
+    const gal=screen('<script type="application/json" id="state">{"line":"车已经到站了。","image":"data:image/png;base64,xxxx"}</script>'+
+      '<script>document.getElementById("line").textContent=JSON.parse(document.getElementById("state").textContent).line;</script>');
+    for (const [label,read] of [['旧楼',testOld],['归档',s=>se.storyText(s)]]) {
+      const compact=read(gal);
+      check(compact.includes('车已经到站了。') && compact.includes('继续') &&
+        !/script|style|color:red|onclick|querySelector|image|JSON\.parse/.test(compact),label+'保留动态面板的台词，清除脚本和图片');
+      const js=screen("<script>const lines=['没赶上末班车。',{speaker:'叶子',text:'还有渡轮。'}];"+
+        "/* line='注释' */const url='图片地址';view.innerText='别等了。';</script>");
+      const inline=read(js);
+      check(['没赶上末班车。','叶子','还有渡轮。','别等了。'].every(x=>inline.includes(x)) && !/注释|图片地址|onclick|const /.test(inline),
+        label+'保留数组、对象和直接写入画面的台词');
+    }
+    const shared=screen('<p>雨停了。</p><script>const scene={speaker:"雨",line:"雨停了。"};</script>');
+    check(testOld(shared).includes('\n雨\n') && testOld(shared).split('雨停了。').length===2,
+      '静态文字与脚本台词重复时只留一次，同名片段不能误删说话人');
+    check(se.storyText(gal,true)===gal,'玩家消息里的动态网页保持原样');
     const snapshot='<status_current_variables>{"train":80}</status_current_variables>';
     const withState=value=>{
       const list=oldRows();
@@ -908,7 +926,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         wrongType: r => { r.data.type = 'swipe'; },
         quiet: r => { r.data.type = 'quiet'; },
         schema: r => { r.data.json_schema = {name:'mvu_json_patch'}; },
-        conflictingTool: r => { r.data.tools = [{type:'function',function:{name:'soliumbra_reply'}}]; },
+        conflictingTool: r => { r.data.tools = [{type:'function',function:{name:'hemini_reply'}}]; },
         variableTool: r => { r.data.tools = [{type:'function',function:{name:'mvu_VariableUpdate'}}]; },
         malformedTools: r => { r.data.tools = {}; },
         noTools: r => { r.data.tool_choice = 'none'; },
@@ -1466,7 +1484,10 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       Object.assign(win, { Function, Response, Headers, fetch: async (url,init) => {
         if (url !== endpoint) throw Error('测试禁止外联');
         sent.push(JSON.parse(init.body));
-        return Response.json({ choices:[{ index:0, message:{role:'assistant',content:'模拟回包'}, finish_reason:'stop' }] });
+        // 单发断言使用真实的工具回执。仅返回普通文字的补发由 reply-guard 独立验证。
+        return Response.json({choices:[{index:0, message:{role:'assistant',content:null,tool_calls:[
+          {type:'function',id:'mock-reply',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:'模拟回包'})}}
+        ]},finish_reason:'tool_calls'}]});
       }});
       Object.assign(oai, { function_calling:true, chat_completion_source:'custom', squash_system_messages:false });
       ctx.canPerformToolCalls = () => true;

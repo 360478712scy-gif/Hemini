@@ -121,7 +121,7 @@ const summaryEngine = (() => {
   }
 
   function getCtx() {
-    try { return W.SillyTavern && typeof W.SillyTavern.getContext === 'function' ? W.SillyTavern.getContext() : null; }
+    try { return typeof W.SillyTavern?.getContext === 'function' ? W.SillyTavern.getContext() : null; }
     catch { return null; }
   }
 
@@ -176,7 +176,7 @@ const summaryEngine = (() => {
 
   function collectBatch(keepRecent) {
     const ctx = getCtx();
-    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     if (chat.length <= keepRecent + 1) return [];
     const visibleOld = [];
     const archived = new Set(getActiveVolumes(getStore(), chat.length).flatMap(v => v.hiddenIds || []));
@@ -409,7 +409,7 @@ const summaryEngine = (() => {
   function getBadge() {
     const cfg = readCfg();
     const ctx = getCtx();
-    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const store = getStore();
     const activeVols = getActiveVolumes(store, chat.length);
     const staleVols = getStaleFutureVolumes(store, chat.length);
@@ -1174,7 +1174,7 @@ const summaryEngine = (() => {
   async function summarizeNow(isAuto) {
     if (busy) return { ok: false, msg: '正在总结中，请稍候' };
     const ctx = getCtx();
-    const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const cfg = readCfg();
     if (!isHemini(ctx) || !ctx?.chatMetadata) return { ok: false, msg: '当前聊天未使用 Hemini 或没有可用档案' };
     validateSources();

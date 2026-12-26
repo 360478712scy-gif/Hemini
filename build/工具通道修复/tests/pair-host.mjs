@@ -43,7 +43,7 @@ export async function testPairs({ page, calls, generate, respond, inspect, error
   function unpack(d, count) {
     assert.equal(d.tools.length,1);
     assert.equal(d.tool_choice,'required');
-    assert.equal(d.tools[0].function.name,'soliumbra_reply');
+    assert.equal(d.tools[0].function.name,'hemini_reply');
     const seen=new Set(), ms=structuredClone(d.messages);
     for(let i=0;i<ms.length;i++){
       const m=ms[i];if(!m.tool_calls)continue;
@@ -52,9 +52,9 @@ export async function testPairs({ page, calls, generate, respond, inspect, error
       assert.equal(call.function.name,'hemini_history');assert.equal(next.name,call.function.name);
       assert(!seen.has(call.id));seen.add(call.id);assert.equal(next.tool_call_id,call.id);
       assert.equal(next.role,'tool');
-      const {game_content}=JSON.parse(call.function.arguments), {role,user_input}=JSON.parse(next.content);
+      const {reply_text}=JSON.parse(call.function.arguments), {role,user_input}=JSON.parse(next.content);
       assert.equal(role,'user');
-      ms[i]={role:'assistant',content:game_content};ms[++i]={role,content:user_input};
+      ms[i]={role:'assistant',content:reply_text};ms[++i]={role,content:user_input};
     }
     assert.equal(seen.size,count);
     return ms;

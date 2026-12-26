@@ -7,22 +7,22 @@ const cases = [
   {
     label: '普通开场',
     lines: ['晚班车进站时，站台的灯跳了一下。车窗里有张纸贴着，墨还没干。','我把纸条举到灯下，问他还认不认得这行字。'],
-    hashes: ['08da6057c06370295387767f6602e35d5b7b59cef3cbe90b096ba15be8c03e1f','f24dbf38e6ce2acf01a8564203bb6423769f25509d29021f0f5dccd92c7c7cb1'],
+    hashes: ['60d32f44bb21ec76c1eec6fd19a3dcef6375252b26f06d857d76abcf19552777','49dbda3e8df2781d77bff600f9d32b27657c1d8bd3c08cbc724181b7b171193d'],
   },
   {
     label: '人物关系',
     lines: ['许遥和宁霁是一对分别半年的成年恋人。雨刚停，许遥在门口收伞，宁霁过来接他。','我抱住他，轻轻吻了他一下，说我好想他。接着写两人当下的反应。'],
-    hashes: ['1c0d9d4db9432f79418c375e953b96a31da2210933c8c4c2329c7c7255c072de','a1e69bcbdb212722a088836f2c2444b259bd10b95c8ae26c712adb5c0ad9856b'],
+    hashes: ['91dd0bb8c6aa270de01a5de9744aa6a831709003c1b861c2ab798c3d899ec676','e9fea40eb13053b33875c4284dde9413d200e9c6418197b1712d69c761a5367a'],
   },
   {
     label: '多轮对话',
     lines: ['茶室楼下忽然有船靠岸。','我端起茶杯，等他往下讲。','他指向墙上的旧照片，说自己见过这张船票。','我把照片翻过来，问背面的日期是怎么回事。'],
-    hashes: ['7eb35b8cfeff94ec1386fd7bf642e53568a8c5df39131c0460981903a858eedd','166a1e32a9cb220ecbbfee5876be580850cae0efd0a861e8a6537a7e8cd5b1a2'],
+    hashes: ['06d70fd58e5fffd415cc2ad10839bb94344907bf808fd93584f58d2c232b7c00','629b5ddc665bdd131d70f2b9957b617476659ce34faf95cdc274cc870807a47b'],
   },
   {
     label: '归档保留状态', archived: true,
     lines: ['今夜在山间旅店。','登记房号。','他收起钥匙。','过了十分钟，门外响起脚步声。','门外传来两声敲击，随即安静下来。','我隔着门问了一声，是哪位。'],
-    hashes: ['fee9512f67f75a6f1a92f08295792b738badcc03f03f5d1ee051054cb535ba15','cf1c2ed9a67c3a7bbe68810ec615295fe02fdaf46c91d172a9910b2cedb1526f'],
+    hashes: ['ba3ef286e5399a5ac16d0372384c138ff4c1c5c9f2a6a7671fc8b1618f14e111','ed000603019d8f094ee65d73f3edf722a18424213a47888e9752126cc6730a2d'],
   },
 ];
 
@@ -70,17 +70,15 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages,tools,tool_choice,max_tokens,stream} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const packet = {model,messages,tools,tool_choice,max_tokens,stream,temperature:preset.temperature,top_p:preset.top_p};
-      // 锁定自定义范围的完整原文。还原这一段后，继续比对旧基线的所有其他字段。
+      // 锁定自定义范围的完整原文。同时校验 1.2.8 的完整请求。
       const exact = '<length_target>\n【单轮正文字数】\n' +
         '- 玩家设置的纯小说正文目标约 800 字，常规范围 600～1,000 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。\n' +
         '- 本轮写满 600 字再收束，临近 1,000 字在自然交互节点收笔。按当前节奏展开人物的动作、感受、环境变化与对话，关键选择留给玩家。\n</length_target>';
-      const previous = preset.prompts.find(p=>p.identifier==='hemini_word_count_2000').content
-        .replaceAll('2,000','800').replaceAll('1,700','600').replaceAll('2,400','1,000');
       const encoded = text=>JSON.stringify(text).slice(1,-1);
       const sent = JSON.stringify(packet), parts = sent.split(encoded(exact));
       check(parts.length===2 && !sent.includes('篇幅可自然低于下限'), label+' '+model+' 自定义字数下限仍有约束');
-      const actual = createHash('sha256').update(parts.join(encoded(previous))).digest('hex');
-      check(actual===hashes[i],label+' '+model+' 与已发布的请求一致，实际指纹 '+actual);
+      const actual = createHash('sha256').update(sent).digest('hex');
+      check(actual===hashes[i],label+' '+model+' 与 1.2.8 的工具请求一致，实际指纹 '+actual);
     }
     // 深度条目也占历史编号。开场已由酒馆精简，第二楼再由 Hemini 清理一次。
     // 两次处理产生不同对象，必须连着走完发送前的所有步骤才能验证其来源。
@@ -118,7 +116,7 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
       const restored = [];
       for (let i=1;i<wire.length;i+=2) {
         const args = JSON.parse(wire[i].tool_calls[0].function.arguments), result = JSON.parse(wire[i+1].content);
-        for (const text of [args.game_content,result.opening?.game_content,result.game_content,result.user_input])
+        for (const text of [args.reply_text,result.opening?.reply_text,result.reply_text,result.user_input])
           if (text!==undefined) restored.push(text);
       }
       check(JSON.stringify(restored)===JSON.stringify(expected) && !JSON.stringify(wire).includes('站台甲') &&
@@ -161,16 +159,16 @@ export async function checkLayeredRequests({ctx, oai, reset, prepare, ai, user, 
       if (mode==='后改') check(report?.trusted===false,label+' 更新后的副本不借用旧的消息来源');
       const actual=send ? await send(data) : JSON.parse(JSON.stringify(data));
       const names=actual.tools?.map(t=>t.function?.name);
-      check(JSON.stringify(names)===JSON.stringify([...(mode==='共用工具'?['weather']:[]),'soliumbra_reply','context']) &&
+      check(JSON.stringify(names)===JSON.stringify([...(mode==='共用工具'?['weather']:[]),'hemini_reply','hemini_scene']) &&
         actual.tool_choice==='required' && actual.stream===stream,label+' 保留插件和正文工具、必选策略与流式参数');
-      const ms=actual.messages, init=ms.find(m=>m.tool_call_id==='call_init_context_00'), tail=ms.at(-1);
+      const ms=actual.messages, init=ms.find(m=>m.tool_call_id==='hm_scene_start'), tail=ms.at(-1);
       const calls=ms.flatMap((m,i)=>m.tool_calls?.map(t=>[t,ms[i+1]])||[]);
       check(calls.length>=2 && calls.every(([call,response])=>response?.role==='tool' && response.tool_call_id===call.id) &&
-        init?.content.includes(mode==='后改'?'站台设定乙':'站台设定甲') && tail?.tool_call_id==='call_sync_final',
+        init?.content.includes(mode==='后改'?'站台设定乙':'站台设定甲') && tail?.tool_call_id==='hm_scene_turn',
         label+' 初始资料和最终同步齐全，每个工具调用与回执配对');
-      const sync=tail?.tool_call_id==='call_sync_final' ? JSON.parse(tail.content) : null;
-      const past=calls.filter(([call])=>call.function.name==='soliumbra_reply')
-        .map(([call,reply])=>[JSON.parse(call.function.arguments).game_content,JSON.parse(reply.content).user_input]);
+      const sync=tail?.tool_call_id==='hm_scene_turn' ? JSON.parse(tail.content) : null;
+      const past=calls.filter(([call])=>call.function.name==='hemini_reply')
+        .map(([call,reply])=>[JSON.parse(call.function.arguments).reply_text,JSON.parse(reply.content).user_input]);
       check(sync && (opening||prefill ? !Object.hasOwn(sync,'user_input') : sync.user_input===ctx.chat[1].mes) &&
         JSON.stringify(past)===JSON.stringify([[ctx.chat[0].mes,prefill?ctx.chat[1].mes:''],...(prefill?[[ctx.chat[2].mes,'']]:[])]),
         label+' 逐条还原历史，末尾没有玩家发言时不冒用旧输入');

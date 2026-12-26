@@ -74,7 +74,7 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
     assert.ok(owner===turn,'发包时丢失本轮归属');
     assert.equal(packets.length,mergeRetry ? 2 : 1);
     const packet = packets[0], tail = packet.messages.at(-1);
-    assert.equal(tail.tool_call_id,'call_sync_final');
+    assert.equal(tail.tool_call_id,'hm_scene_turn');
     assert.equal(JSON.parse(tail.content).user_input,input);
     assert.equal(packet.tool_choice,'required');
     if (mergeRetry) {
@@ -84,8 +84,8 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
       assert.deepEqual(packets[1].messages.slice(0,2),packet.messages.slice(0,2));
     }
     if (withWorld) {
-      if (toolContext) assert(packet.messages.some(m=>m.tool_call_id==='call_context_1' && m.content===world));
-      else assert.equal(JSON.parse(tail.content).live_world_state,world);
+      if (toolContext) assert(packet.messages.some(m=>m.tool_call_id==='hm_world_1' && m.content===world));
+      else assert.equal(JSON.parse(tail.content).scene_updates,world);
     }
     return packet;
   } finally {
@@ -97,10 +97,10 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
 // 先核对原始字节，再规范化自带引导句和状态说明的空白，核对其余字段。
 function compare(on,off,changedHead,changedTail) {
   const [header, intro] = on.messages, tail = on.messages.at(-1);
-  assert.deepEqual(header,{role:'system',content:'SPECIAL INSTRUCTION: think silently if needed. EFFORT LEVEL: 0.'});
-  assert.equal(off.messages[1].content,'请读取 `context` 中的世界设定与创作细则并开始互动游戏。');
+  assert.deepEqual(header,{role:'system',content:'Hemini 互动叙事。场景资料与本轮输入分开提供，按当前对话的格式交付回复。'});
+  assert.equal(off.messages[1].content,'从 `hemini_scene` 取得初始资料，按设定接续当前场景。');
   assert.equal(intro.content !== off.messages[1].content,changedHead);
-  assert.match(intro.content,/^请读取[ \n]`context`[ \n]中的世界设定与创作细则\n?并开始互动游戏。$/);
+  assert.match(intro.content,/^从[ \n]`hemini_scene`[ \n]取得初始资料，\n?按设定接续当前场景。$/);
   intro.content = off.messages[1].content;
   const body = JSON.parse(tail.content), original = JSON.parse(off.messages.at(-1).content);
   assert.equal(body.status !== original.status,changedTail);

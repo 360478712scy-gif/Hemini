@@ -8,8 +8,8 @@ export async function testErrorLog({ page, errors, shots }) {
   let plan = [], sent = [];
   const rows = list => list.map(x => 'data: ' + (typeof x === 'string' ? x : JSON.stringify(x)) + '\n\n').join('');
   const plain = (text, end = 'stop') => rows([...text.match(/[\s\S]{1,8}/g) || []].map(content => ({ choices: [{ index: 0, delta: { content } }] }))) + (end ? rows([{ choices: [{ index: 0, delta: {}, finish_reason: end }], usage: { prompt_tokens: 900, completion_tokens: 30 } }, '[DONE]']) : '');
-  const tool = text => rows([{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'soliumbra_reply', arguments: '' } }] } }] },
-    ...JSON.stringify({ game_content: text }).match(/[\s\S]{1,8}/g).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']);
+  const tool = text => rows([{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'hemini_reply', arguments: '' } }] } }] },
+    ...JSON.stringify({ reply_text: text }).match(/[\s\S]{1,8}/g).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']);
   await page.route('**/api/backends/chat-completions/generate', async route => {
     const d = route.request().postDataJSON(), step = plan[Math.min(sent.length, plan.length - 1)];
     sent.push(d);

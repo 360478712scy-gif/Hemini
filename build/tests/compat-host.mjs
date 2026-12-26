@@ -49,7 +49,7 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
   await panel.locator('[data-act=close]').first().click();
   await page.waitForTimeout(380);
   console.log('工具调用和防路由默认开启，独立开关已验证');
-  const model='market/anko的/gemini-4-helium', own='soliumbra_reply';
+  const model='market/anko的/gemini-4-helium', own='hemini_reply';
   const foreign='fixture_weather', text='车门已经打开。';
   const names=b=>(b.tools||[]).map(t=>t.function.name);
   const fn=(index,name,args)=>({id:'demo_'+index,type:'function',index,function:{name,arguments:JSON.stringify(args)}});
@@ -60,7 +60,7 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
     const frame=(delta,end=null)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason:end}]})+'\n\n';
     return frame(message)+frame({},finish_reason)+'data: [DONE]\n\n';
   };
-  const normal=d=>names(d).includes(own)?answer(d,[fn(0,own,{game_content:text})]):answer(d,[],text);
+  const normal=d=>names(d).includes(own)?answer(d,[fn(0,own,{reply_text:text})]):answer(d,[],text);
   respond(normal);
   await page.evaluate(({endpoint,model})=>{
     const c=SillyTavern.getContext(),p=window.__heminiPanelRuntime.getProtocol();
@@ -76,7 +76,7 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
       if (k==='none') d.tool_choice='none';
       if (k==='named') d.tool_choice={type:'function',function:{name:'fixture_weather'}};
       if (k==='collision'||k==='mvu') {
-        d.tools=[{type:'function',function:{name:k==='mvu'?'mvu_VariableUpdate':'context',parameters:{type:'object',properties:{}}}}];
+        d.tools=[{type:'function',function:{name:k==='mvu'?'mvu_VariableUpdate':'hemini_scene',parameters:{type:'object',properties:{}}}}];
         d.tool_choice='auto';
       }
     });
@@ -100,14 +100,14 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
   for (const [k,stream,post] of [['normal',true],['missing',true,'semi_tools'],['missing',false],['clone',true],['clone',false],
     ['empty',false],['auto',true],['both',true],['normal',false,'strict_tools'],['off',false],['off',true],['normal',true,'merge'],['normal',true,'semi'],['normal',false,'strict']]) {
     const {b,c}=await check(k,stream,post);
-    assert.deepEqual(names(b),[own,'context'],k);
+    assert.deepEqual(names(b),[own,'hemini_scene'],k);
     assert.deepEqual(b.tool_choice,{type:'function',function:{name:own}});
     assert(c.sent && c.compat && c.path==='tool' && c.frames>0,k);
   }
   for (const [k,stream,post] of [['none',true],['mvu',true],['collision',false]]) {
     const {b,c}=await check(k,stream,post,true);
-    const peers=k==='mvu'?['mvu_VariableUpdate']:k==='collision'?['context']:[];
-    assert.deepEqual(names(b),[...peers,own,k==='collision'?'hemini_context':'context'],k);
+    const peers=k==='mvu'?['mvu_VariableUpdate']:k==='collision'?['hemini_scene']:[];
+    assert.deepEqual(names(b),[...peers,own,k==='collision'?'hemini_scene_1':'hemini_scene'],k);
     assert.deepEqual(b.tool_choice,peers.length?'required':{type:'function',function:{name:own}},k);
     assert(c.sent && c.compat && c.path==='tool' && c.frames>0,k);
     assert.equal(!!c.shared,!!peers.length,k);
@@ -122,7 +122,7 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
   for (const [k,stream,share] of [['offShare',true,false],['named',false,true],['share',true,true],['share',false,true]]) {
     const {b,c}=await check(k,stream,'',share);
     const enabled=k!=='offShare';
-    assert.deepEqual(names(b),enabled?[foreign,own,'context']:[foreign],k);
+    assert.deepEqual(names(b),enabled?[foreign,own,'hemini_scene']:[foreign],k);
     assert.equal(!!c.shared,enabled);
     assert.equal(b.tools[0].function.parameters.properties.city.type,'string');
     assert.deepEqual(b.tool_choice,enabled?'required':'auto');
@@ -137,7 +137,7 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
     });
     const n=packets.length;
     respond(d=>{
-      const tools=mixed?[fn(0,own,{game_content:text})]:[];
+      const tools=mixed?[fn(0,own,{reply_text:text})]:[];
       tools.push(fn(tools.length,foreign,{city:'上海'}));
       return packets.length===n+1 ? answer(d,tools) : answer(d,[],'天气结果。');
     });
@@ -154,10 +154,10 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
     assert.equal(result.final,'天气结果。');
     assert.equal(result.stories,mixed?1:0);
     assert.equal(packets.length,n+2);
-    assert.deepEqual(names(packets[n].body),[foreign,own,'context']);
+    assert.deepEqual(names(packets[n].body),[foreign,own,'hemini_scene']);
     const follow=packets[n+1].body;
     // 分层续轮同时有上下文、历史及真实插件回执。逐项匹配，不将历史计作插件执行。
-    assert.deepEqual(names(follow),[foreign,own,'context']);
+    assert.deepEqual(names(follow),[foreign,own,'hemini_scene']);
     assert.equal(follow.tool_choice,'required');
     const calls=follow.messages.flatMap(m=>m.tool_calls || []);
     const results=follow.messages.filter(m=>m.role==='tool');

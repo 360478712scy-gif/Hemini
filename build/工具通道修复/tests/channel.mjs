@@ -53,12 +53,12 @@ for (const [seq,ok] of [['C',false],['SC',false],['ASSC',false],['AC',false],['U
   const messages=[...seq].map(ch=>ch==='C'?{role:'assistant',tool_calls:[{}]}:{role:{A:'assistant',S:'system',U:'user',T:'tool'}[ch]});
   assert.equal(valid(messages),ok,seq);
 }
-const tool = 'soliumbra_reply';
+const tool = 'hemini_reply';
 const body = '他说：“在这儿。”\n换行 \\ " 划线 / 😀 🌧️\r\n\t\b\f\u0001还有引号"}]，结尾。';
-const nested = {think_nya: '内部字段 "game_content": "忽略"', extra: [1,null,{game_content:'忽略'}], ok:true, game_content:body, tail:2};
+const nested = {turn_note: '内部字段 "reply_text": "忽略"', extra: [1,null,{reply_text:'忽略'}], ok:true, reply_text:body, tail:2};
 const texts = [
-  JSON.stringify(nested), JSON.stringify(nested,null,2), JSON.stringify({game_content:body}).replace('😀','\\ud83d\\ude00'),
-  ' { "game\\u005fcontent" : ' + JSON.stringify(body).replace('/','\\/') + ', "game_content_more":false } ',
+  JSON.stringify(nested), JSON.stringify(nested,null,2), JSON.stringify({reply_text:body}).replace('😀','\\ud83d\\ude00'),
+  ' { "reply\\u005ftext" : ' + JSON.stringify(body).replace('/','\\/') + ', "reply_text_more":false } ',
 ];
 let splitCount = 0;
 for (const raw of texts) {
@@ -73,18 +73,18 @@ for (const raw of texts) {
   }
 }
 for (const [bad,expected] of [
-  ['"game_content":"缺左括号"',''], ['{"other":{"game_content":"忽略"}}',''], ['{"game_content":null}',''],
-  ['{"game_content":[]}',''], ['{"game_content":{"game_content":"嵌套"}}',''], ['{"game_content":"好\\u123','好'],
-  ['{"game_content":"缺\\x','缺\\x'], ['{"game_content":"截断","tail":','截断'], ['{"game_content":""}',''],
-  ['{"game_content":"\\ud800"}',''],['{"game_content":"\\ud800',''],['{"game_content":"末尾\\','末尾'],
-  ['{"game_content":"前","game_content":"后"}','前'], [{game_content:5},''], [Object.create({game_content:'继承'}),''],
+  ['"reply_text":"缺左括号"',''], ['{"other":{"reply_text":"忽略"}}',''], ['{"reply_text":null}',''],
+  ['{"reply_text":[]}',''], ['{"reply_text":{"reply_text":"嵌套"}}',''], ['{"reply_text":"好\\u123','好'],
+  ['{"reply_text":"缺\\x','缺\\x'], ['{"reply_text":"截断","tail":','截断'], ['{"reply_text":""}',''],
+  ['{"reply_text":"\\ud800"}',''],['{"reply_text":"\\ud800',''],['{"reply_text":"末尾\\','末尾'],
+  ['{"reply_text":"前","reply_text":"后"}','前'], [{reply_text:5},''], [Object.create({reply_text:'继承'}),''],
 ]) {
   const scan=reader();
   assert.equal(scan.read(bad),expected);
   assert.equal(scan.read(bad),expected);
   assert.equal(scan.complete(),false);
 }
-// 只有 game_content 自身可以修复。分隔符跨帧、引号后的逗号、引号嵌在 HTML 中都要保住尾段。
+// 只有 reply_text 自身可以修复。分隔符跨帧、引号后的逗号、引号嵌在 HTML 中都要保住尾段。
 for (const [inner, expected] of [
   ['他说"请上车"终点。','他说"请上车"终点。'],
   ['看板写着"甲", "乙" 和 "丙"。','看板写着"甲", "乙" 和 "丙"。'],
@@ -95,8 +95,8 @@ for (const [inner, expected] of [
   ['\\u9a6c\\uZZ\\"路"\\ud83d\\ude00尾','马\\uZZ"路"😀尾'],
   ['\\u12','\\u12'], ['他说"到站了"','他说"到站了"'],
 ]) {
-  for (const end of [' }',' ,\n "next\\\"key" : {"game_content":"旁支"} }']) {
-    const raw = '{"info":{"game_content":"前置"},"game_content":"' + inner + '"' + end;
+  for (const end of [' }',' ,\n "next\\\"key" : {"reply_text":"旁支"} }']) {
+    const raw = '{"info":{"reply_text":"前置"},"reply_text":"' + inner + '"' + end;
     for (let i=0;i<=raw.length;i++) {
       const scan=reader(), prefix=scan.read(raw.slice(0,i));
       assert(expected.startsWith(prefix));
@@ -110,17 +110,17 @@ for (const [inner, expected] of [
     assert(scan.complete());
   }
 }
-for (const raw of ['{"game_content":"曾说"好"\\z","other":','{"game_content":"曾说"好"\\z","other":"\\z"}',
-  '{"game_content":"曾说"好"\\z","game_content":"其他"}']) {
+for (const raw of ['{"reply_text":"曾说"好"\\z","other":','{"reply_text":"曾说"好"\\z","other":"\\z"}',
+  '{"reply_text":"曾说"好"\\z","reply_text":"其他"}']) {
   const scan=reader();
   assert.equal(scan.read(raw),'曾说"好"\\z');
   assert(!scan.complete());
 }
 // 回包丢了字段间的逗号。不能把后面的参数当作对白，也不能把损坏的外层判为完整。
 for (const sep of ['',' ', '\r\n  ']) {
-  for (const name of ['other','think_nya','额外字段']) {
+  for (const name of ['other','turn_note','额外字段']) {
     const story = '车门关闭。';
-    const raw = '{"game_content":"'+story+'"'+sep+'"'+name+'":"旁支"}';
+    const raw = '{"reply_text":"'+story+'"'+sep+'"'+name+'":"旁支"}';
     const scan=reader();
     for(let j=0;j<=raw.length;j++) {
       assert(story.startsWith(scan.read(raw.slice(0,j))), '不可显示旁支字段');
@@ -131,7 +131,7 @@ for (const sep of ['',' ', '\r\n  ']) {
   }
 }
 const long = '风吹进了窗户。\n'.repeat(9200);
-const rawLong = JSON.stringify({game_content:long});
+const rawLong = JSON.stringify({reply_text:long});
 const longReader=reader();
 for(let i=1;i<rawLong.length;i+=17) longReader.read(rawLong.slice(0,i));
 assert.equal(longReader.read(rawLong),long);
@@ -222,8 +222,8 @@ for (const type of ['normal','swipe','regenerate']){
     const call=data.messages[i].tool_calls[0], result=data.messages[i+1];
     assert.equal(call.id,result.tool_call_id);
     assert.equal(call.function.name,'hemini_history');assert.equal(result.name,call.function.name);
-    assert.equal(data.tools[0].function.name,'soliumbra_reply');
-    assert.equal(JSON.parse(call.function.arguments).game_content,before[i].content);
+    assert.equal(data.tools[0].function.name,'hemini_reply');
+    assert.equal(JSON.parse(call.function.arguments).reply_text,before[i].content);
     assert.deepEqual(JSON.parse(result.content),{role:'user',user_input:before[i+1].content});
   }
   assert.notEqual(data.messages[3].tool_calls[0].id,data.messages[5].tool_calls[0].id);
@@ -259,7 +259,7 @@ for(const mutate of avoidPair){
   x.attach();
   assert(!x.turn.report.channel.pairs);
   assert.equal(x.data.messages,before);
-  assert.equal(x.data.tools[0].function.name,'soliumbra_reply');
+  assert.equal(x.data.tools[0].function.name,'hemini_reply');
 }
 console.log('对话配对三种生成方式、历史脱敏、插入深度、预览和',avoidPair.length,'种原样回退通过。');
 // 同一轮世界书在 PROMPT_READY 和 SETTINGS_READY 间经模板展开，原来的对象身份不变。
@@ -292,10 +292,10 @@ for (const type of ['normal','regenerate','swipe']) {
   assert(x.snap.toolContext && x.snap.toolBody);
   assert.equal(data.tools.length,2);
   assert.equal(data.tool_choice.function.name,tool);
-  assert.equal(data.tools[1].function.name,'context');
+  assert.equal(data.tools[1].function.name,'hemini_scene');
   assert.equal(data.messages.length,base.length+1);
   assert.equal(data.messages[6],input);
-  assert.equal(data.messages[7].tool_calls[0].function.name,'context');
+  assert.equal(data.messages[7].tool_calls[0].function.name,'hemini_scene');
   assert.equal(data.messages[8].tool_call_id,data.messages[7].tool_calls[0].id);
   assert.equal(data.messages[8].role,'tool');assert.equal(data.messages[8].content,source.content);
   assert.equal(turn.report.channel.sources,1);
@@ -305,7 +305,7 @@ for (const type of ['normal','regenerate','swipe']) {
   assert(base.every((m,i)=>i===7||data.messages[i+(i>7?1:0)]===m));
   assert.deepEqual(base,copy);
   stream.generator=async function*(){
-    yield {text:'',toolCalls:[[{index:0,function:{name:tool,arguments:'{"game_content":"这边请。"}'}}]]};
+    yield {text:'',toolCalls:[[{index:0,function:{name:tool,arguments:'{"reply_text":"这边请。"}'}}]]};
   };
   assert.equal((await stream.generate(17)).at(-1).text,'这边请。');
   assert.equal(turn.report.channel.path,'tool');
@@ -319,7 +319,7 @@ const worldSkip=[
   x=>x.a.role='assistant',x=>x.a.text='被替换',x=>x.b.id='chatHistory-4',x=>x.b.role='system',
   x=>x.b.text+='额外来源',x=>x.source.name='外部',x=>x.source.content=x.input.content,
   x=>x.source.content='未展开 <%=',x=>x.source.content='  ', x=>x.source.content='data:image/png;base64,XYZ',
-  x=>x.source.meta={},x=>x.ctx.ToolManager.tools.push({name:'context'}),
+  x=>x.source.meta={},x=>x.ctx.ToolManager.tools.push({name:'hemini_scene'}),
   x=>x.data.messages.splice(7,0,{role:'user',content:'第二句玩家发言'}),
   x=>x.data.messages.splice(7,0,{role:'system',content:'另一条系统规则'}),
   x=>x.data.messages.push({role:'user',content:'另一项注入'}),
@@ -349,7 +349,7 @@ console.log('世界书与玩家发言分离通过，保留首条开场、旧楼�
 {
   const old=fixture();
   W.__heminiToolChannelRuntime={handler(){},dispose(){assert.fail('不应擅自卸载别人的工具');}};
-  const fn={name:tool,parameters:{properties:{game_content:{type:'string'},think_nya:{type:'string'}}}};
+  const fn={name:tool,parameters:{properties:{reply_text:{type:'string'},turn_note:{type:'string'}}}};
   assert(!channel.legacyActive(old.ctx));
   old.ctx.ToolManager.tools.push({toFunctionOpenAI:()=>({function:fn})});
   assert(channel.legacyActive(old.ctx));
@@ -366,8 +366,8 @@ async function run(frames,{type='normal',late,throws=false}={}) {
   x.attach(); x.attach();
   assert.equal(data.tools.length,1);
   assert.equal(data.tools[0].function.name,tool);
-  assert.equal(JSON.stringify(data.tools[0].function.parameters.required),'["game_content"]');
-  assert.equal(JSON.stringify(Object.keys(data.tools[0].function.parameters.properties)),'["game_content"]');
+  assert.equal(JSON.stringify(data.tools[0].function.parameters.required),'["reply_text"]');
+  assert.equal(JSON.stringify(Object.keys(data.tools[0].function.parameters.properties)),'["reply_text"]');
   assert.equal(data.tool_choice,'required');
   const {tools,tool_choice,...rest}=data;
   assert.deepEqual(rest,before);
@@ -397,11 +397,11 @@ for (const args of [nested,texts[1]]) {
   assert.equal((await run([frame([call(args)],body)])).last.text,body);
   assert.equal((await run([frame([call(args)],'前言')])).last.text,'前言\n'+body);
 }
-const partial=await run([frame([call('{"game_content":"截断\\')])]);
+const partial=await run([frame([call('{"reply_text":"截断\\')])]);
 assert.equal(partial.last.text,'截断');assert(partial.turn.result.failed);
 const extra=await run([frame([call(nested),call(nested,'next'),call(nested,'other','unrequested')])]);
 assert.equal(extra.last.text,body);assert.equal(extra.last.toolCalls.length,0);
-const redirected=await run([frame([call('{"game_content":"前')]),frame([call(nested,'changed')])]);
+const redirected=await run([frame([call('{"reply_text":"前')]),frame([call(nested,'changed')])]);
 assert.equal(redirected.last.text,'前');assert(redirected.turn.result.failed);
 const textOnly=await run([frame([],'原文')]);
 assert.equal(textOnly.last.text,'原文');assert.equal(textOnly.turn.report.channel.path,'text');
@@ -434,15 +434,15 @@ assert.equal(resumeForeign.last.toolCalls[0][0].function.arguments,'{"more":1}')
 assert.equal((await mixedLate('wrong')).last.toolCalls.length,0,'槽位相同但 ID 不符时不补造调用');
 const interrupted = await run([frame([],'中断前')],{throws:true});
 assert(interrupted.turn.result.failed && interrupted.turn.report.channel.incomplete && interrupted.turn.report.channel.path === 'error');
-const missingName = await run([frame([call('{"game_content":"风')]),frame([call('{"game_content":"风停了。"}','main','')])]);
+const missingName = await run([frame([call('{"reply_text":"风')]),frame([call('{"reply_text":"风停了。"}','main','')])]);
 assert.equal(missingName.last.text,'风停了。');
 assert.equal(missingName.turn.report.channel.updates,2);
 assert(!missingName.turn.result.failed);
-const conflictId = await run([frame([call('{"game_content":"风')]),frame([call('{"game_content":"风以外"}','other','')])]);
+const conflictId = await run([frame([call('{"reply_text":"风')]),frame([call('{"reply_text":"风以外"}','other','')])]);
 assert.equal(conflictId.last.text,'风'); assert(conflictId.turn.result.failed);
 const nameless = await run([frame([call(nested,'foreign','')])]);
 assert(!nameless.last.text && nameless.turn.result.failed);
-const repaired = '{\n "game_content": "春天\r\n海\\n边\t椅子",\n "ok":true\n}';
+const repaired = '{\n "reply_text": "春天\r\n海\\n边\t椅子",\n "ok":true\n}';
 for (let i=1;i<repaired.length;i++) {
   const scan=reader();
   scan.read(repaired.slice(0,i));
@@ -450,7 +450,7 @@ for (let i=1;i<repaired.length;i++) {
 }
 const relaxed = await run([frame([call(repaired)])]);
 assert(relaxed.turn.report.channel.repaired && !relaxed.turn.result.failed);
-for (const invalid of ['{"x":"\n","game_content":"晚安"}','{"game_content":"晚安\u0001"}','{"game_content":"晚安\n","other":"\t"}']) {
+for (const invalid of ['{"x":"\n","reply_text":"晚安"}','{"reply_text":"晚安\u0001"}','{"reply_text":"晚安\n","other":"\t"}']) {
   const scan=reader();scan.read(invalid);assert(!scan.complete());
 }
 assert.equal(native.snap.toolBody,false);

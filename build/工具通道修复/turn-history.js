@@ -5,7 +5,7 @@ const HeminiTurnHistory = (() => {
   // 该名称不注册到酒馆，也不出现在可调用的 tools 中。
   const archiveName = 'hemini_history';
   function pair(name, id, text, input) {
-    const args = JSON.stringify({ game_content: text });
+    const args = JSON.stringify({ reply_text: text });
     const response = JSON.stringify({ role: 'user', user_input: input });
     const opening = { role: 'assistant', content: '', tool_calls: [{ id, type: 'function', function: { name, arguments: args } }] };
     const result = { role: 'tool', name, tool_call_id: id, content: response };

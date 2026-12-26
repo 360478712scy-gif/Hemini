@@ -374,7 +374,7 @@ const HeminiResponse = (() => {
     // 一次线性扫描。只计算可靠正文范围，不返回或保存思考文本。
     const stack = [], starts = [], segments = [];
     let last = 0;
-    const tagRe = /<(\/?)(think(?:ing)?|mind(?:_log|_veil)?|clock|options|UpdateVariable|events|review_cot|think_nya|report_nya|reasoning|lang_draft|tool_call|tool_result)(?=[\s>]|\/\s*>)[^<>]*>/gi;
+    const tagRe = /<(\/?)(think(?:ing)?|mind(?:_log|_veil)?|clock|options|UpdateVariable|events|review_cot|turn_note|turn_report|reasoning|lang_draft|tool_call|tool_result)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     const thought = tag => tag === 'think' || tag === 'thinking' || tag === 'reasoning' || tag === 'lang_draft';
     const mark = tag => { if (!malformed.includes(tag)) malformed.push(tag); };
     for (const match of original.matchAll(tagRe)) {

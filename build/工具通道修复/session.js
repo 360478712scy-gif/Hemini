@@ -76,7 +76,7 @@ const HeminiSession = (() => {
     if (form) {
       start = form.form.index;
       if (floor !== 1 || start !== last-1 || !pair) return skip('无法核对表单');
-      opening = JSON.parse(form.messages[start+1].tool_calls[0].function.arguments).game_content;
+      opening = JSON.parse(form.messages[start+1].tool_calls[0].function.arguments).reply_text;
     } else {
       let at = last, level = floor;
       while (level >= 3 && at >= 1) {
@@ -127,8 +127,8 @@ const HeminiSession = (() => {
     const items = [], labels = [];
     // 上一轮的当前发言在下一轮仍采用相同的记录格式。只从本轮发包副本取值，不复用旧世界状态。
     function sync(level,reply,input,live) {
-      const [query,result] = record('hm_sync_'+level,{query:'sync', ...(reply ? {game_content:reply} : {})},
-        {role:'user',user_input:input,...(live && pair ? {live_world_state:pair.source.content} : {})});
+      const [query,result] = record('hm_sync_'+level,{query:'sync', ...(reply ? {reply_text:reply} : {})},
+        {role:'user',user_input:input,...(live && pair ? {scene_updates:pair.source.content} : {})});
       add(query,live?'本轮同步':'已配对回复','history');
       add(result,live?'玩家发言':'已配对发言',live?'turn':'history');
     }
@@ -144,7 +144,7 @@ const HeminiSession = (() => {
       // 以固定的数据标记开始，不增加扮演台词或额外要求。动态世界书只进入最后一组。
       add({role:'user',content:'{"type":"session_start"}'},'会话起点','history');
       const [call, result] = record('hm_session_start',{query:'opening'},
-        {opening:{role:'assistant',game_content:opening}, ...(firstInput && !config.stableCache ? {user_input:firstInput} : {})});
+        {opening:{role:'assistant',reply_text:opening}, ...(firstInput && !config.stableCache ? {user_input:firstInput} : {})});
       add(call,'开场记录','history'); add(result,form ? '开场表单' : '开场内容','history');
       if (config.stableCache && firstInput) sync(1,null,firstInput,false);
       for (let i=start+1;i<carryUntil;i++) {
@@ -159,7 +159,7 @@ const HeminiSession = (() => {
         const joined = level>1 && right === left+1;
         if (level>1 && !joined) {
           const [call,result] = record('hm_history_'+(level-1),{query:'history'},
-            {role:'assistant',game_content:ms[left].content});
+            {role:'assistant',reply_text:ms[left].content});
           add(call,'历史回复','history'); add(result,'历史回复','history');
         }
         sync(level,joined ? ms[left].content : null,ms[right].content,level===floor);

@@ -140,7 +140,7 @@ const heminiErrorLog = (() => {
       try { take(JSON.parse(s)); o.done = true; } catch { o.broken++; }
     }
     o.tool = [...tools.values()].map(t => (t.name ? '工具 ' + t.name + '\n' : '') + t.args).join('\n');
-    const replies=[...tools].filter(([,t])=>t.name==='soliumbra_reply' || !t.name)
+    const replies=[...tools].filter(([,t])=>t.name==='hemini_reply' || !t.name)
       .sort(([a],[b])=>a-b).map(([,t])=>t.args);
     if (replies.length) {
       const result=HeminiToolBody.decodeReplies(replies);

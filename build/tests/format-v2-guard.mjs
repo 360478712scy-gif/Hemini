@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { render, runDisplayRegex } from './pipeline.mjs';
+import { render, runDisplayRegex, runPromptRegex } from './pipeline.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -11,15 +11,112 @@ export async function testFormatV2({ preset, check }) {
   const scripts = preset.extensions.regex_scripts;
   const rxId = (n) => `8c14a9f0-31b2-4e7a-9c11-01a5b7d2e${String(n).padStart(3, '0')}`;
 
-  // 1 & 2. 013/014 保持原位和原正则，不破坏结尾 $ 卡片正则与 1.19 chat-css cook()
+  // 1 & 2. 013/014 在普通正文开头加样式，给角色卡的开头留位，不破坏结尾 $ 卡片正则与 1.19 chat-css cook()
   {
     const rx14 = scripts.find(s => s.id === rxId(14));
     const rx13 = scripts.find(s => s.id === rxId(13));
-    check(rx14.findRegex === '/^/' && rx13.findRegex.startsWith('/^(?='),
-      '意见#1/#2：013/014 保持原位和原写法，不破坏 1.19 cook() 也不破坏结尾 $ 卡片正则');
+    const sample = '<clock>10:20｜明天｜小站｜晴</clock>';
+    check(scripts.indexOf(rx13) < scripts.indexOf(rx14) &&
+      runDisplayRegex(scripts, sample, 0).startsWith(rx14.replaceString + rx13.replaceString),
+      '意见#1/#2：普通时间栏的两份样式仍排在正文前');
+    const probe = '<div hidden><style>.hemini-cook{top:0}</style></div>\n';
+    check(runDisplayRegex(scripts, probe, 0) === rx14.replaceString + probe, '酒馆 1.19 样式探针保持原位');
+    const anchored = '<visual>PLATFORM</visual>';
+    check(runDisplayRegex(scripts, anchored, 0) === anchored, '角色卡开头和结尾的锚点均可用');
     const tailCard = '正文结束。\n[好感:80]';
     const afterPreset = runDisplayRegex(scripts, tailCard, 0);
     check(/\[好感:(\d+)\]\s*$/.test(afterPreset), '意见#2：结尾锚定正则 /[好感:(\\d+)]\\s*$/ 在预设正则后依然匹配');
+  }
+
+  // 模拟酒馆依次运行预设、角色卡规则。直接使用构建产物里的钩子，不读取真实卡片。
+  {
+    const box = '<options><option>LEFT</option><option>RIGHT</option></options>';
+    const native = { findRegex: '/<options><option>(LEFT)<\\/option><option>(RIGHT)<\\/option><\\/options>/',
+      replaceString: '<details><summary>$1</summary>$2</details>', markdownOnly: true, placement: [2] };
+    const hasChoices = text => text.includes('<details><summary>LEFT</summary>RIGHT</details>');
+    const text = '列车到站。\n' + box;
+    for (const depth of [0, 1, 6]) {
+      check(hasChoices(runDisplayRegex([...scripts, native], text, depth)), '纯正则保留紧凑分支 ' + depth);
+      const script = '<script>const a="<clock>10:00</clock><think>模板</think><say 人>发言</say>";' +
+        'const b="<options>模板</options><mind>人|模板</mind>"; const c="<options>";</script>';
+      const page = '<html><body>' + script + '</body></html>', block = '<options>\n<option>下车</option>\n</options>';
+      const display = runDisplayRegex(scripts, page + block, depth);
+      check(display.includes(page) && display.includes('下车') && display.includes(depth ? 'hm-past' : 'data-hemini-options'),
+        '卡片脚本保留，旁边的普通选项正常处理 ' + depth);
+      check(runPromptRegex(scripts, page + block, depth) === page + (depth ? '' : block),
+        '只清理卡片脚本之外的历史选项 ' + depth);
+    }
+    const list = structuredClone(scripts), saved = JSON.stringify(list), card = { avatar: 'fixture', data: { extensions: {} } };
+    const hooks = {}, ctx = {
+      chat: [{}, { is_system: true }, {}], characterId: 0, characters: [card],
+      extensionSettings: { character_allowed_regex: ['fixture'] },
+      chatCompletionSettings: { extensions: { regex_scripts: list },
+        prompt_order: [{ order: [{ identifier: 'addon_guided_options', enabled: true }] }] },
+      messageFormatter: { format: s => s, addHook: (fn, options) => { hooks[options.stage] = fn; } }
+    };
+    const built = preset.extensions.tavern_helper.scripts[0].content;
+    const fragment = built.slice(built.indexOf('const heminiChatCss ='), built.indexOf('heminiChatCss.start();'));
+    vm.runInNewContext(fragment + '\nheminiChatCss.start();', { W: { Function, queueMicrotask }, D: { createElement: () => ({ remove() {} }) },
+      rxOf: rxId, adapter: { getST: () => ctx }, cleanupFns: [], runtimeDisposed: false });
+    for (const [depth, change, expected] of [
+      [0, {}, true], [1, {}, true], [1, { maxDepth: 0 }, false], [0, { minDepth: 1 }, false],
+      [1, { maxDepth: 1, promptOnly: true }, true], [0, { disabled: true }, false], [0, { markdownOnly: false }, false],
+      [0, { placement: [1] }, false], [0, { findRegex: '/<options-menu>/' }, false],
+    ]) {
+      const r = { ...native, ...change };
+      card.data.extensions.regex_scripts = [r];
+      const stage = hooks.beforeRegex(text, { messageId: depth ? 0 : 2 });
+      const out = hooks.afterRegex(runDisplayRegex([...list, r], stage, depth));
+      check(expected ? hasChoices(out) : out.includes(depth ? 'hm-past' : 'data-hemini-options'),
+        '按当前楼层启用的卡片规则决定选项归属 ' + depth + JSON.stringify(change));
+      check(JSON.stringify(list) === saved, '渲染后预设规则全部恢复');
+    }
+    ctx.mainApi = 'openai';
+    ctx.extensionSettings.preset_allowed_regex = {openai:['test']};
+    ctx.chatCompletionSettings.preset_settings_openai = 'test';
+    const avatar = list.find(r => r.id === rxId(25)), cleanup = list.find(r => r.id === rxId(26));
+    const speak = '<say 王芳 女/>「到站了。」', tagged = '她回头看了一眼。\n\n' + speak;
+    const rule = {...native, findRegex:'/^<say ([^ ]+) 女\\/>/gm', replaceString:'<b data-card="$1">$1：</b>'};
+    const paint = (raw, cardRules = [], id = 2) => {
+      card.data.extensions.regex_scripts = cardRules;
+      const state = JSON.stringify(list);
+      const stage = hooks.beforeRegex(raw,{messageId:id});
+      const text = hooks.afterRegex(runDisplayRegex([...list, ...cardRules], stage, id ? 0 : 1));
+      check(JSON.stringify(list) === state, '渲染结束不改动头像或清理开关');
+      return text;
+    };
+    ctx.chatCompletionSettings.prompt_order[0].order.push({identifier:'addon_speaker_mark',enabled:true});
+    for (const disabled of [false,true]) {
+      avatar.disabled=disabled;
+      const shown=paint(speak,[rule]);
+      check(shown==='<b data-card="王芳">王芳：</b>「到站了。」','对白标记先交给卡片，预设头像关闭 '+disabled);
+    }
+    const marked=paint(tagged);
+    check(marked.includes('<span hidden data-hm-speaker="王芳" data-sex="女"></span>「到站了。」') &&
+      !marked.includes('<b class="hm-name">'), '关掉预设头像保留明确的说话人，不重复显示姓名');
+    check(paint('她说：「到站了。」').indexOf('data-hm-speaker')<0, '不猜代词对应谁');
+    check(paint(speak,[{...rule,maxDepth:0}],0).includes('data-hm-speaker="王芳"'), '超过卡片规则深度仍保留说话人信息');
+    const tpl='<script>const label="<say 王芳 女/>";</script>';
+    check(paint(tpl+'\n'+speak).includes(tpl), '不要把脚本模板变成对白');
+    const untouched='<say role="student"/>「看站牌。」';
+    check(paint(untouched).includes(untouched),'卡片自定义属性原样交给卡片');
+    for (const disabled of [false,true]) {
+      avatar.disabled=disabled;
+      for (const custom of ['<button title="<say 王芳 女/>">播放</button>', '<say voice="a" emotion="b">台词</say>', '<say role="npc">台词</say>', '<say data-id=88>台词</say>', '<template>'+speak+'</template>', '<pre><code>'+speak+'</code></pre>', '\x60\x60\x60html\n'+speak+'\n\x60\x60\x60'])
+        check(paint(custom).includes(custom),'头像开关不改写卡片属性、模板和代码 '+disabled);
+    }
+    check(paint(tpl+'\n'+speak).includes('data-hm-speaker="王芳"'), '脚本之外的对白仍保留姓名');
+    cleanup.disabled=true;
+    check(paint(speak).includes(speak),'手动关闭收尾后不再改写');
+    cleanup.disabled=false;
+    avatar.disabled=false;
+    check(paint(speak,[{...rule,disabled:true}]).includes('class="hm-face"'),'未启用卡片规则时头像仍可用');
+    check(paint(speak,[{...rule,findRegex:'/<say-other>/' }]).includes('class="hm-face"'),'相似标签不接管头像');
+    for(const [tag,content,id] of [['clock','10:20｜明天｜小站｜晴','addon_scene_clock'],['think','测试数据','hemini_slate_cot'],['mind','阿岚｜等','hemini_mind_inline']]){
+      ctx.chatCompletionSettings.prompt_order[0].order.push({identifier:id,enabled:true});
+      const item={...native,findRegex:'/^<'+tag+'>(.*?)<\\/'+tag+'>$/',replaceString:'<div data-card="1">$1</div>'};
+      check(paint('<'+tag+'>'+content+'</'+tag+'>',[item]).includes('<div data-card="1">'+content+'</div>'),'同名的卡片模块优先 '+tag);
+    }
   }
 
   // 让位给卡片自己的标签时，要从 019 里原样抽掉几段；两边写法对不上，卡片的时间栏和心声就会被吃掉
@@ -46,6 +143,10 @@ export async function testFormatV2({ preset, check }) {
 
     const htmlAtHead = '<!DOCTYPE html><html><body>顶部卡片</body></html>\n\n<say name="温岚" gender="女"/>“你好。”';
     const tidiedHead = disp.tidy(htmlAtHead);
+    for(const html of ['<say voice="abc" emotion="calm">台词</say>', '<say name="测试" voice="1">台词</say>', '<button title="<say 王芳 女/>">播放</button>', '<pre><code><say 王芳 女/>示例</code></pre>', '<template><say 王芳 女/>示例</template>', '<say data-card="v1" role="npc">示例</say>', '<say class="voice">台词</say>'])
+      check(disp.tidy(html)===html,'整理显示时保持卡片自有对白组件不变');
+    const customPanel='<think class="gal"><button>选择</button></think>';
+    check(disp.tidy(customPanel, key=>key==='think')===customPanel,'卡片的同名组件保留嵌套按钮');
     check(tidiedHead.startsWith('<!DOCTYPE html><html><body>顶部卡片</body></html>') && tidiedHead.includes('<say 温岚 女/>“你好。”'),
       '意见#12c：tidy() 遇到开头裸网页时不放弃整理后面的 <say> 标签');
 

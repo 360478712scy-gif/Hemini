@@ -29,7 +29,7 @@ const HeminiEchoRadar = (() => {
   const CONCRETE_END = /[馆店厅室区街城镇村桥林山谷洞楼层门窗桌椅床箱袋包杯瓶剑刀牌卡书纸单表屏幕机车服衣衫鞋帽套袜裤裙墙壁石木草树水火风雪云雾尘土沙铁铜银金玉灯池坡滩崖槽架柜凳棚帐鸟猫狗狼虫鱼花叶果肉酒茶饭面汤药币钱矿膀羽毛爪尾角蹄翼鳞肤肌骨脉筋部端廊板丝芦笔镜轴]/;
   const MANNER_BOOST = /^(?:([\u4e00-\u9fff])\1|[\u4e00-\u9fff]([\u4e00-\u9fff])\2|([\u4e00-\u9fff])了\3)$/;
   const CJK_WORD = /^[\u4e00-\u9fff]{2,4}$/;
-  const NON_PROSE_BLOCKS = /<(?:think(?:ing|_nya)?|report_nya|clock|options|mind(?:_log|_veil)?|lang_draft|UpdateVariable|StatusBar|StatusPlaceHolderImpl|lust_panel|events|action|行动选项|echo_radar)\b[^>]*>[\s\S]*?<\/(?:think(?:ing|_nya)?|report_nya|clock|options|mind(?:_log|_veil)?|lang_draft|UpdateVariable|StatusBar|StatusPlaceHolderImpl|lust_panel|events|action|行动选项|echo_radar)\s*>/gi;
+  const NON_PROSE_BLOCKS = /<(?:think(?:ing)?|turn_note|turn_report|clock|options|mind(?:_log|_veil)?|lang_draft|UpdateVariable|StatusBar|StatusPlaceHolderImpl|lust_panel|events|action|行动选项|echo_radar)\b[^>]*>[\s\S]*?<\/(?:think(?:ing)?|turn_note|turn_report|clock|options|mind(?:_log|_veil)?|lang_draft|UpdateVariable|StatusBar|StatusPlaceHolderImpl|lust_panel|events|action|行动选项|echo_radar)\s*>/gi;
 
   function textOf(content) {
     if (typeof content === 'string') return content;

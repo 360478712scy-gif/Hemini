@@ -100,7 +100,7 @@ const heminiCast = (() => {
   function dress(mes, live) {
     const text = mes.querySelector(':scope>.mes_block>.mes_text'); if (!text || mes.getAttribute('is_user') === 'true' || mes.getAttribute('is_system') === 'true') return;
     let faces = text.getElementsByClassName('custom-hm-face'), fresh = false;
-    if (on && !faces.length && !live && !text.querySelector('.edit_textarea')) for (const [p, who] of guess(plainOnes(text))) {
+    if (on && !faces.length && !live && !text.querySelector('.edit_textarea') && !heminiChatCss.cardVoice(mes.getAttribute('mesid'))) for (const [p, who] of guess(plainOnes(text))) {
       const i = D.createElement('span'), b = D.createElement('b'); i.className = 'custom-hm-face'; i.dataset.who = who; i.dataset.sex = sexNow(who); i.dataset.hmGuess = ''; b.className = 'custom-hm-name'; b.dataset.hmGuess = ''; b.textContent = who; p.prepend(i, b);
     }
     for (const f of faces) { const n = f.dataset.who; if (!f.hasAttribute('data-hm-guess')) learn(n, f.dataset.sex); if (!seen.has(n)) { seen.add(n); fresh = true; } } if (fresh) { lay(); tell(); }

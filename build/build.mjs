@@ -188,19 +188,27 @@ const OPTIONS_VIEW = read('src/options.html').trim().replace(/\/\*@LANG (\w+)\*\
 must(!/<script\b|@@RAW@@|\$1/.test(OPTIONS_VIEW), '选项模板只允许静态结构和样式');
 const OPTIONS_PAGE = '<div class="hm-options" data-hemini-options="1">$1$2</div>';
 // 只把普通文字和无属性的选项标签交给 Markdown。复杂标记不原样插入 HTML。
-const OPTIONS_BLOCK = '<options(?=[\\s>])[^<>]*>(?:((?:[^<>{}]|<\\/?option\\s*>|<br\\s*\\/?>|<\\/script\\s*>)*?)|(?:(?!<\\/options\\s*>)[\\s\\S])*)<\\/options\\s*>';
+const OPTIONS_BLOCK = '<options(?=[\\s>])[^<>]*>(?:((?:[^<>{}]|<\\/?option\\s*>|<br\\s*\\/?>|<\\/script\\s*>)*?)|(?:(?!<\\/options\\s*>|<options(?=[\\s>]))[\\s\\S])*)<\\/options\\s*>';
 const optionTrim = ['\x60\x60\x60html', '\x60', '~~~', '</script>'];
 
 /* ------------------------------------------------------------------ *
  * 四、正则清单（顺序就是执行顺序）
  * ------------------------------------------------------------------ */
+// 脚本模板常把 <clock>、<options> 等写在字符串里。下一道脚本边界若是结束标签，
+// 就让卡片原样接收。只在目标标签命中后检查，兼容没有后行断言的浏览器。
+const outsideScript = String.raw`(?!(?:[^<]|<(?!script\b))*?<\/script\s*>)`;
+// 单行紧凑选项也可能是角色卡分支数据。纯正则看不到卡片规则，保留这种原始标签。
+// 有排版钩子时，只有确实启用卡片选项规则的楼层才需要让出。
+const compactChoice = String.raw`(?!<options>(?:<option>[^<>{}\r\n]*<\/option>)+<\/options>)`;
+// 开头为卡片自定义标签时，不能用预设样式抢占 ^ 锚点。
+const styleStart = String.raw`^${compactChoice}(?!\s*<(?!div hidden><style>|(?:clock|thinking|think|mind|mind_veil|mind_log|options|lang_draft|say)(?=[\s>]))[!\w\u3400-\u9fff])`;
 const FENCE_OPEN = '(?:```[a-zA-Z]*\\s*)?';
-const FENCE_CLOSE = '(?:\\s*```)?';
+const FENCE_CLOSE = '(?:\\s*```(?![\\w`]|\\s*<(?:!doctype\\s+html|html)\\b))?';
 // 选项两边可能紧挨独立的状态栏。只移除成对包住选项的围栏，不能单吃下一块的开头。
 // 酒馆把未匹配的捕获组换成空串，$1 是有围栏的选项，$2 是裸选项。
 // 两个完整页面夹着裸选项时，后一页的无语言标记围栏也不能当作选项的收尾。
-const withOptionFence = block => '/(?:```[a-zA-Z]*\\s*' + block + '\\s*```(?![\\w`]|\\s*<(?:!doctype\\s+html|html)\\b)|' + block + ')/gi';
-const optionFind = withOptionFence(OPTIONS_BLOCK);
+const withOptionFence = (block, bare = block) => '/(?:```[a-zA-Z]*\\s*' + block + '\\s*```(?![\\w`]|\\s*<(?:!doctype\\s+html|html)\\b)|' + bare + ')/gi';
+const optionFind = withOptionFence(OPTIONS_BLOCK + outsideScript, compactChoice + OPTIONS_BLOCK + outsideScript);
 const id = (n) => `8c14a9f0-31b2-4e7a-9c11-01a5b7d2e${String(n).padStart(3, '0')}`;
 const base = { trimStrings: [], placement: [2], disabled: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null };
 const display = (o) => ({ ...base, markdownOnly: true, promptOnly: false, ...o });
@@ -209,15 +217,15 @@ const promptSide = (o) => ({ ...base, markdownOnly: false, promptOnly: true, ...
 const FIELD = '([^|｜<>\\r\\n]*?)';
 const FIELD_NQ = '([^|｜<>"\\r\\n]*?)';
 const SEP = '\\s*[|｜]\\s*';
-const CLOCK_FIND = `/${FENCE_OPEN}<clock(?:\\s[^<>]{0,40})?>\\s*(?:(\\d{1,2})[:：]((\\d)\\d)\\s*${FIELD_NQ}|([^|｜<>"\\r\\n]+?))` +
+const CLOCK_FIND = `/${FENCE_OPEN}<clock${outsideScript}(?:\\s[^<>]{0,40})?>\\s*(?:(\\d{1,2})[:：]((\\d)\\d)\\s*${FIELD_NQ}|([^|｜<>"\\r\\n]+?))` +
   `(?:${SEP}${FIELD})?(?:${SEP}${FIELD})?(?:${SEP}${FIELD_NQ})?\\s*<\\/clock\\s*>${FENCE_CLOSE}/gi`;
 
 // 段首的 <say 名字 性别>：名字里可以有空格，性别只认固定几个词；标签后面换了一行也认
-const SAY_FIND = '/^[ \\t　]*<say[ \\t　]+([^<>"\'|｜\\r\\n]{1,24}?)(?:[ \\t　|｜,，、:：]+(男性?|女性?|其他|未知|不明|无))?[ \\t　]*\\/?>[ \\t　]*(?:\\r?\\n(?![ \\t　]*(?:\\r?\\n|<)))?[ \\t　]*([^\\r\\n]*?)[ \\t　]*(?:<\\/say\\s*>)?[ \\t　]*$/gim';
+const SAY_FIND = '/^[ \\t　]*<say' + outsideScript + '[ \\t　]+([^<>"\'|｜\\r\\n]{1,24}?)(?:[ \\t　|｜,，、:：]+(男性?|女性?|其他|未知|不明|无))?[ \\t　]*\\/?>[ \\t　]*(?:\\r?\\n(?![ \\t　]*(?:\\r?\\n|<)))?[ \\t　]*([^\\r\\n]*?)[ \\t　]*(?:<\\/say\\s*>)?[ \\t　]*$/gim';
 
 const COT_LINE = '(?:(?!<\\/?think)[^\\r\\n])*';
 const COT_NEXT_STOP = '(?![ \\t　]*(?:(?:\\*\\*|__)?【\\s*(?:局势|因果|黑箱|活人|镜头)\\s*】(?:\\*\\*|__)?|<\\/?think|\\r?\\n|$))';
-const COT_ROW_FIND = `/(?:\\*\\*|__)?【\\s*(局势|因果|黑箱|活人|镜头)\\s*】(?:\\*\\*|__)?[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
+const COT_ROW_FIND = `/(?:\\*\\*|__)?【\\s*(局势|因果|黑箱|活人|镜头)\\s*】${outsideScript}(?:\\*\\*|__)?[ \\t　]*(?:\\r?\\n${COT_NEXT_STOP})?(${COT_LINE}(?:\\r?\\n${COT_NEXT_STOP}${COT_LINE})*)[ \\t　]*(?:\\r?\\n|(?=<\\/think))(?=(?:(?!<think)[\\s\\S])*?<\\/think(?:ing)?\\s*>)/gi`;
 
 // 样式表外面包一层 <div hidden>：装了「提示词模板」扩展（ST-Prompt-Template，默认不处理代码块）时，
 // 楼层里只要有代码块（比如卡片自己的代码），它会把整楼 HTML 当成完整网页重新解析，
@@ -237,9 +245,8 @@ const liveTail = [
   String.raw`<say(?=\s)[^<>\r\n]{0,40}$`,
   hideUnfinished(String.raw`<mind_log\b`, 'mind_log', optionOpen + '|' + panelEdge),
   hideUnfinished(optionOpen, 'options', panelEdge),
-  String.raw`<\/?(?:${PARTIAL_TAGS})?$`,
 ].join('|');
-const DRAFT_OPEN = '<lang_draft(?:\\s+lang\\s*=\\s*["\']?([a-z]{2})[^>]*|\\s[^>]*)?>';
+const DRAFT_OPEN = '<lang_draft' + outsideScript + '(?:\\s+lang\\s*=\\s*["\']?([a-z]{2})[^>]*|\\s[^>]*)?>';
 const draftFind = keep => `/${FENCE_OPEN}${DRAFT_OPEN}\\s*${keep ? '([\\s\\S]*?)' : '[\\s\\S]*?'}\\s*<\\/lang_draft\\s*>${FENCE_CLOSE}\\s*/gi`;
 // 五栏的名字各占一组（第 1～5 组），时间栏的标签名排在第 6 组
 const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\r\n]+){3}<\/\6>`;
@@ -250,20 +257,20 @@ const scripts = [
   display({ id: id(28), scriptName: 'Hemini · 清理重复格式说明', promptOnly: true,
     findRegex: `/${planPattern}/i`, replaceString: '' }),
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
-    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b${outsideScript}[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   display({ id: id(13), scriptName: 'Hemini · 界面样式表（时间栏/思维链/心声用）',
-    findRegex: '/^(?=[\\s\\S]*?<(?:clock|think|thinking|mind|mind_veil|mind_log|options|lang_draft|say)\\b)/i',
+    findRegex: '/' + styleStart + '(?=[\\s\\S]*?<(?:clock|think|thinking|mind|mind_veil|mind_log|options|lang_draft|say)\\b' + outsideScript + ')/i',
     replaceString: `<div hidden><style>${componentsCss}</style></div>\n` }),
   display({ id: id(14), scriptName: 'Hemini · 正文美化', maxDepth: 4,
-    findRegex: '/^/', replaceString: `<div hidden><style>${proseCss}</style></div>\n` }),
+    findRegex: '/' + styleStart + '/i', replaceString: `<div hidden><style>${proseCss}</style></div>\n` }),
   display({ id: id(15), scriptName: 'Hemini · 思维链分栏',
     findRegex: COT_ROW_FIND,
     replaceString: SLATE_ROW_HTML }),
   display({ id: id(6), scriptName: 'Hemini · 思维链折叠查看',
-    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>\\s*([\\s\\S]*?)\\s*<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`,
+    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b${outsideScript}[^>]*>\\s*([\\s\\S]*?)\\s*<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`,
     replaceString: `\n${SLATE_HTML}\n\n` }),
   display({ id: id(7), scriptName: 'Hemini · 隐藏思考标签（显示态）', disabled: true,
-    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+    findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b${outsideScript}[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   promptSide({ id: id(20), scriptName: 'Hemini · 历史外文底稿对AI隐藏', minDepth: 1, findRegex: draftFind(false), replaceString: '' }),
   display({ id: id(21), scriptName: 'Hemini · 外文底稿折叠', disabled: true, findRegex: draftFind(true), replaceString: `\n${draftHtml(false)}\n\n` }),
   display({ id: id(23), scriptName: 'Hemini · 外文底稿展开', disabled: true, findRegex: draftFind(true), replaceString: `\n${draftHtml(true)}\n\n` }),
@@ -271,24 +278,24 @@ const scripts = [
   display({ id: id(24), scriptName: 'Hemini · 外文底稿起草中', findRegex: `/${DRAFT_OPEN}(?:(?!<\\/lang_draft\\s*>)[\\s\\S])*$/i`, replaceString: `\n${DRAFT_LIVE_HTML}\n` }),
   // 遗漏结束标签时，明确的下一行四字段时间栏/正文外框是可恢复的边界。其余思考残片继续隐藏。
   display({ id: id(5), scriptName: 'Hemini · 流式思考防闪屏',
-    findRegex: String.raw`/<(?:think|thinking)\b[^>]*>${['局势', '因果', '黑箱', '活人', '镜头'].map(seenRow).join('')}(?:(?!<\/(?:think|thinking)\s*>)[\s\S])*?(?=\r?\n[ \t]*(?:${timeEdge}|${storyEdge})|$)/gi`, replaceString: `\n${SLATE_LIVE_HTML}\n` }),
+    findRegex: String.raw`/<(?:think|thinking)\b${outsideScript}[^>]*>${['局势', '因果', '黑箱', '活人', '镜头'].map(seenRow).join('')}(?:(?!<\/(?:think|thinking)\s*>)[\s\S])*?(?=\r?\n[ \t]*(?:${timeEdge}|${storyEdge})|$)/gi`, replaceString: `\n${SLATE_LIVE_HTML}\n` }),
   display({ id: id(16), scriptName: 'Hemini · 时间栏', findRegex: CLOCK_FIND, replaceString: `\n${CLOCK_HTML}\n\n` }),
   display({ id: id(25), scriptName: 'Hemini · 人物头像', findRegex: SAY_FIND, replaceString: `\n\n${SAY_HTML}$3\n\n` }),
-  display({ id: id(26), scriptName: 'Hemini · 对白标记收尾', findRegex: '/<\\/?say(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
-  promptSide({ id: id(27), scriptName: 'Hemini · 历史对白标记对AI隐藏', disabled: true, findRegex: '/<\\/?say(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
+  display({ id: id(26), scriptName: 'Hemini · 对白标记收尾', findRegex: '/<\\/?say' + outsideScript + '(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
+  promptSide({ id: id(27), scriptName: 'Hemini · 历史对白标记对AI隐藏', disabled: true, findRegex: '/<\\/?say' + outsideScript + '(?=[\\s>\\/])[^<>\\r\\n]*>[ \\t　]*/gi', replaceString: '' }),
   display({ id: id(17), scriptName: 'Hemini · 独白分行',
-    findRegex: '/^[ \\t　]*([^：:（(\\r\\n<>]{1,16}?)[ \\t　]*(?:[（(]([^）)：:\\r\\n<>]{1,14})[）)])?[ \\t　]*[：:][ \\t　]*([^\\r\\n]+?)[ \\t　]*(?:\\r?\\n|(?=<\\/mind_log))(?=(?:(?!<mind_log)[\\s\\S])*?<\\/mind_log\\s*>)/gim',
+    findRegex: '/^[ \\t　]*([^：:（(\\r\\n<>]{1,16}?)[ \\t　]*(?:[（(]([^）)：:\\r\\n<>]{1,14})[）)])?[ \\t　]*[：:]' + outsideScript + '[ \\t　]*([^\\r\\n]+?)[ \\t　]*(?:\\r?\\n|(?=<\\/mind_log))(?=(?:(?!<mind_log)[\\s\\S])*?<\\/mind_log\\s*>)/gim',
     replaceString: LOG_ROW_HTML }),
   display({ id: id(9), scriptName: 'Hemini · 人物内心：文末独白',
-    findRegex: `/${FENCE_OPEN}<mind_log\\b[^>]*>\\s*([\\s\\S]*?)\\s*<\\/mind_log\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${LOG_HTML}\n\n` }),
+    findRegex: `/${FENCE_OPEN}<mind_log\\b${outsideScript}[^>]*>\\s*([\\s\\S]*?)\\s*<\\/mind_log\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${LOG_HTML}\n\n` }),
   display({ id: id(10), scriptName: 'Hemini · 人物内心：文中直出',
-    findRegex: `/${FENCE_OPEN}<mind\\b[^>]*>\\s*([^|｜:：<>\\r\\n]+?)\\s*[|｜:：]\\s*([\\s\\S]*?)\\s*<\\/mind\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${VO_HTML}\n\n` }),
+    findRegex: `/${FENCE_OPEN}<mind\\b${outsideScript}[^>]*>\\s*([^|｜:：<>\\r\\n]+?)\\s*[|｜:：]\\s*([\\s\\S]*?)\\s*<\\/mind\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${VO_HTML}\n\n` }),
   display({ id: id(11), scriptName: 'Hemini · 人物内心：文中遮盖',
-    findRegex: `/${FENCE_OPEN}<mind_veil\\b[^>]*>\\s*([^|｜:：<>\\r\\n]+?)\\s*[|｜:：]\\s*([\\s\\S]*?)\\s*<\\/mind_veil\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${VEIL_HTML}\n\n` }),
+    findRegex: `/${FENCE_OPEN}<mind_veil\\b${outsideScript}[^>]*>\\s*([^|｜:：<>\\r\\n]+?)\\s*[|｜:：]\\s*([\\s\\S]*?)\\s*<\\/mind_veil\\s*>${FENCE_CLOSE}/gi`, replaceString: `\n\n${VEIL_HTML}\n\n` }),
   promptSide({ id: id(12), scriptName: 'Hemini · 历史内心对AI隐藏',
-    findRegex: `/${FENCE_OPEN}<(?:mind_log|mind_veil|mind)\\b[^>]*>[\\s\\S]*?<\\/(?:mind_log|mind_veil|mind)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+    findRegex: `/${FENCE_OPEN}<(?:mind_log|mind_veil|mind)\\b${outsideScript}[^>]*>[\\s\\S]*?<\\/(?:mind_log|mind_veil|mind)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
   promptSide({ id: id(2), scriptName: 'Hemini · 历史选项对AI隐藏', minDepth: 1,
-    findRegex: withOptionFence('<options(?=[\\s>])[^<>]*>(?:(?!<\\/options\\s*>)[\\s\\S])*<\\/options\\s*>'), replaceString: '' }),
+    findRegex: withOptionFence('<options(?=[\\s>])[^<>]*>(?:(?!<\\/options\\s*>|<options(?=[\\s>]))[\\s\\S])*<\\/options\\s*>' + outsideScript), replaceString: '' }),
   display({ id: id(3), scriptName: 'Hemini · 引导行动选项面板', maxDepth: 0, trimStrings: optionTrim,
     findRegex: optionFind,
     replaceString: '\n\n' + OPTIONS_PAGE + '\n\n' }),
@@ -296,7 +303,7 @@ const scripts = [
     findRegex: optionFind, replaceString: '\n\n' + PAST_HTML + '\n' }),
   display({ id: id(19), scriptName: 'Hemini · 流式标签防闪屏',
     // 只藏还没写完的和空有人名的。心声写成了一句话、只是漏了分隔符的，内容照常显示；遮盖的心声本来要点开才看，写歪了也不能直接露出来
-    findRegex: '/' + liveTail + '/gi', replaceString: '' }),
+    findRegex: String.raw`/(?=<(?:clock|mind|options|say))${outsideScript}(?:${liveTail})|<\/?(?:${PARTIAL_TAGS})?$/gi`, replaceString: '' }),
 ];
 
 /* ------------------------------------------------------------------ *
@@ -486,7 +493,7 @@ const OVERHAUL_PROMPTS = {
   "hemini_echo_player": "<echo_player_dialogue>\n【开篇复述玩家言行（已开启）】\n开篇紧接上轮现场，用一两句利落动作与引号内直接台词带入 {{user}} 本轮言行（将“我”转为当前叙事人称，不添油加醋编造额外台词），顺势落到对手的即时反应上；不用间接引语逐句汇报复述。\n</echo_player_dialogue>",
   "hemini_pace_normal": "<pace_gear_normal>\n【推进速度：标准（常规节奏参考）】\n1. 时间与事件：单轮通常数分钟～约 30 分钟，自然走完当前小段并推到下一个需要 {{user}} 表态的变化；正在进行的对峙、谈判或考核，在玩家未拍板或阻力未兑现前不草率定胜负。\n2. 场景与退场：随当前动作与对话自然移动即可，单轮不连续跳过多段独立行程（如结账后又吃完夜宵、送人回寝再独自回家）；关键角色离场前留出征兆与挽留余地。\n3. 玩家优先：若 {{user}} 明确写出跨时段、赶路、换场、人物入场/离场或具体情节走向，优先完整落实，抵达新节点后再恢复常规节奏。\n</pace_gear_normal>",
   "hemini_high_dialogue": "<dialogue_rhythm>\n【对白比重与排版】\n1. 有对手戏时以直接对白穿插短动作推动剧情，不用大段旁白转述“众人聊了一会儿”；独处或静默场面按实际动作与感官写，不强行自言自语。\n2. 多人同场按各自性格自然插话、接茬或冷场，不排队轮流表态。\n3. 不同说话人各自换行成段；双人快节奏对答可交替使用纯对白与短动作，不必每句套“姓名+动作+冒号”。\n</dialogue_rhythm>",
-  "craft_anti_cliche_kinematics": "<natural_prose>\n【自然文笔与去八股】\n1. 标点与否定句式：正文不用长破折号（—）或其他横线替代，按语义用逗号、句号、冒号或拆短句。旁白与心理不用先否后肯及对称否定套句（不是A而是B / 并非A而是B / 没有A只有B / 与其说A不如说B / 看似A实则B / 表面A实际B），直接正面写事实；对白只在回应对方刚说出的误解时做纠正，不用左右端平的“我不A也不B / 没A也没B”。\n2. 去声述标签与解说员旁白：不用“语气、口吻、声音、嗓音、声线、语调”给台词贴标签（含“嗓音低沉/干脆”“语气平直”“听不出喜怒”“像在谈论天气”），不在台词前后例行套“温和地说”“淡淡应道”“冷冷开口”；角色说完做完即止，旁白不紧跟翻译潜台词或替读者下结论。\n3. 去弱副词拐杖与停顿读秒：常规动作少用“微微、轻轻、缓缓、稳稳、淡淡、静静、悄然、不由自主、下意识、微抬/微沉、一滞、懒洋洋地、轻巧地、慢悠悠地、居高临下地扫了眼”，改用带具体受力的普通动词（拿、扣、抵、推开、别过脸）；不用秒数标停顿（看了两秒/愣了半秒）。\n4. 去高频生理零件、呛人模板与陈旧比喻（含换皮变体）：避开指节/骨节泛白、掌心掐出印子、青筋暴起、瞳孔骤缩/微缩、眸色一沉/微闪、喉结滚动、呼吸一滞、倒吸凉气、心跳漏拍、浑身一震、身子一僵、扬起/勾起/浮起一抹……的笑或弧度、似笑非笑、邪魅一笑、脊背发凉、生理性泪水、空气仿佛凝固、死一般的寂静；避开网文呛人模板（光靠……就想打发我 / 待会儿可别哭着求饶 / 这么急着找死吗 / 就这点本事 / 胆子倒不小）；日常不用解剖生化词（锁骨窝、肩胛骨、毛细血管、神经末梢、肾上腺素、多巴胺、阈值、阻尼）、幕后标签（高冷、傲娇、心机、防御机制）与陈旧比喻（石子投入湖面、提线木偶、拉满的弓、防线崩塌、理智断弦、触电般、猎人与猎物、受惊的小鹿/炸毛的猫）。\n5. 写实判准与短对照（体会写法、不照搬原句）：写任何情绪或气场，先问站在一米外能看见或听见什么，直接写那个可观察的动作。\n   - 弱：“他嗓音低沉，语气里带着一丝威胁。” → 实：“他把茶杯往桌边一推：‘这话出去别乱讲。’”\n   - 弱：“她不是生气，而是感到一阵无力。” → 实：“她把文件夹合上，靠回椅背长吐了口气。”\n   - 弱：“空气仿佛凝固，她嘴角勾起一抹似笑非笑的弧度。” → 实：“屋里一下静了，她扫了他一眼没接茬，低头翻起账本。”\n6. 收尾、防尾句提问与存量节制：不写“夜晚才刚刚开始”“风暴正在酝酿”类总结尾句，不在正文末尾写“是要A还是B全看你选择”；正文最后一句（含角色对白）落在具体动作、陈述台词或现场变化上，不以问号（？/?）或催答句收尾，真实信息差提问放对话中段并顺势往下接。同场景不每轮重描环境，人物固定外貌、已有衣物与未变状态仅在初见或实际变化时写一笔，双手拿的东西与空间位置前后连贯。\n7. 去数字化：\n   - 去量化：正文与对白避开无依据的精确数字、度量单位与报告评估腔；未经实际测量或核对的细节不给精确读数，该模糊的保持模糊。\n   - 设定数字不直出：角色卡或世界书里的设定数值与参数只作后台参考，保持一致即可，不在叙事或对白里直接报数。\n   - 按需留数：精度依场景用途与角色认知自然变化，剧情、清点或交涉确实需要说清的数字照常写出。\n</natural_prose>",
+  "craft_anti_cliche_kinematics": "<natural_prose>\n【自然文笔与去八股】\n1. 标点与否定句式：正文不用长破折号（—）或其他横线替代，按语义用逗号、句号、冒号或拆短句。旁白与心理不用先否后肯及对称否定套句（不是A而是B / 并非A而是B / 没有A只有B / 与其说A不如说B / 看似A实则B / 表面A实际B），直接正面写事实；对白只在回应对方刚说出的误解时做纠正，不用左右端平的“我不A也不B / 没A也没B”。\n2. 去声述标签与解说员旁白：不用“语气、口吻、声音、嗓音、声线、语调”给台词贴标签（含“嗓音低沉/干脆”“语气平直”“听不出喜怒”“像在谈论天气”），不在台词前后例行套“温和地说”“淡淡应道”“冷冷开口”；角色说完做完即止，旁白不紧跟翻译潜台词或替读者下结论。\n3. 去弱副词拐杖与停顿读秒：常规动作少用“微微、轻轻、缓缓、稳稳、淡淡、静静、悄然、不由自主、下意识、微抬/微沉、一滞、懒洋洋地、轻巧地、慢悠悠地、居高临下地扫了眼”，改用带具体受力的普通动词（拿、扣、抵、推开、别过脸）；不用秒数标停顿（看了两秒/愣了半秒）。\n4. 去高频生理零件、呛人模板与陈旧比喻（含换皮变体）：避开指节/骨节泛白、掌心掐出印子、青筋暴起、瞳孔骤缩/微缩、眸色一沉/微闪、喉结滚动、呼吸一滞、倒吸凉气、心跳漏拍、浑身一震、身子一僵、扬起/勾起/浮起一抹……的笑或弧度、似笑非笑、邪魅一笑、脊背发凉、生理性泪水、空气仿佛凝固、死一般的寂静；避开网文呛人模板（光靠……就想打发我 / 待会儿可别哭着求饶 / 这么急着找死吗 / 就这点本事 / 胆子倒不小）；日常不用解剖生化词（锁骨窝、肩胛骨、毛细血管、神经末梢、肾上腺素、多巴胺、阈值、阻尼）、幕后标签（高冷、傲娇、心机、防御机制）与陈旧比喻（石子投入湖面、提线木偶、拉满的弓、防线崩塌、理智断弦、触电般、猎人与猎物、受惊的小鹿/炸毛的猫）。\n5. 写实判准与短对照（体会写法、不照搬原句）：写任何情绪或气场，先问站在一米外能看见或听见什么，直接写那个可观察的动作。\n   - 弱：“他嗓音低沉，语气里带着一丝威胁。” → 实：“他把茶杯往桌边一推：‘这话出去别乱讲。’”\n   - 弱：“她不是生气，而是感到一阵无力。” → 实：“她把文件夹合上，靠回椅背长吐了口气。”\n   - 弱：“空气仿佛凝固，她嘴角勾起一抹似笑非笑的弧度。” → 实：“屋里一下静了，她扫了他一眼没接茬，低头翻起账本。”\n6. 收尾、防尾句提问与存量节制：不写“一切自此不同”“命运的齿轮悄然转动”类总结尾句，不在正文末尾写“是要A还是B全看你选择”；正文最后一句（含角色对白）落在具体动作、陈述台词或现场变化上，不以问号（？/?）或催答句收尾，真实信息差提问放对话中段并顺势往下接。同场景不每轮重描环境，人物固定外貌、已有衣物与未变状态仅在初见或实际变化时写一笔，双手拿的东西与空间位置前后连贯。\n7. 去数字化：\n   - 去量化：正文与对白避开无依据的精确数字、度量单位与报告评估腔；未经实际测量或核对的细节不给精确读数，该模糊的保持模糊。\n   - 设定数字不直出：角色卡或世界书里的设定数值与参数只作后台参考，保持一致即可，不在叙事或对白里直接报数。\n   - 按需留数：精度依场景用途与角色认知自然变化，剧情、清点或交涉确实需要说清的数字照常写出。\n</natural_prose>",
   "style_1_bright_shuangwen": "<writing_style>\n【当前文风：明快爽文】\n- 整体质感：节奏明朗利落，有扎实的生活烟火气，笔触干净通透，不写晦涩意识流。\n- 爽感来源：靠客观的处境与品质差距自然呈现（例如顺手耐用的好装备、热腾腾的饭菜与安稳落脚处，对照外部或对手的窘迫处境）。爽感建立在已成立的优势与因果之上，不靠强行把对手写蠢，也不用旁白喊口号。\n- 推拉张力：在双方实力或筹码不对等时，写出真实的社会分寸与嘴上拉扯（好面子找台阶、精明试探底线、权衡利害后的克制让步或私下还人情），示好与让步符合角色原设底线与当前筹码，不把原本高傲、戒备或对立的角色写软写媚，互动明快提气。\n</writing_style>",
   "addon_guided_options": "<guided_options_rule>\n【文末引导行动选项】\n正文结束后另起新行输出裸 <options> 块（不套反引号或 html 标签），给 3 条可直接发出的行动或台词选项，每条包在 <option>...</option> 内，纯中文不加序号和 emoji，约 20 字、最多 24 字（含标点），避开长破折号与否定排比：\n1. 务实推进：顺当前局势处理眼下关键事务或节点。\n2. 人物博弈：立规矩、谈条件、试探或拉近信任。\n3. 破局探索：换个角度试探、追查线索或更有魄力的行动。\n\n<options>\n<option>选项一具体行动与简短台词</option>\n<option>选项二具体行动与简短台词</option>\n<option>选项三具体行动与简短台词</option>\n</options>\n</guided_options_rule>",
   "hemini_slate_cot": "<slate_cot>\n【动笔前思维链】\n若有原生内部思考，用它做简短全局回忆与核对，不在内部思考里起草全文。\n输出开头先写闭合的 <think>...</think>（上限 450 字，电报体要点，不抒情不评判，内部不出现任何尖括号字符，提及标签只写英文名如 options）。按以下 5 行填实本轮可核验决策：\n【局势】当前时间地点、上轮现场衔接（人/距离/手持物）、本场相关已激活世界书规则与物品余量作为后台底账（正文只写新变化）；定本轮时间跨度与自然收尾点。\n【因果】先落实 {{user}} 明确写出的动作与情节，再写直接后果与本轮要兑现的阻力、耗时或代价；若卡片含状态栏/变量/插图，先列本轮实际变动字段与画面；未到收口则停在中途交锋，不提前结案。\n【黑箱】先列 1～2 条在场角色此刻亲眼见到、亲耳听到的事实作唯一依据；再列 1～3 件物理无从得知的信息（含未通姓名、玩家括号心理、隐藏设定、背后评价、跨界生词，无则写“无”）。合理猜测只当怀疑，不当已知事实，也不补造“之前提过”的前情。\n【活人】本轮开口焦点角色（1～3 人，分号隔开）：姓名=此刻独立目标与原设底线 / 反事实校验（抛开顺着 {{user}} 的惯性，按其利益与关系，拒绝·敷衍·讨价还价 vs 配合哪条更合理？合理就实写，条件到位或本就亲近就自然答应） / 本轮切入的新话头或动作；旁观者附半句非语言反应。\n【镜头】本轮首句切入细节；若连着几轮互动相近，直接选 1 个新变量推进局面（换子空间、转手头事、改条件、旁人新动静等）避免重复旧动作；情绪变化定一个一米外可见动作；正文末句落在动作、陈述台词或现场变化，不带问号。\n</slate_cot>",
@@ -536,7 +543,7 @@ const TEXT_PATCHES = [
   {
     where: "craft_anti_cliche_kinematics",
     from: "在最后一句对白、具体动作或当下画面定格处直接停笔，严禁写“夜晚才刚刚开始”“风暴正在酝酿”等总结升华尾句，亦严禁在正文末尾冒出“是要A，还是B，全看你此刻的选择/全在你一念之间”式系统选项腔。",
-    to: "正文在最后一句对白、具体动作或当下画面定格处利落收笔（后续若有卡片或世界书要求的变量更新块、状态栏、插图或选项块照常接续），不写“夜晚才刚刚开始”“风暴正在酝酿”等总结升华尾句，也不在正文末尾冒出“是要A，还是B，全看你此刻的选择/全在你一念之间”式系统选项腔。\n   - 角色提议或推动局面时，直接陈述判断、开出条件或先做半步动作，由双方互动自然推进；仅当角色因真实信息差需要核实未知事实时，把问句放在对话中段并顺势承接下文。正文最后一句（含角色对白）落定于具体动作、陈述台词或现场变化，不以问号（？/?）收尾，也不用等待表态的陈述式催答收尾。",
+    to: "正文在最后一句对白、具体动作或当下画面定格处利落收笔（后续若有卡片或世界书要求的变量更新块、状态栏、插图或选项块照常接续），不写“一切自此不同”“命运的齿轮悄然转动”等总结升华尾句，也不在正文末尾冒出“是要A，还是B，全看你此刻的选择/全在你一念之间”式系统选项腔。\n   - 角色提议或推动局面时，直接陈述判断、开出条件或先做半步动作，由双方互动自然推进；仅当角色因真实信息差需要核实未知事实时，把问句放在对话中段并顺势承接下文。正文最后一句（含角色对白）落定于具体动作、陈述台词或现场变化，不以问号（？/?）收尾，也不用等待表态的陈述式催答收尾。",
   },
   {
     where: "craft_anti_cliche_kinematics",
@@ -1419,6 +1426,7 @@ panelScript.content=panelScript.content.replace('/* @workshop-base */{}',()=>JSO
     .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
     .replace('/* @parsed-slate */""', () => JSON.stringify(parsedSlate))
     .replace('/* @own-text */{}', () => JSON.stringify(signatures))
+    .replace('/* @compact-choice */""', () => JSON.stringify(compactChoice))
     .replace('/* @history-rules */{}', () => JSON.stringify(historyRules))
     .replace('/* @news-text */{}', () => JSON.stringify(JSON.parse(read('src/news-text.json'))))
     .replace('/* @news-css */""', () => JSON.stringify(read('src/news.css')))

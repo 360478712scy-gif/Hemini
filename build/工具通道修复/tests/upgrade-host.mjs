@@ -53,7 +53,7 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   assert(saved.extensions.tavern_helper.scripts[0].content===target.extensions.tavern_helper.scripts[0].content);
   // 撤掉的规则：旧面板会把它当成玩家自建的带过来，新面板要自己清掉，开着的也清
   const gone = l => !l.some(r => r.id.endsWith('01a5b7d2e004'));
-  assert.equal(gone(initial.extensions.regex_scripts), ['1.2.5','1.2.6'].includes(from), '1.2.5 起原版已经移除旧规则，早期版本应带有该规则'); assert(gone(saved.extensions.regex_scripts), '硬盘上的新预设里还有撤掉的规则');
+  assert.equal(gone(initial.extensions.regex_scripts), ['1.2.5','1.2.6','1.2.7'].includes(from), '1.2.5 起原版已经移除旧规则，早期版本应带有该规则'); assert(gone(saved.extensions.regex_scripts), '硬盘上的新预设里还有撤掉的规则');
   assert(gone(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)), '当前设置里还有撤掉的规则');
   for (const rules of [saved.extensions.regex_scripts,await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)]) {
     assert.equal(rules.filter(r=>r.id.endsWith('01a5b7d2e028')).length,1,'升级后重复格式清理必须生效且只有一份');
@@ -88,7 +88,7 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
     chat_completion_source:'custom',custom_url:'http://127.0.0.1:1',custom_model:'pg-gemini-4-neon',custom_prompt_post_processing:''}));
   const view = await generate('试着打开窗户。',true);
   assert.equal(calls.length,1);
-  assert.equal(calls[0].tools?.[0]?.function?.name,'soliumbra_reply');
+  assert.equal(calls[0].tools?.[0]?.function?.name,'hemini_reply');
   assert.equal(view.channel?.path,'tool');
   assert(view.result.received && view.result.bodyPresent);
   await page.evaluate(async()=>{

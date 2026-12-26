@@ -30,7 +30,10 @@ function previousFile(from) {
     { encoding:'utf8', maxBuffer:4*1024*1024 });
   if (from === '1.2.5') return execFileSync('git', ['-C', repo, 'show', '9b7f0e1:' + filename],
     { encoding:'utf8', maxBuffer:4*1024*1024 });
-  if (['1.0.1', '1.1.3', '1.1.4', '1.1.5'].includes(from)) return fs.readFileSync(path.join(repo, filename), 'utf8');
+  if (from === '1.0.1') return fs.readFileSync(path.join(repo, filename), 'utf8');
+  if (['1.1.3','1.1.4','1.1.5','1.2.7'].includes(from))
+    return execFileSync('git', ['-C', repo, 'show', '4b8a8ad59819dc353c9e6e39e03e7092b24a4381:' + filename],
+      {encoding:'utf8', maxBuffer:4*1024*1024});
   const commit = from === '1.1.2' ? 'bc875efefcfe4883f210ef0d0f543910fc702de2' : '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f';
   return execFileSync('git', ['-C', repo, 'show', commit + ':' + filename],
     { encoding: 'utf8', maxBuffer: 2048 * 1024 });
@@ -55,7 +58,13 @@ try {
     fs.mkdirSync(path.join(temp,'src'));
     for (const id of ['stamp','context','archive-facts','memory','archive-evidence','semantic','layers','turn-state','display-repair','chat-css']) {
       const name = id + '.js', module = read('../src/' + name);
-      assert(panel.includes(module.trimEnd()), '构建产物与源码不一致 ' + name);
+      let emitted = module.trimEnd();
+      if (id === 'chat-css') {
+        const choice = read('../build.mjs').match(/const compactChoice = String\.raw`([^`]+)`;/)?.[1];
+        assert(choice, '没有找到紧凑选项匹配规则');
+        emitted = emitted.replace('/* @compact-choice */""', () => JSON.stringify(choice));
+      }
+      assert(panel.includes(emitted), '构建产物与源码不一致 ' + name);
       fs.writeFileSync(path.join(temp,'src',name),module);
     }
     for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt','sample-text.json','compat.js','cast.js']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
@@ -147,7 +156,7 @@ preset.prompt_order.forEach(o=>o.order.push({identifier:'hm_custom_upgrade',enab
       return route.fulfill({path:path.join(root,'dist',f),contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'}});
     }`)
       .replace('calls.push(d);', `calls.push(d);
-    if(d.tools?.some(t=>t.function?.name==='soliumbra_reply'))return sendTool(route,d,'风吹进了屋子。','normal');`);
+    if(d.tools?.some(t=>t.function?.name==='hemini_reply'))return sendTool(route,d,'风吹进了屋子。','normal');`);
     for (const file of ['upgrade-host.mjs','host-cases.mjs']) fs.copyFileSync(local('tests',file),path.join(temp,'tests',file));
     const fixtureSource = `import {testUpgrade} from './upgrade-host.mjs';
 import {sendTool} from './host-cases.mjs';
@@ -162,6 +171,7 @@ import {sendTool} from './host-cases.mjs';
       ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
       ['1.1.3','469262c4087f7a7d632f3eb169e85bee3027b5f1c585ec242bd4234f83f67ff6'],
       ['1.1.4','498876df3596efbcaf32d572af04144cc81dfdacef18f5c3d6db9eefa5aed213'],
+      ['1.2.7','e15cfc0e83240dc34e54426d59e999da82260f712849392cef7c6d4fd7474474'],
       ['1.2.6','a7bf75dfd3bc4f020bb4ec69b1d552d1b91cc787d7b85cbf016f155f96e25c5d'],
       ['1.2.5','d5f8ab6050c9c7a17d317f6d01f787f992d56b35d752175bcee98e91ffa1adcd'],
       ['1.1.5','2e7bf1601b349b38595030956a9b885f6b63e92ba77507b05b2be746d88673cd']]) {
@@ -222,7 +232,7 @@ import {sendTool} from './host-cases.mjs';
     for (const mark of [split,wire]) assert.equal(src.split(mark).length,2,'需复核宿主测试接入点');
     const extension = read('tests/host-cases.mjs');
     const prelude = src.slice(0,src.indexOf(split)).replace(wire, () => wire + '\n' +
-      "    if (d.tools?.some(t => t.function?.name === 'soliumbra_reply') && scenario !== 'plain') " +
+      "    if (d.tools?.some(t => t.function?.name === 'hemini_reply') && scenario !== 'plain') " +
       "return sendTool(route, d, d.type === 'swipe' && candidate !== null ? candidate : reply, scenario);");
     fs.writeFileSync(path.join(temp,'tests/host-cases.mjs'),extension);
     for (const file of ['form-history.mjs','form-host.mjs','word-host.mjs','pair-host.mjs','layers-host.mjs','state-host.mjs'])

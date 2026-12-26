@@ -23,7 +23,7 @@ const {log, ui, wire} = vm.runInNewContext(src,{
 });
 const plain = (finish='stop', content='她推开门，把刚买的花递给他。') =>
   ({ model:'fixture-neon',provider:'渠道A', choices:[{message:{content},finish_reason:finish}] });
-const reply = (name='soliumbra_reply', args=JSON.stringify({game_content:'一条合成回复。'})) =>
+const reply = (name='hemini_reply', args=JSON.stringify({reply_text:'一条合成回复。'})) =>
   ({ modelVersion:'fixture-h',provider_name:'渠道B',
     choices:[{message:{tool_calls:[{function:{name,arguments:args}}]},finish_reason:'tool_calls'}] });
 let id = 0;
@@ -58,7 +58,7 @@ assert.equal(state.row.start.provider,'渠道A');
 assert.equal(state.row.end.model,'fixture-h');
 assert.equal(state.counts.requests,2);
 assert.equal(state.counts.final,1);
-assert(!/合成回复|推开门|game_content/.test(JSON.stringify(state)));
+assert(!/合成回复|推开门|reply_text/.test(JSON.stringify(state)));
 const html=ui.delivery(t.report);
 for (const x of ['1 / 1','首次 · 服务商拦截','最终 · 收到正文','渠道A → 渠道B','fixture-neon → fixture-h']) assert(html.includes(x),x);
 await end(t); assert.equal(log.stats().counts.total,1,'重复结算不累加');
@@ -78,7 +78,7 @@ assert.equal(state.row.first,'refusal');
 assert.equal(state.row.last,'ok');
 
 for (const [response,want,options] of [
- [plain('length'),'length'], [reply('context'),'tool'], [reply('soliumbra_reply','{"game_content":"半'),'tool'],
+ [plain('length'),'length'], [reply('context'),'tool'], [reply('hemini_reply','{"reply_text":"半'),'tool'],
  [plain(null),'unknown'], [plain('stop',''),'empty'], [{error:{message:'probe'}},'service'],
  [plain(),'http',{status:400}], [{promptFeedback:{blockReason:'SAFETY'}},'blocked'],
  ['data: '+JSON.stringify(plain(null))+'\n\n','cut'],
@@ -138,7 +138,7 @@ t=begin();feed(reply(),{data:{model:'different'}});state=await end(t);
 assert.equal(state.changed.length,0);
 t=begin();feed({...plain(),provider:undefined});state=await end(t);
 assert.equal(state.changed.length,0);
-const native = {name:'soliumbra_reply',args:{game_content:'一条合成回复。'}};
+const native = {name:'hemini_reply',args:{reply_text:'一条合成回复。'}};
 for (const [raw, expected, options] of [
   [{candidates:[{content:{parts:[{functionCall:native}]},finishReason:'STOP'}]}, 'ok'],
   [{responseContent:{parts:[{functionCall:native}]}}, 'unknown'],

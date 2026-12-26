@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { panelSteps } from './panel-steps.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-const tool = 'soliumbra_reply';
+const tool = 'hemini_reply';
 export function sendTool(route, d, text, scenario) {
   assert.equal(d.stream,true);
   if (typeof text === 'function') {
@@ -22,7 +22,7 @@ export function sendTool(route, d, text, scenario) {
   if (scenario==='filtered') return route.fulfill({contentType:'text/event-stream',
     body:frame({role:'assistant',content:text},'content_filter')+'data: [DONE]\n\n'});
   const start = {index:0,id:'fixture-body',type:'function',function:{name:tool,arguments:''}};
-  const payload = JSON.stringify({think_nya:'不应注入的测试值',nested:{game_content:'不能显示'},game_content:text});
+  const payload = JSON.stringify({turn_note:'不应注入的测试值',nested:{reply_text:'不能显示'},reply_text:text});
   const raw = scenario==='broken' ? payload.slice(0,-2)+'\\' : payload;
   if (scenario==='batch') return route.fulfill({contentType:'text/event-stream',body:[
     frame({role:'assistant'}),frame({}),frame({}),frame({tool_calls:[{...start,function:{name:tool,arguments:raw}}]}),
@@ -102,7 +102,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(req.tools[0].function.name,tool);
   assert.equal(req.tool_choice,'required');
   assert.equal(req.max_tokens,65535);
-  assert.deepEqual(Object.keys(req.tools[0].function.parameters.properties),['game_content']);
+  assert.deepEqual(Object.keys(req.tools[0].function.parameters.properties),['reply_text']);
   assert(req.messages.some(m=>m.role==='system'&&m.content.includes('<narrative_charter>')));
   const user=req.messages.findLastIndex(m=>m.role==='user');
   assert(user>0 && req.messages.slice(user+1).some(m=>m.role==='system'));
@@ -421,7 +421,7 @@ export async function testChannel({page,calls,errors,data,inspect,generate,respo
   assert.equal(scoped.channel.path,'tool');
   assert.equal(scoped.channel.sources,1,JSON.stringify([scoped.channel,scoped.layout.map(x=>[x.role,x.source,x.chars])]));
   assert.equal(packed.tools.length,2);assert.equal(packed.tool_choice.function.name,tool);
-  assert(ix>0&&packed.messages[ix+1].tool_calls[0].function.name==='context');
+  assert(ix>0&&packed.messages[ix+1].tool_calls[0].function.name==='hemini_scene');
   assert.equal(packed.messages[ix+2].role,'tool');
   assert.equal(packed.messages[ix+2].tool_call_id,packed.messages[ix+1].tool_calls[0].id);
   assert.equal(packed.messages[ix+2].content,contextValue);

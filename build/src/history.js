@@ -8,14 +8,48 @@ const HeminiHistory = (() => {
   // 只读出完整网页面板的可见内容，不创建 DOM、不运行卡片代码。普通代码示例保持原样。
   const webPart = /<(style|script|template|svg)\b[^<>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi;
   const layout = /<\/?(?:html|head|body|title|meta|link|base|div|span|main|nav|section|article|footer|header|aside|details|summary|b|i|strong|em|small|label|a|button|ol|ul|li|dl|dt|dd|p|br|hr|time|h[1-6]|table|thead|tbody|tr|th|td|figure|figcaption|form|input|textarea|select|option|output|progress|canvas)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  // 有些 GAL 卡只有空对白框和按钮，台词在 JSON 数据块或内联脚本里。
+  // 仅收集对白字段、台词数组、直接写入画面的字符串。不求值，也不把事件处理和资源地址带回历史。
+  const storyKey = /^(?:(?:current|scene|story|dialogue|dialog|line|game)[_-]?)?(?:lines?|texts?|dialogues?|dialogs?|narration|narrative|story|speaker|content|message|innerText|textContent|innerHTML|对白|台词|旁白|剧情|说话人|文本)$/i;
+  function panelLines(source, out) {
+    const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|[\w$\u4e00-\u9fff]+|[^\s]/g;
+    const arrays = [];
+    let prev='', key='';
+    for (const [token] of source.matchAll(tokens)) {
+      if (token.startsWith('//') || token.startsWith('/*')) continue;
+      const field = (prev===':' || prev==='=') && storyKey.test(key);
+      if (token==='[' || token==='{') arrays.push(token==='[' && field);
+      if (token===']' || token==='}') arrays.pop();
+      let value=token;
+      if (/^["'\x60]/.test(token)) {
+        value=token.slice(1,-1);
+        if (field || (arrays.at(-1) && (prev==='[' || prev===','))) {
+          if (token[0]==='"') {
+            try { value=JSON.parse(token); } catch { /* JS 允许单独的转义字符 */ }
+          } else value=value.replace(/\\(['"\\\x60])/g,'$1').replace(/\\n/g,'\n');
+          const line=value.replace(webPart,' ').replace(/<[^<>\n]+>/g,' ').trim();
+          if (line && !/^(?:data:|https?:\/\/)|\$\{|<\/?(?:script|style)\b/i.test(line)) out.push(line);
+        }
+      }
+      key=prev;
+      prev=value;
+    }
+  }
   function visiblePage(page, fallback) {
     if (!/<(?:style|script|html|body)\b/i.test(page) || /<%|<pre\b|<code\b/i.test(page)) return fallback;
-    const body = page.replace(webPart, '\n');
-    if (/<\/?(?:style|script|template|svg)\b/i.test(body) || !/<(?:html|body|div|section|details|article|table|p|main|span|button|figure)\b/i.test(body)) return fallback;
+    const lines=[];
+    const body = page.replace(webPart, (block,tag) => {
+      if (tag?.toLowerCase()==='script') panelLines(block.slice(block.indexOf('>')+1,block.lastIndexOf('<')),lines);
+      return '\n';
+    });
+    if (/<\/?(?:style|script|template|svg)\b/i.test(body) || !/<(?:html|body|div|section|details|article|table|p|main|span|button|figure|canvas)\b/i.test(body)) return fallback;
     const text = body.replace(/<!doctype\s+html\s*>|<head\b[^<>]*>[\s\S]*?<\/head\s*>/gi, '\n')
       .replace(layout, tag => /^<\/?(?:span|b|i|strong|em|small|a)\b/i.test(tag) ? '' : '\n')
       .replace(/\r?\n(?:[ \t]*\r?\n)*[ \t]*/g, '\n').trim();
-    return '\n' + text + '\n';
+    if (!lines.length) return '\n' + text + '\n';
+    const shown=new Set(text.split('\n').map(s=>s.trim()));
+    const story=[text,...lines.filter(line => !shown.has(line))].filter(Boolean).join('\n');
+    return '\n' + story + '\n';
   }
   function panels(text) {
     if (typeof text !== 'string' || !/<(?:script|style|html|body)\b/i.test(text) || /<%/.test(text)) return text;

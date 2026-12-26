@@ -8,7 +8,7 @@ const send=async (_,init)=>{
   const packet=JSON.parse(init.body);
   calls.push(packet);
   return Response.json({choices:[{message:{role:'assistant',tool_calls:[{type:'function',function:{
-    name:'soliumbra_reply',arguments:'{"game_content":"回包"}'}}]},finish_reason:'tool_calls'}]});
+    name:'hemini_reply',arguments:'{"reply_text":"回包"}'}}]},finish_reason:'tool_calls'}]});
 };
 const W={fetch:send,Function,Headers,Response,DOMException};
 const config={mode:'full',toolBody:true,toolSession:true,toolCoexist:true,requireBody:true};
@@ -30,12 +30,12 @@ function prepare(id,custom=true) {
     assert.equal((await res.json()).choices[0].message.content,'回包');
     assert.equal(turn.report.channel.path,'tool');
     const packet=calls.at(-1);
-    assert.ok(packet.messages.find(m=>m.tool_call_id==='call_init_context_00')?.content.includes('\n'+id+'\n'));
-    assert.equal(packet.messages.at(-1).tool_call_id,'call_sync_final');
+    assert.ok(packet.messages.find(m=>m.tool_call_id==='hm_scene_start')?.content.includes('\n'+id+'\n'));
+    assert.equal(packet.messages.at(-1).tool_call_id,'hm_scene_turn');
     assert.ok(!Object.hasOwn(JSON.parse(packet.messages.at(-1).content),'user_input'));
-    assert.equal(packet.tools[1].function.name,'context');
-    assert.equal(packet.tools[0].function.name,'soliumbra_reply');
-    assert.equal(packet.tool_choice.function.name,'soliumbra_reply');
+    assert.equal(packet.tools[1].function.name,'hemini_scene');
+    assert.equal(packet.tools[0].function.name,'hemini_reply');
+    assert.equal(packet.tool_choice.function.name,'hemini_reply');
     assert.deepEqual(JSON.parse(custom?packet.custom_include_body:packet.additional_parameters.include_body),
       {temperature:.1,toolConfig:{retrievalConfig:{region:'x'}}});
     assert.deepEqual(JSON.parse(custom?packet.custom_exclude_body:packet.additional_parameters.exclude_body),['logprobs']);
@@ -96,7 +96,7 @@ for (const [choice,inc,exc,want] of [
   assert.equal(req.custom_include_body,want);
   assert.equal(req.custom_exclude_body,exc);
   assert.equal(JSON.stringify(data),before);
-  assert.deepEqual(req.tools.map(t=>t.function.name),['mvu_VariableUpdate','soliumbra_reply','context']);
+  assert.deepEqual(req.tools.map(t=>t.function.name),['mvu_VariableUpdate','hemini_reply','hemini_scene']);
 }
 for (const clean of cleanupFns) clean();
 console.log('并发发包、连接附加参数、归档工具参数切换、重挂验证通过');

@@ -145,7 +145,7 @@ export function checkFormHistory({fixture, assert, channel, checkSession, pairFi
     assert.deepEqual(ctx.chat,chat);
     assert.equal(data.tools.length,1);
     assert.equal(data.tool_choice,'required');
-    assert.deepEqual(Object.keys(data.tools[0].function.parameters.properties),['game_content']);
+    assert.deepEqual(Object.keys(data.tools[0].function.parameters.properties),['reply_text']);
     const rows=data.messages, index=2+depthCount;
     const [world,page,response]=rows.slice(index,index+3);
     const call=page.tool_calls[0], result=JSON.parse(response.content);
@@ -154,9 +154,9 @@ export function checkFormHistory({fixture, assert, channel, checkSession, pairFi
     assert.equal(world,x.source);
     assert.equal(world.content,worldText);
     assert.equal(page.role,'assistant');assert.equal(response.role,'tool');
-    assert.equal(call.function.name,'soliumbra_reply');
+    assert.equal(call.function.name,'hemini_reply');
     assert.equal(response.tool_call_id,call.id);assert.equal(response.name,call.function.name);
-    const body=JSON.parse(call.function.arguments).game_content;
+    const body=JSON.parse(call.function.arguments).reply_text;
     assert(body.includes('选一张桌子')&&!/<(?:style|script)\b/.test(body));
     assert.deepEqual(result,{role:'user',user_input:submission});
     assert.equal(submission,ctx.chat[1].mes);

@@ -1,4 +1,4 @@
-// 定向回归测试：分层对话末尾 call_sync_final 的默认瘦身、toolDirectives 白名单与零丢失不变量。
+// 定向回归测试：分层对话末尾 hm_scene_turn 的默认瘦身、toolDirectives 白名单与零丢失不变量。
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -75,9 +75,9 @@ async function runCase({ messages, floor, playerMes, toolDirectives, toolContext
     });
     assert.equal(packets.length, mergeRetry ? 2 : 1);
     const packet = packets[0];
-    const init = packet.messages.find(m => m.tool_call_id === 'call_init_context_00');
+    const init = packet.messages.find(m => m.tool_call_id === 'hm_scene_start');
     const tail = packet.messages.at(-1);
-    assert.equal(tail.tool_call_id, 'call_sync_final');
+    assert.equal(tail.tool_call_id, 'hm_scene_turn');
     if (mergeRetry) assert.deepEqual(packets[1].messages.at(-1), tail);
     return { packet, init, tail, sync: JSON.parse(tail.content) };
   } finally {
@@ -168,7 +168,7 @@ for (const td of [false, undefined]) {
     assert.equal(r.sync.user_input, '继续');
     assert(r.sync.format_checklist && r.sync.format_checklist.includes('<think>'), '默认保留 format_checklist');
     assert(r.sync.format_checklist.includes('角色卡与世界书约定的结构标签'), '默认保留通用卡片格式提醒');
-    assert(r.tail.content.length < 360, '默认 call_sync_final 应精简，实际 ' + r.tail.content.length);
+    assert(r.tail.content.length < 360, '默认 hm_scene_turn 应精简，实际 ' + r.tail.content.length);
     assert(r.init.content.includes('<UpdateVariable>') && r.init.content.includes('<action>'), 'init 中完整保留原 system 内容');
   }
 }
@@ -177,7 +177,7 @@ for (const td of [false, undefined]) {
 {
   const off = await runCase({ messages: makeHeavyMessages(), floor: 1, playerMes: '继续', toolDirectives: false });
   const on = await runCase({ messages: makeHeavyMessages(), floor: 1, playerMes: '继续', toolDirectives: true, stream: true, mergeRetry: true });
-  assert.equal(sha(off.init.content), sha(on.init.content), '开关 toolDirectives 不得影响 call_init_context_00 前缀缓存');
+  assert.equal(sha(off.init.content), sha(on.init.content), '开关 toolDirectives 不得影响 hm_scene_start 前缀缓存');
   assert.equal(on.sync.live_directives, '每轮必须用 <now_plot>...</now_plot> 包裹正文，并在末尾附上 <action>...</action> 行动栏。');
   for (const banned of [
     'UpdateVariable', 'JSONPatch', '_.set', '_.get', '装备列表', 'status_current_variables',
@@ -220,7 +220,7 @@ for (const td of [false, undefined]) {
     ];
     const r = await runCase({ messages: msgs, floor: 1, playerMes: '我推开门。', toolDirectives: false });
     assert.equal(r.sync.user_input, '<user_input>玩家：我推开门。</user_input>');
-    assert.equal(r.sync.live_world_state, blob, 'trailing user 数据块必须完整保留在 live_world_state');
+    assert.equal(r.sync.scene_updates, blob, 'trailing user 数据块必须完整保留在 scene_updates');
     assert.equal('live_directives' in r.sync, false);
   }
 
@@ -254,7 +254,7 @@ for (const td of [false, undefined]) {
     ];
     const r = await runCase({ messages: msgs, floor: 1, playerMes: '我推开门。', toolDirectives: false });
     assert.equal(r.sync.live_directives, d3, '连续尾取：d2+d3 超 800 时不跳过 d2 捡 d1');
-    assert.equal(r.sync.live_world_state, [d1, d2, wMid].join('\n\n'), '溢出回流保持原始时间顺序且 0 字节丢失');
+    assert.equal(r.sync.scene_updates, [d1, d2, wMid].join('\n\n'), '溢出回流保持原始时间顺序且 0 字节丢失');
   }
 }
 
@@ -302,10 +302,10 @@ for (const toolContext of [false, true]) {
     assert.equal(r.sync.user_input, '抬头看钟楼。');
     assert.equal('live_directives' in r.sync, false);
     if (toolContext) {
-      assert(r.packet.messages.some(m => m.tool_call_id === 'call_context_1' && m.content === worldText));
-      assert.equal('live_world_state' in r.sync, false);
+      assert(r.packet.messages.some(m => m.tool_call_id === 'hm_world_1' && m.content === worldText));
+      assert.equal('scene_updates' in r.sync, false);
     } else {
-      assert.equal(r.sync.live_world_state, worldText);
+      assert.equal(r.sync.scene_updates, worldText);
     }
   }
 }

@@ -8,13 +8,13 @@ const reader=vm.runInNewContext(src+'\nHeminiToolBody.reader');
 assert.equal(typeof reader,'function','工具正文解码器接入点已变');
 const paragraph='她撑起旧雨伞，转过脸，指了指书架最上面那只木盒。\n“那封信还在，你要看看吗？”\n纸条上有一行小字 "for tomorrow"。雨从檐角滴下来。\n\n';
 const body=paragraph.repeat(150).slice(0,7263);
-const size=JSON.stringify({game_content:body}).length;
+const size=JSON.stringify({reply_text:body}).length;
 console.log('模拟正文字符',body.length,'含 JSON 字符',size);
 for(const frame of [size,32,4]){
   const times=[];
   for(let k=-15;k<120;++k){
     const start=performance.now();
-    const args=JSON.stringify({game_content:body});
+    const args=JSON.stringify({reply_text:body});
     const decode=reader();
     for(let i=frame;i<args.length;i+=frame)decode.read(args.slice(0,i));
     const full=decode.read(args),ok=decode.complete();

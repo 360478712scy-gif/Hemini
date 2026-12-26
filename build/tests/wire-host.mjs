@@ -4,10 +4,10 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 function stream(body, { plain, end='tool_calls', cut, corrupt, args, native, wrapped } = {}) {
-  const raw = args ?? JSON.stringify({game_content:body});
+  const raw = args ?? JSON.stringify({reply_text:body});
   const frame = (delta, finish_reason=null) => 'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
   let data = frame(plain ? {content:body} : {tool_calls:[{
-    index:0,id:'first',type:'function',function:{name:'soliumbra_reply',arguments:''}
+    index:0,id:'first',type:'function',function:{name:'hemini_reply',arguments:''}
   }]});
   if (!plain) {
     for (const char of cut ? raw.slice(0,-2) : raw)
@@ -67,8 +67,8 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
     const normal='站长从抽屉里取出两张旧车票，抬起头看向窗外。';
     for (const [kind,opts,body=normal] of [
       ['full',{}],['filter',{cut:true,end:'content_filter'}],
-      ['syntax',{args:'{"game_content":"他说"慢点"。\\z已经到站。","extra":"旁支"}'},'他说"慢点"。\\z已经到站。'],
-      ['separator',{args:'{"game_content":"'+normal+'"\n"other":"旁支字段"}'}],
+      ['syntax',{args:'{"reply_text":"他说"慢点"。\\z已经到站。","extra":"旁支"}'},'他说"慢点"。\\z已经到站。'],
+      ['separator',{args:'{"reply_text":"'+normal+'"\n"other":"旁支字段"}'}],
       ['options',{},normal+'<options>试乘\n车门已经打开，车外响起清脆的铃声。'],
       ['mind',{},normal+'<mind_log>他在想什么。\n车门已经打开，车外响起清脆的铃声。'],
       ['unclear',{},normal+'<options>未完的选项'],
@@ -87,7 +87,7 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       if (kind==='full') {
         const pkt=packets[n].body;
         assert.equal(pkt.tool_choice,'required');
-        assert.deepEqual(pkt.tools.map(t=>t.function.name),['soliumbra_reply','context']);
+        assert.deepEqual(pkt.tools.map(t=>t.function.name),['hemini_reply','hemini_scene']);
         assert.equal(pkt.toolConfig,undefined);
       }
       if (kind!=='error') assert.equal(m.mes,body,kind);

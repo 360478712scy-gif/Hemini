@@ -170,13 +170,13 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(p1.includes('你推开木门时'), '发给模型：正文不能被误删');
 }
 {
-  const plan='<think>格式 `game_content` 示例 `<think>...</think>`\n`[场外|示例]标记[/场外]`\n`soliumbra_reply`</think>\n';
+  const plan='<think>格式 `reply_text` 示例 `<think>...</think>`\n`[场外|示例]标记[/场外]`\n`hemini_reply`</think>\n';
   const answer='<think>\n【局势】甲\n【因果】乙</think>\n<game>站台</game>\n[场外|旅客]等车[/场外]\n<UpdateVariable>状态</UpdateVariable>';
   const rx=scripts.find(x=>x.scriptName.endsWith('清理重复格式说明'));
   for (const fn of [runPromptRegex,runDisplayRegex]) {
     check(fn(scripts,plan+answer,0)===fn(scripts,answer,0),'显示和历史清除格式预演，保留完整正文与卡片标记');
   }
-  for(const raw of [answer,plan,plan+'正常回复'+answer,'普通开头'+plan+answer,plan.replace('game_content','例子')+answer,plan.replace('</think>`','</think>')+answer]) {
+  for(const raw of [answer,plan,plan+'正常回复'+answer,'普通开头'+plan+answer,plan.replace('reply_text','例子')+answer,plan.replace('</think>`','</think>')+answer]) {
     check(runDisplayRegex([rx],raw,0)===raw,'格式示例缺少完整证据时保留原文');
   }
   check(runPromptRegex([rx],plan+answer,0,1)===plan+answer,'用户输入原样保留');

@@ -3,6 +3,7 @@
 const HeminiRetryCopy = Object.freeze({
     title:'本轮未收到正文', apology:'仅收到一段模板道歉', explanation:'回复仅含拒答说明', filter:'服务返回了内容过滤提示',
     notice:'仅收到一条服务提示', empty:'未返回任何正文内容', connection:'连接或内容接收未完成',
+    missingTool:'服务只返回了普通文字，未调用正文工具',
     streaming:'正在接收回复', length:'输出达到上限', interrupted:'生成已停止',
     timeout:'等待自动重试已超时', budget:'剩余时间不足以再次重试',
     mixed:'起初{first}，最终{last}', attempts:'已为你自动重试{n}次', next:'你可以稍后重新生成本轮回复',

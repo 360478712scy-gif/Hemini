@@ -227,7 +227,7 @@ const HeminiFormHistory = (() => {
     const {input, source, at} = pair, {index, page, outgoing} = match;
     // 第一条非系统消息仍须是酒馆的 user 消息。只允许已核实的本轮资料在此处起头。
     // 历史仅配对一次，工具返回显式标注发言人。绝不对已保存的表单再次执行动作。
-    const { opening, result, args, response } = HeminiTurnHistory.pair('soliumbra_reply', 'turn_form_1', outgoing.compact, input.content);
+    const { opening, result, args, response } = HeminiTurnHistory.pair('hemini_reply', 'turn_form_1', outgoing.compact, input.content);
     const saved = page.content.length + input.content.length - args.length - response.length;
     if (saved < 1024 || JSON.stringify([page, input]).length <= JSON.stringify([opening, result]).length) return;
     const copy = messages.slice();

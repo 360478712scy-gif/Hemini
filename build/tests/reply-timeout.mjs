@@ -44,13 +44,14 @@ function setup() {
   let signal;
   // 模拟宿主在服务端连上前不理会 AbortSignal。
   const p=api.hook.timed(o=>{signal=o.signal;return new Promise(()=>{});},{},t).catch(e=>e.name);
-  await advance(149999);assert(!signal.aborted);
+  await advance(150000);assert(!signal.aborted);
+  await advance(29999);assert(!signal.aborted);
   await advance(1); assert.equal(await p,'TimeoutError'); assert(signal.aborted);
   assert.equal(t.result.waitTimeout,'first'); assert.equal(timers.size,0);
 }
 {
   const {feed,t,advance,timers}=setup(), c=await feed();
-  for(let i=0;i<150;i++) {
+  for(let i=0;i<180;i++) {
     await c.write(i%2 ? ': ping\n\n' : 'data: {"choices":[{"delta":{"reasoning_content":"..."}}]}\n\n');
     c.grow(' '.repeat(i+1)); await advance(1000);
   }
@@ -60,7 +61,7 @@ function setup() {
 }
 {
   const {feed,t,advance,timers}=setup(), c=await feed();
-  await advance(100000); let text='';
+  await advance(169000); let text='';
   for (let i=0;i<18;i++) {
     text+='字'; await c.write('字'); c.grow(text);
     await advance(53000); assert(!c.signal.aborted);
@@ -78,9 +79,9 @@ function setup() {
 {
   const {feed,t,advance,timers}=setup(), c=await feed();
   await advance(100000); c.end(); await c.result; await settle();
-  const retry=await feed();await advance(49999);assert(!retry.signal.aborted);
+  const retry=await feed();await advance(79999);assert(!retry.signal.aborted);
   await advance(1); assert.equal((await retry.result).error,'TimeoutError');
-  assert.equal(t.replyDeadline,150000);assert.equal(timers.size,0);
+  assert.equal(t.replyDeadline,180000);assert.equal(timers.size,0);
 }
 {
   const {feed,t,advance,timers}=setup(), c=await feed();
@@ -97,7 +98,7 @@ for(const [pieces,wait] of [[['data: [DO','NE]\r\n\r\n'],350],
 {
   const {feed,advance,timers}=setup();
   const a=await feed(), b=await feed({result:{},report:{channel:{}}});
-  await advance(110000); b.grow('正常'); await advance(40000);
+  await advance(140000); b.grow('正常'); await advance(40000);
   assert.equal((await a.result).error,'TimeoutError');assert(!b.signal.aborted);
   b.end(); await b.result; await settle(); assert.equal(timers.size,0);
 }

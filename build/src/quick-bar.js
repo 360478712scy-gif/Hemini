@@ -247,7 +247,7 @@ const quickBar = (() => {
       cleanupFns.push(() => bodyObs.disconnect());
     }
     try {
-      const ctx = W.SillyTavern && typeof W.SillyTavern.getContext === 'function' ? W.SillyTavern.getContext() : null;
+      const ctx = typeof W.SillyTavern?.getContext === 'function' ? W.SillyTavern.getContext() : null;
       const es = ctx && ctx.eventSource;
       const et = ctx && ctx.eventTypes;
       if (es && typeof es.on === 'function' && et) {

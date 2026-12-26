@@ -15,7 +15,7 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     const { data, turn:{report:r}, ctx } = x;
     assert(r.channel.session,r.channel.sessionSkip);
     assert.deepEqual(saved,ctx.chat); assert.deepEqual(copy,original);
-    assert.equal(data.tools.length,1);assert.equal(data.tools[0].function.name,'soliumbra_reply');
+    assert.equal(data.tools.length,1);assert.equal(data.tools[0].function.name,'hemini_reply');
     assert.equal(data.tool_choice,'required');
     const msgs=data.messages;
     assert.deepEqual(Array.from(msgs).filter(m=>m.role==='system'),copy.filter(m=>m.role==='system'));
@@ -72,7 +72,7 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     assert(x.turn.report.channel.session.depth);
     assert.equal(x.data.messages.at(-1).role,'tool');
     assert(x.data.messages.slice(x.data.messages.findIndex(m=>m.role!=='system')).every(m=>m.role!=='system'));
-    assert.equal(calls[0].result.opening.game_content,'开场');
+    assert.equal(calls[0].result.opening.reply_text,'开场');
     const content=JSON.stringify(calls);
     for (const text of expected) assert.equal(content.split(JSON.stringify(text)).length,2,'每楼保留一次');
     assert(!content.includes('规则甲'));
@@ -109,17 +109,17 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
         const [opening,sync]=verify(x);
         assert(x.turn.report.channel.form && x.turn.report.channel.session.live);
         assert.equal(opening.args.query,'opening');
-        assert(!/<(?:style|script)\b/.test(opening.result.opening.game_content));
-        assert.equal(sync.result.live_world_state,worldText);assert.equal(sync.result.user_input,submission);
+        assert(!/<(?:style|script)\b/.test(opening.result.opening.reply_text));
+        assert.equal(sync.result.scene_updates,worldText);assert.equal(sync.result.user_input,submission);
         assert(!JSON.stringify(opening).includes(worldText));assert(!JSON.stringify(x.turn.report).includes(worldText));
       }
       const y=prep(pairFixture());y.data.model=model;y.turn.type=y.stream.type=type;
       const [open,past,last]=verify(y);
-      assert.equal(open.result.opening.game_content,'开场');assert.equal(open.result.user_input,'你好');
-      assert.equal(past.name,'hemini_history');assert.equal(past.args.game_content,'收起茶杯。');
+      assert.equal(open.result.opening.reply_text,'开场');assert.equal(open.result.user_input,'你好');
+      assert.equal(past.name,'hemini_history');assert.equal(past.args.reply_text,'收起茶杯。');
       assert.equal(past.result.user_input,'下雨了。');
-      assert.equal(last.args.game_content,y.ctx.chat[4].mes.split('<options>')[0]);
-      assert(!last.result.live_world_state);
+      assert.equal(last.args.reply_text,y.ctx.chat[4].mes.split('<options>')[0]);
+      assert(!last.result.scene_updates);
     }
   }
   const omit = (x, at, n) => {
@@ -135,7 +135,7 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     omit(x,2,2);
     if (latest) {omit(x,3,2);x.ctx.chat.splice(4);x.turn.floor=3;}
     const calls=verify(x);
-    assert.equal(calls[0].result.opening?.game_content,'开场','归档后第一条可见楼为玩家时仍保留开场');
+    assert.equal(calls[0].result.opening?.reply_text,'开场','归档后第一条可见楼为玩家时仍保留开场');
     assert(!JSON.stringify(x.data.messages).includes('收起茶杯'));
     assert.equal(JSON.stringify(x.data.messages).split('下雨了。').length,2);
     assert.equal(calls.at(-1).result.user_input,x.ctx.chat.at(-1).mes);
@@ -193,7 +193,7 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
     const before=x.data.messages.slice();
     x.attach();
     assert(!x.turn.report.channel.session && !x.turn.report.channel.pairs,'普通回复后隔着系统规则也不产生连续工具请求');
-    assert.equal(x.data.tools?.[0]?.function.name,'soliumbra_reply');
+    assert.equal(x.data.tools?.[0]?.function.name,'hemini_reply');
     assert.equal(x.data.messages.length,before.length);
     before.forEach((msg,i)=>assert.equal(x.data.messages[i],msg));
   }
@@ -206,7 +206,7 @@ export function checkSession({ assert, pairFixture, make, submission, worldText 
   {
     const x=prep(pairFixture());omit(x,3,4);x.ctx.chat.splice(2);x.turn.floor=1;
     const [open,sync]=verify(x);
-    assert.deepEqual(open.result,{opening:{role:'assistant',game_content:'开场'}});
+    assert.deepEqual(open.result,{opening:{role:'assistant',reply_text:'开场'}});
     assert.deepEqual(sync.result,{role:'user',user_input:'你好'});
   }
   {

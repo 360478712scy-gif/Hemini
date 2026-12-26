@@ -546,7 +546,7 @@ const updaterEngine = (() => {
     if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
     if (!manifest) return { ok: false, reason: 'no_manifest' };
 
-    const ctx = W.SillyTavern && typeof W.SillyTavern.getContext === 'function' ? W.SillyTavern.getContext() : null;
+    const ctx = typeof W.SillyTavern?.getContext === 'function' ? W.SillyTavern.getContext() : null;
     const pm = ctx && typeof ctx.getPresetManager === 'function' ? ctx.getPresetManager('openai') : null;
     const oai = ctx && ctx.chatCompletionSettings;
     if (!ctx || !pm || !oai || typeof pm.savePreset !== 'function') {

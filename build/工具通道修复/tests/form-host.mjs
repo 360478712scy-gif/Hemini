@@ -22,13 +22,13 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
   assert((await inspect()).config.toolForms);
   await panel.close();
   const verify=(packet,r)=>{
-    const items=packet.messages, index=items.findIndex(m=>m.tool_calls?.[0]?.function?.name==='soliumbra_reply');
+    const items=packet.messages, index=items.findIndex(m=>m.tool_calls?.[0]?.function?.name==='hemini_reply');
     assert(index>0,JSON.stringify([r?.channel,items.map(m=>[m.role,m.content?.length])]));
     const call=items[index].tool_calls[0],v=items[index+1];
     assert.equal(items[index-1].role,'user');assert.equal(items[index-1].content,worldText);
     assert.equal(v.role,'tool');assert.equal(v.tool_call_id,call.id);
     assert.deepEqual(JSON.parse(v.content),{role:'user',user_input:submission});
-    const clean=JSON.parse(call.function.arguments).game_content;
+    const clean=JSON.parse(call.function.arguments).reply_text;
     assert(clean.includes('选一张桌子')&&!clean.includes('<script>')&&!clean.includes('<style>'));
     assert.equal(packet.tools.length,1);assert.equal(packet.tool_choice,'required');
     assert.equal(r.channel.form,true);assert.equal(r.channel.path,'tool');
@@ -107,7 +107,7 @@ export async function testForms({page, calls, inspect, generate, respond, useHel
     assert.equal(result.channel.path,'tool');
     assert.equal(result.channel.sources,1);
     const i=packed.messages.findIndex(m=>m.content===ask);
-    assert.equal(packed.messages[i+1].tool_calls[0].function.name,'context');
+    assert.equal(packed.messages[i+1].tool_calls[0].function.name,'hemini_scene');
     assert.equal(packed.messages[i+2].content,worldText);
     assertTail(packed);
     assert.equal((await state()).last,'新倒的茶还有点烫。');
@@ -411,7 +411,7 @@ export async function testSession({page,calls,inspect,generate,respond,useHelper
     assert(r.channel.session.live && d.tools.length===1 && d.tool_choice==='required');
     assert(d.model===expected);
     const tail=JSON.parse(d.messages.findLast(m=>m.role==='tool').content);
-    assert.equal(tail.user_input,who);assert.equal(tail.live_world_state,worldText);
+    assert.equal(tail.user_input,who);assert.equal(tail.scene_updates,worldText);
     assert.equal(r.layout.length,d.messages.length);
     assert.equal(r.metrics.estimate,Object.values(r.metrics.breakdown).reduce((a,b)=>a+b,0));
     assert.equal(r.channel.path,'tool');

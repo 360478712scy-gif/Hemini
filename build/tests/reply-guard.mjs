@@ -17,7 +17,7 @@ const sse = (...rows) => rows.map(x => 'data: ' + (typeof x === 'string' ? x : J
 const say = (text, end = 'stop', size = 3) => sse(...text.match(new RegExp('[\\s\\S]{1,' + size + '}', 'gu')).map(content => ({ model: 'fixture', choices: [{ index: 0, delta: { content } }] })),
   ...(end ? [{ choices: [{ index: 0, delta: {}, finish_reason: end }], usage: { prompt_tokens: 100, completion_tokens: 9 } }, '[DONE]'] : []));
 // PG 会先塞进别的字段，里面还可能嵌着同名字段。
-const tool = text => { const args = JSON.stringify({ think_nya: '无关', nested: { game_content: '不能取这里' }, game_content: text }); return sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'soliumbra_reply', arguments: '' } }] } }] },
+const tool = text => { const args = JSON.stringify({ turn_note: '无关', nested: { reply_text: '不能取这里' }, reply_text: text }); return sse({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'a', function: { name: 'hemini_reply', arguments: '' } }] } }] },
   ...args.match(/[\s\S]{1,5}/gu).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]'); };
 function stream(raw, { chunk = 40, gap = 0, fail = false, signal, fed } = {}) {
   const bytes = enc.encode(raw); let at = 0;
@@ -68,6 +68,62 @@ const quick = (fn, ms, ...a) => setTimeout(fn, ms / 1000, ...a);
 
 const jobs = [];
 const test = (name, fn) => jobs.push([name, fn]);
+
+test('强制正文工具只补一次，分片、整包与迟到的工具调用分别判断', async () => {
+  for (const streaming of [true,false]) {
+    const reply=(content,end='stop',other={})=>streaming ? stream(say(content,end,11),{chunk:7}) :
+      Response.json({choices:[{message:{content,...other},finish_reason:end}]});
+    const packet=()=>streaming ? stream(tool('车站回包')) : Response.json({choices:[
+      {message:{tool_calls:[{function:{name:'hemini_reply',arguments:'{"reply_text":"车站回包"}'}}]},finish_reason:'tool_calls'}]});
+    const run=async (queue, active=()=>true, useGuard=true) => {
+      const w=world([],{clock:quick}), t=w.turn('normal','pending'), records=[];
+      t.mainTools=true;
+      if (!useGuard) {
+        t.type='regenerate';
+        const alt={...t};
+        return send(alt);
+      }
+      return send(t);
+      async function send(turn) {
+        const body=w.body({type:turn.type,stream:streaming,tool_choice:'required',tools:[{type:'function',function:{name:'hemini_reply'}}]});
+        w.api.heminiWire.hook.see=null;
+        const res=await w.api.beforeChannel(URL_GEN,{body},async (url,init)=>{
+          records.push(!!init.hemini?.missingTool);
+          const step=queue.shift();
+          if (!step) throw Error('意外多次请求');
+          return step();
+        },turn,active);
+        const raw=await res.text();
+        return {records,raw,report:turn.report};
+      }
+    };
+    for (const useGuard of [true,false]) {
+      const res=await run([()=>reply(story),packet],()=>true,useGuard);
+      same(res.records,[false,true],'漏调只补一次');
+      ok(!res.raw.includes('推开门') && res.raw.includes('hemini_reply'),'只交付新的工具结果');
+      same(res.report.attempts[0].reason,'missingTool','单独记录漏调');
+    }
+    const repeat=await run([()=>reply('普通文字甲'),()=>reply('普通文字乙')]);
+    same(repeat.records,[false,true],'第二次未调用不能循环补发');
+    same(repeat.report.retry,'failed','二次漏调不得误报成功');
+    same(streaming?text(repeat.raw):JSON.parse(repeat.raw).choices[0].message.content,'普通文字甲','保住第一条');
+    const limited=await run([()=>reply('保留原稿'),()=>new Response('',{status:429})]);
+    same(limited.records,[false,true],'补发被限流立即结束');
+    ok(limited.raw.includes('保留原稿'),'限流未覆盖原稿');
+    for (const step of [packet,()=>reply(story,'length'),()=>reply(story,'content_filter'),()=>new Response('',{status:429})]) {
+      same((await run([step])).records,[false],'收到工具、非正常结束或被限流不触发补发');
+    }
+    same((await run([()=>reply(story)],()=>false)).records,[false],'聊天已切换不能重发');
+    if (streaming) {
+      const mixed=await run([()=>stream(say(story,null)+tool('车站回包'),{chunk:9})]);
+      same(mixed.records,[false],'文字后有工具不重复发包');
+      ok(mixed.raw.includes('hemini_reply'),'迟到工具保留');
+    } else {
+      for (const extra of [{tool_calls:[{function:{name:'weather',arguments:'{}'}}]},{function_call:{name:'weather'}},{refusal:'true'}])
+        same((await run([()=>reply(story,'stop',extra)])).records,[false],'原生插件、旧函数和明确拒绝不重复发包');
+    }
+  }
+});
 
 test('两个同类型请求交错发出，各自收到本轮的状态', async () => {
   const w = world([], { clock: quick });
@@ -262,7 +318,7 @@ test('思考过程先实时交给酒馆，拒答仍会重试', async () => {
   const raw = await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(raw, think + say(story), '思考在前，正文只有一份');
 });
 test('Claude 与 Gemini 原生格式', async () => {
-  const call={name:'soliumbra_reply',args:{game_content:story}};
+  const call={name:'hemini_reply',args:{reply_text:story}};
   for (const valid of [
     {candidates:[{content:{parts:[{functionCall:call}]},finishReason:'STOP'}]},
     {responseContent:{parts:[{functionCall:call}]}},

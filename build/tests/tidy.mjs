@@ -4,7 +4,7 @@ export function testTidy(check) {
   const src = fs.readFileSync(fileURLToPath(new URL('../src/display-repair.js', import.meta.url)), 'utf8'), box = { WeakSet, runtimeDisposed: false, W: {}, D: {}, adapter: { getST: () => null }, cleanupFns: [], CORE_SIGNATURE_IDS: [], console }; vm.createContext(box);
   const { tidy } = vm.runInContext(src + '\nHeminiDisplay', box), C = '<clock>23:48｜11月6日 周五｜雾港 · 码头｜浓雾</clock>', T = '<think>\n【局势】夜里。\n【因果】修船。\n</think>', O = '<options>\n<option>问钥匙</option>\n<option>先开船</option>\n<option>去望风</option>\n</options>';
   const page = (s, c = C, t = T, o = O) => `${t}\n${c}\n\n雾里有响动。\n\n${s}\n\n${o}`, good = page('<say 温岚 女/>“锁能对上。”');
-  const sample='<think>说明 `game_content` 与 `<think>...</think>`\n`[场外|示例]内容[/场外]`</think>\n';
+  const sample='<think>说明 `reply_text` 与 `<think>...</think>`\n`[场外|示例]内容[/场外]`</think>\n';
   check(tidy(sample+good)===good,'先清理格式说明再整顿标签，防止引号中的标签提前闭合');
   check(tidy(good) === good, '标准写法一字不动'); check(tidy('没有任何标记的普通正文，价格 < 30。') === '没有任何标记的普通正文，价格 < 30。', '普通正文不动');
   for (const s of ['<say name="温岚" gender="女"/>“锁能对上。”', '<say name=温岚 女/>“锁能对上。”', '“<say 温岚 女/>锁能对上。”', '<say 温岚（领航员） 女/>“锁能对上。”', '<say “温岚” 女/>“锁能对上。”', '＜say 温岚 女/＞“锁能对上。”', '<say 温岚 女／>“锁能对上。”', '<say:温岚 女/>“锁能对上。”', '<say 温岚 female/>“锁能对上。”', '**<say 温岚 女/>**“锁能对上。”', '> <say 温岚 女/>“锁能对上。”', '<speak 温岚 女/>“锁能对上。”', '&lt;say 温岚 女/&gt;“锁能对上。”', '`<say 温岚 女/>`“锁能对上。”', '<say 温岚/女/>“锁能对上。”']) check(tidy(page(s)) === good, '对白标记掰正：' + s);

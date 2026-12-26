@@ -2,7 +2,7 @@
 // PG 工具流在入楼前静默处理，其余路径保留原生同楼重抽。不接管全局网络接口，不直接改聊天。
 function createApologyRetry({ read, active, ctxNow, refresh }) {
   // PG 流式请求可能先返回一段没有文字的数据。每次限制首帧和首字，另设共享预算，空数据不续期。
-  const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = heminiWire.firstMs || 150000;
+  const delay = 350, firstTextMs = 12000, pgSilentMs = 20000, pgFirstTextMs = 40000, pgBudgetMs = heminiWire.firstMs || 180000;
   const spent = new WeakSet();
   const quiet=createRetryStream(), view=createRetryView(ctxNow);
   let pending, job, abortBackground;

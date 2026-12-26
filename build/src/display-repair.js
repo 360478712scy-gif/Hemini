@@ -4,7 +4,7 @@ const HeminiDisplay = (() => {
   // 仅清理带工具字段、引号内示例和下一段五栏的独立前缀。保留原消息及正式五栏之后的全部内容。
   const planEnd = String.raw`<\/think(?:ing)?\s*>`;
   const planText = String.raw`(?:(?!${planEnd})[\s\S])`;
-  const planSample = String.raw`^\s*<think(?:ing)?>${planText}{0,8192}?\x60(?:game_content|soliumbra_reply)\x60${planText}{0,1536}?\x60<think(?:ing)?>[^<>\x60\r\n]{0,96}${planEnd}\x60`;
+  const planSample = String.raw`^\s*<think(?:ing)?>${planText}{0,8192}?\x60(?:reply_text|hemini_reply)\x60${planText}{0,1536}?\x60<think(?:ing)?>[^<>\x60\r\n]{0,96}${planEnd}\x60`;
   const planPattern = new RegExp(String.raw`${planSample}${planText}{0,8192}?${planEnd}\s*(?=<think(?:ing)?>\s*【局势】)`, 'i');
   // 流式还没写到第二段时，仅暂缓显示已确认的引号示例。首个真实闭合之后的正文照常显示。
   const planPartial = new RegExp(String.raw`${planSample}${planText}{0,8192}?(?:${planEnd}\s*(?:<t?h?i?n?k?>?\s*【?局?势?)?)?$`, 'i');
@@ -39,7 +39,7 @@ const HeminiDisplay = (() => {
   // 显示规则只认标准写法，差一点就整块丢样式。显示之前先换成标准写法；只影响画出来的样子，存着的原文、发给模型的内容都不动。
   // skip 里的标签是角色卡或全局正则自己在用的，一概不碰
   const LOOSE = /(?:[<＜〈]|&lt;)\s*[\/／]?\s*(?:say|speak|clock|think|option|mind)/i, FOREIGN = /<%|<\s*(?:!doctype|html|head|body|script|iframe|textarea)\b/i;
-  const TAG = /(?:<|＜|〈|&lt;)[ \t]*([\/／]?)[ \t]*(mind_log|mind_veil|mind|thinking|think_nya|think|options|option|clock|speaker|speak|say)(?![\w-])((?:(?!&gt;)[^<>＜＞〈〉\r\n]){0,120}?)(?:>|＞|〉|&gt;)/gi;
+  const TAG = /(?:<|＜|〈|&lt;)[ \t]*([\/／]?)[ \t]*(mind_log|mind_veil|mind|thinking|turn_note|think|options|option|clock|speaker|speak|say)(?![\w-])((?:(?!&gt;)[^<>＜＞〈〉\r\n]){0,120}?)(?:>|＞|〉|&gt;)/gi;
   const SEX = { 男: '男', 男性: '男', 男生: '男', male: '男', man: '男', boy: '男', m: '男', '♂': '男', 女: '女', 女性: '女', 女生: '女', female: '女', woman: '女', girl: '女', f: '女', '♀': '女', 其他: '其他', 其它: '其他', 未知: '其他', 不明: '其他', 无: '其他', other: '其他', others: '其他', unknown: '其他', none: '其他', neutral: '其他' };
   function sayTag(attr) {
     let name = '', sex = '';
@@ -94,6 +94,18 @@ const HeminiDisplay = (() => {
   }
   function tidy(raw, skip = () => false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !LOOSE.test(raw)) return raw;
+    // 卡片自定义的成段标签可能嵌套按钮或模板。只操作排版副本中可识别的正文。
+    if (skip('think') && /<\/?think(?:ing)?\b/i.test(raw)) return raw;
+    if (/<\/?say\b/i.test(raw)) {
+      if (skip('say') || /<[a-z][^<>]*["'][^<>]*<\/?say\b/i.test(raw)) return raw;
+      for (const [block] of raw.matchAll(/<(pre|code|template|style|textarea|script)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi))
+        if (/<\/?say\b/i.test(block)) return raw;
+      // 只认能还原为姓名和性别的属性；其他属性可能是卡片的音色、动作、事件等。
+      for (const [, attrs] of raw.matchAll(/<say\s+([^<>\r\n]*)>/gi)) {
+        const rest = attrs.replace(/(?:^|[\s,，])(?:name|who|speaker|char|character|名字|姓名|角色|sex|gender|性别)\s*[=＝：:]\s*(?:"[^"]*"|'[^']*'|[“‘][^”’]*[”’]|[^\s"'“”‘’/／,，]+)/gi, ' ');
+        if (/[=＝]/.test(rest)) return raw;
+      }
+    }
     raw = raw.replace(planPattern, '');
     // 代码块里的不动；写在代码块外的整页网页先换成占位，只整理其余段落，最后原样放回；认不全的整层不碰
     const norm = raw.replace(/\r\n?/g, '\n'), savedHtml = [], FENCED = /(\x60{3}[\s\S]*?(?:\x60{3}|$))/;
@@ -103,7 +115,7 @@ const HeminiDisplay = (() => {
     const restore = (str) => savedHtml.length ? str.replace(/\uE000HMHTML(\d+)\uE001/g, (_, k) => savedHtml[Number(k)]) : str;
     const no = { say: skip('say'), clock: skip('clock'), option: skip('option') || /<(?:select|datalist|optgroup)\b/i.test(masked) };
     let text = parts.map((s, i) => i % 2 ? s : s.replace(TAG, (m, end, name, attr) => {
-      name = name.toLowerCase(); if (name === 'think_nya') name = 'think'; if (name.startsWith('speak')) { if (!end && !SEX[attr.replace(/[\/／]\s*$/, '').trim().split(/[\s,，"'=]+/).filter(Boolean).at(-1)?.toLowerCase()]) return m; name = 'say'; }
+      name = name.toLowerCase(); if (name === 'turn_note') name = 'think'; if (name.startsWith('speak')) { if (!end && !SEX[attr.replace(/[\/／]\s*$/, '').trim().split(/[\s,，"'=]+/).filter(Boolean).at(-1)?.toLowerCase()]) return m; name = 'say'; }
       if (no.say && name === 'say' || no.clock && name === 'clock' || no.option && name.startsWith('option')) return m;
       if (end) return '</' + name + '>'; if (name === 'say') { if (!/^[\s:：=＝]/.test(attr)) return m; const open = !/[\/／]\s*$/.test(attr), t = sayTag(attr.replace(/[\/／]\s*$/, '').replace(/^[\s:：=＝]+/, '')); return open ? t.replace(/\/>$/, '>') : t; }
       return name.startsWith('mind') ? m : '<' + name + '>';

@@ -409,7 +409,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       run(undefined, { params: pg });
       main.generator = async function* () {
         yield { text: '', toolCalls: [[{ id: 'only', function: {
-          name: 'soliumbra_reply', arguments: JSON.stringify({ game_content: en }),
+          name: 'hemini_reply', arguments: JSON.stringify({ reply_text: en }),
         } }]] };
       };
       await main.generate();
@@ -426,7 +426,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
         const stream=new NativeStream();
         second=async()=>{
           if(calls===1){
-            elapse(150000-remaining);
+            elapse(180000-remaining);
             answerAgain(zh);
             ctx.streamingProcessor=stream;
             return;
@@ -461,11 +461,11 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
             check(!stops, '工具正文有回传时不能被旧的 40 秒上限切断 ' + mode);
             if (['slow','late'].includes(mode)) {
               elapse(20000);
-              yield {text:'',toolCalls:[[{id:'fixture',function:{name:'soliumbra_reply',arguments:JSON.stringify({game_content:content})}}]]};
+              yield {text:'',toolCalls:[[{id:'fixture',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:content})}}]]};
             } else if (mode === 'empty') {
               for (let n=0;n<50;n++) yield {text:'',toolCalls:[]};
             }
-            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(150000);
+            elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(180000);
           };
           await st.generate();
           if (['slow','late'].includes(mode)) {
@@ -482,7 +482,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
           fire('TOOL_CALLS_PERFORMED');
           check(latest().result.classification === 'tool' && state().ledgerSize === 0, '真实其他工具被执行时撤回成功账本');
         } else if (mode === 'silent' || mode === 'empty') {
-          check(stops === 1 && latest().retryWait === 150, '工具自动重抽始终有绝对上限 ' + mode);
+          check(stops === 1 && latest().retryWait === 180, '工具自动重抽始终有绝对上限 ' + mode);
         } else check(!stops,'手动停止和切聊不再代替玩家点停 ' + mode);
       }
     }
