@@ -16,19 +16,22 @@ async function copyModelPrompt(b) {
 // 按意思找旧事：挑一种接法，跟着两步做完。测通了就自动接上，有旧卷就顺手编好目录。
 // 检索连接单独建草稿，只在接上或保存时替换运行中的连接，密钥不进入 HTML 或诊断快照。
 function createModelUI(model, refresh) {
-  let host, root, release, restore, indexing = false;
+  let host, root, release, restore, afterClose, indexing = false;
   function close() {
     if (!host) return;
     if (indexing) model.cancel('build');
     model.cancel('test');
     const d = root.querySelector('dialog');
     if (d?.open) { heminiForm.unsheet(d); d.close(); }
-    host.remove(); release?.(); restore?.();
-    host = root = release = restore = null;
+    const notify = afterClose, focus = restore;
+    host.remove(); release?.();
+    host = root = release = restore = afterClose = null;
     indexing = false;
+    try { if (!runtimeDisposed) notify?.(); } finally { focus?.(); }
   }
-  function open() {
+  function open(onClose) {
     if (runtimeDisposed || host) return;
+    afterClose = onClose;
     restore = sheetReturnFocus();
     host = D.createElement('div'); host.id = 'hemini-models-host';
     release = sheetTheme(host);
@@ -191,7 +194,8 @@ function createModelUI(model, refresh) {
       if (action === 'index') return void runIndex();
     });
     const from = service(start.embed.url); show(!start.embed.url ? '' : from === LOCAL_SEARCH ? 'bge' : from === SILICON ? 'cloud' : 'own');
-    status(); joined(start.embed.on); heminiForm.sheet(dialog); watchHeminiScroll(dialog); find('h2').focus({ preventScroll: true });
+    status(); joined(start.embed.on); heminiForm.sheet(dialog);
+    heminiVectorOffer.mark(); watchHeminiScroll(dialog); find('h2').focus({ preventScroll: true });
   }
   return { open, close };
 }

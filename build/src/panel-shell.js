@@ -61,6 +61,11 @@ async function openPanel(opts = {}) {
 if (activeTeardown) {
   try { activeTeardown(true); } catch { }
 }
+await heminiWorks.ready();
+const TABS=heminiWorkLayer.tabs(), workLabels=new Map(), workDetail=new Map();
+const titleOf=key=>(workLabels.get(key)||PANEL_TEXT[key])?.[0]||key;
+const hintOf=key=>(workLabels.get(key)||PANEL_TEXT[key])?.[1]||'';
+if (!TABS.some(t=>t.key===lastPanelTab)) lastPanelTab='write';
 readSavedTheme();
 // 先让光从点的地方走出去，再搭窗：搭窗要占住主线程一两百毫秒，慢电脑上更久
 { const tap = tapNow(), pale = tap && (themeMode === 'light' || themeMode !== 'dark' && detectHostLight()); if (tap) heminiForm.spark({ from: tap, light: pale, hoop: pale ? [236, 146, 24] : [240, 176, 83] }); }
@@ -70,6 +75,9 @@ host.id = HOST_ID;
 const root = host.attachShadow({ mode: 'open' });
 dress(root, () => WINDOW_CSS + '\n' + SAMPLE_CSS + '\n' + PANEL_CSS);
 applyTheme(host);
+const workSkin=D.createElement('style');
+workSkin.textContent=heminiWorkLayer.skin;
+root.append(workSkin);
 
 const dlg = D.createElement('dialog');
 dlg.className = 'hub';
@@ -177,7 +185,6 @@ activeTeardown = closeSelf;
 activePanelRefresh = scope => {
   if (disposed || !env || !draft) return;
   if (scope === 'archive' && ui.tab !== 'memory' && !guiding()) return;
-  if (root.activeElement?.dataset?.summary === 'customModel') return;
   render();
 };
 activePanelToast = (msg, isErr) => { if (!disposed) showToast(msg, !!isErr); };

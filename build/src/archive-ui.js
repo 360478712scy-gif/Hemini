@@ -7,9 +7,9 @@ function createArchiveUI(port) {
   const btn = (id, text, cls = 'quiet', attr = '') =>
     '<button type="button" class="' + cls + '" data-sa="' + esc(id) + '"' + attr + '>' + esc(text) + '</button>';
   const note = text => '<p class="p-note">' + esc(text) + '</p>';
-  const row = (id, control, stack = false) => '<div class="set-row' + (stack ? ' stack-sm' : '') + '">' +
+  const row = (id, control, stack = false, hint = hintOf(id)) => '<div class="set-row' + (stack ? ' stack-sm' : '') + '">' +
     '<div class="set-copy"><span class="set-title"><b>' + esc(titleOf(id)) + '</b></span><small>' +
-    esc(hintOf(id)) + '</small></div>' + control + '</div>';
+    esc(hint) + '</small></div>' + control + '</div>';
   const two = n => String(n).padStart(2,'0');
   const pinned = v => draft.edits.get('pin/' + port.volumeKey(v)) ?? v.pinned === true;
   const words = v => String(draft.edits.get('vol/' + port.volumeKey(v)) ?? v.summary ?? '');
@@ -35,14 +35,29 @@ function createArchiveUI(port) {
   // keep：改了没存就关，替玩家存上（正在归档的，port 会先记着，归档完再写）。换了聊天才来关的不能存，不然会写进另一个聊天里
   function closeModal(keep = true) {
     if (!host) return; off?.(); off = null;
+    summaryEngine.api.cancelList();
     if (keep && draft.edits.size) save();
     const dialog = find('dialog');
     if (dialog?.open) { heminiForm.unsheet(dialog); dialog.close(); }
     host.remove(); release?.(); notifyPanelRefresh(); restore?.();
     host = root = release = restore = state = draft = null;
   }
+  // 主面板和剧情档案共用同一个连接编辑器，不在归档模型配置里保存第二份。
+  function vectorRow() {
+    const current = externalProtocol?.retrievalState?.() || {};
+    const cfg = externalProtocol?.getConfig?.();
+    const hint = current.embed
+      ? cfg?.mode !== 'full' ? '模型已接入。请将「消息整理」设为「满血」。'
+        : cfg?.memory === 'all' ? '模型已接入。当前已发送全部纪要，无需检索。'
+        : '已接入向量模型，已缓存 ' + current.size + ' 条向量。'
+      : current.configured ? '已保存模型地址，连接后即可检索。'
+        : '按意思查找相关剧情，换个说法也能找回旧事。';
+    return row('semantic',btn('models',current.embed || current.configured || current.rank ? '管理' : '接入','plain',
+      ' aria-label="配置向量化召回"'),false,hint);
+  }
   function settings() {
     const c = state.cfg;
+    if (draft.connection && c.modelMode === 'api') return summaryApiFields();
     const step = (act,label,value,n,min,max) => {
       const adjust = d => btn(act + '|' + d, d < 0 ? '−' : '+', 'plain',
         ' aria-label="' + (d < 0 ? '减少' : '增加') + esc(label) + '"' +
@@ -51,7 +66,8 @@ function createArchiveUI(port) {
     };
     return '<div class="sum-cfg">' +
       row('auto',toggleSwitch('toggleAuto',c.autoEnabled,titleOf('auto'),state.busy).replace('data-act=', 'data-sa=')) +
-      row('side',summaryModelPicker(c, port.profiles()),true) +
+      vectorRow() +
+      row('side',summaryModelPicker(c, port.profiles()).replace(/<(select|input|button) /g, state.busy ? '<$1 disabled ' : '<$1 '),true) +
       row('batch',step('stepBatch','每批条数',c.batchSize,2,6,40)) +
       row('keep',step('stepKeep','保留条数',c.keepRecent,1,4,20)) +
       (state.vols.length ? row('undo',btn('undo','撤销归档','quiet grave',state.busy ? ' disabled' : '')) : '') +
@@ -112,7 +128,9 @@ function createArchiveUI(port) {
     for (const t of box.querySelectorAll('textarea')) { const key = t.hasAttribute('data-vol') ? 'vol/' + t.dataset.vol : 'ledger/' + t.dataset.ledger, want = draft.edits.get(key) ?? t.defaultValue; if (t.value !== want) t.value = want; grow(t); }
   }
   function go(i, jump) {
-    if (!state.vols[i]) return; draft.tab = 'volumes'; if (i !== draft.at) { draft.at = i; draft.turn = true; heminiSound.play('step', i / state.vols.length); }
+    if (!state.vols[i]) return;
+    if (draft.connection) { summaryEngine.api.cancelList(); draft.connection = false; }
+    draft.tab = 'volumes'; if (i !== draft.at) { draft.at = i; draft.turn = true; heminiSound.play('step', i / state.vols.length); }
     renderModal(true); const r = find('.arc-v[aria-selected=true]'); r?.scrollIntoView({ block:'nearest' }); if (jump) r?.focus({ preventScroll:true });
   }
   function renderModal(reset = false) {
@@ -121,6 +139,8 @@ function createArchiveUI(port) {
     state = port.view();
     const {badge,count,busy} = state;
     draft.tab ??= 'volumes';
+    if (state.cfg.modelMode !== 'api') draft.connection = false;
+    find('dialog').toggleAttribute('data-connection', !!draft.connection);
     if (newest && !writing && state.vols.length !== had || !state.vols[draft.at]) { draft.at = state.vols.length - 1; draft.turn = had != null; }      // 正看着最新一卷时又归档了一卷，就跟过去；正在改字的不跟，免得把写到一半的那一卷换走
     find('dialog').dataset.tab = draft.tab;
     find('#sum-sub').textContent = '已归档 ' + badge.volumeCount + ' 卷 · 待归档 ' + badge.pendingCount + ' 条' +
@@ -137,12 +157,21 @@ function createArchiveUI(port) {
     const shelf = find('.arc-book'); heminiMorph(shelf, book()); fields(shelf);
     draft.hint = !busy && !count && set ? '开场白和最近 ' + state.cfg.keepRecent + ' 条消息保留原文。' : '';
     heminiMorph(find('#sum-ft'), '<span id="sum-msg" role="status" class="sum-msg"></span><div class="sum-acts">' + btn('drop','放弃修改','quiet',' hidden') + btn('saveManual','保存修改','primary',' hidden') +
-        btn('runNow',busy ? '正在处理…' : count ? '立即归档（' + count + ' 条）' : '立即归档','plain',busy || !count ? ' disabled' : '') + '</div>');
+        btn('runNow',busy ? '正在处理…' : count ? '立即归档（' + count + ' 条）' : '立即归档','plain',busy || !count || draft.connection ? ' disabled' : '') + '</div>');
     const message = draft.message, issue = !message && !draft.edits.size && !busy && badge.issue;
     setModalStatus(message || (draft.edits.size ? '' : issue ? issue + (state.cfg.autoEnabled ? '处理好后会自动继续。' : '') : ''),draft.err || !!issue);
     if (issue) draft.err = false;
     draft.message = message;
     body.scrollTop = top;
+  }
+  function connection(show, message = '') {
+    summaryEngine.api.cancelList();
+    draft.connection = show;
+    draft.message = message; draft.err = false;
+    renderModal(true);
+    const el = find(show ? '[data-sapi="provider"]' : '[data-sa="editApi"]');
+    el?.focus({preventScroll:true});
+    el?.scrollIntoView({block:'nearest'});
   }
   function handleAction(e) {
     if (!e.target.closest('.fw-win')) return out ? closeModal() : undefined;      // 按下、松开都在窗外才算点外面；从字里往外拖着选字，不算
@@ -151,8 +180,18 @@ function createArchiveUI(port) {
     const [action,arg] = b.dataset.sa.split('|');
     switch (action) {
       case 'close': return closeModal();
+      case 'models': {
+        const owner = draft;
+        externalProtocol?.action('models', () => {
+          if (draft === owner && host && draft.tab === 'settings' && !draft.connection) renderModal();
+        });
+        return;
+      }
+      case 'editApi': return connection(true);
+      case 'backApi': return connection(false);
       case 'tab':
-        if (draft.tab === arg) return;
+        if (draft.tab === arg) return draft.connection ? connection(false) : undefined;
+        if (draft.connection) { summaryEngine.api.cancelList(); draft.connection = false; }
         draft.tab = arg; draft.turn = true;
         if (!state.busy) setModalStatus('');
         return renderModal(true);
@@ -193,8 +232,9 @@ function createArchiveUI(port) {
       '<section class="fw-win arc-m hm-sheet"><main id="sum-body" class="detail"></main><footer id="sum-ft" class="modal-foot"></footer></section>' +
       '<section class="fw-win arc-r" data-side="r"><header><h3>' + sections.ledger + '</h3><small>' + esc('可点击修改') + '</small></header><div class="arc-book"></div></section></div>';
     root.append(style,d); heminiLayer().appendChild(host);
-    d.addEventListener('cancel', e => { e.preventDefault(); const a = root.activeElement; if (a?.matches('textarea,.arc-find input')) seat(); else closeModal(); });
+    d.addEventListener('cancel', e => { e.preventDefault(); const a = root.activeElement; if (a?.matches('textarea,.arc-find input')) seat(); else if (draft.connection) connection(false); else closeModal(); });
     d.addEventListener('pointerdown', e => { out = !e.target.closest('.fw-win'); }, true);
+    bindSummaryApi(d, text => connection(false,text));
     d.addEventListener('click',handleAction);
     d.addEventListener('input', e => {
       const el = e.target;

@@ -17,4 +17,8 @@ dialog.confirm-dlg { --win: rgba(17, 20, 24, .92); overflow: visible; background
 .confirm-dlg .dialogue { display: grid; gap: 9px; height: auto; background: none; overflow: visible; }
 .confirm-dlg .dialogue > header, .confirm-dlg .dialogue > .detail { position: relative; border: 0; background: linear-gradient(180deg, var(--win2), transparent 60%), var(--win); box-shadow: inset 0 0 0 1px var(--edge), inset 0 1px 0 var(--shine), var(--deep); }
 :host(.light-ink) .confirm-dlg .dialogue > :is(header, .detail) { background: linear-gradient(158deg, rgba(255, 255, 255, .72), rgba(255, 255, 255, .10) 38%, rgba(150, 200, 236, .18)), var(--win); box-shadow: inset 0 0 0 1px var(--edge), var(--deep); }
-.confirm-dlg .dialogue > .detail { padding-bottom: 24px; } .confirm-dlg .dialogue > .modal-foot { background: none; border: 0; padding-top: 16px; padding-bottom: 0; } .confirm-dlg .verdict { color: var(--ink); } .confirm-dlg .verdict i { background: var(--pop); }
+.confirm-dlg .dialogue > .detail { padding-bottom: 24px; } .confirm-dlg .dialogue > .modal-foot { background: none; border: 0; padding-top: 16px; padding-bottom: 0; } .confirm-dlg .verdict { gap: 14px; padding: 0 12px 6px; color: var(--ink); background: linear-gradient(transparent 63px, var(--win) 63px); } .confirm-dlg .verdict i { flex: none; background: var(--pop); }
+/* 圆钮高 54px，加 14px 间距，底色从文字上方 5px 铺到底，换行也能盖住。 */
+@media (max-width: 379px) {
+  .confirm-dlg .dialogue > .modal-foot { gap: clamp(12px, 100vw - 320px, 56px); padding-inline: 12px; }
+}

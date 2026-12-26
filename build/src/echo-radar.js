@@ -158,6 +158,12 @@ const HeminiEchoRadar = (() => {
     for (let i = rows.length - 1; i >= 0 && floors.length < 5; i--) {
       const r = rows[i], m = r?.msg || r;
       if (!m || m.role !== 'assistant' || m.tool_calls) continue;
+      if (typeof HeminiResponse!=='undefined' && !HeminiResponse.protectedReply(m)) {
+        let j=i-1;
+        while (j>=0 && (rows[j]?.msg || rows[j])?.role==='system') j--;
+        const prev=rows[j]?.msg || rows[j];
+        if (prev?.role==='user' && HeminiResponse.serviceOnly(m.content,prev.content)) continue;
+      }
       const prose = stripProse(textOf(m.content)).trim().slice(-6000);
       if (prose.length >= 60) floors.unshift(prose);
     }

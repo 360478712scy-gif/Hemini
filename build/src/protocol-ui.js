@@ -101,9 +101,12 @@ function createProtocolUI(semantic) {
       out.lightRoute = flag('lightRoute', 'lightRoute', !needBody, needBody);
       const disabled = needBody || (!c.lightRoute ? '请先开启「防路由」。' : routeLayout == null ? '请先打开单人聊天。' : '');
       const label = routeLayout ? '排版 ' + routeLayout : routeLayout == null ? '未选择聊天' : '默认';
-      out.routeRefresh = row('routeRefresh', disabled || hintOf('routeRefresh'),
+      const line = heminiLines.status();
+      const connectionHint = line?.on ? '当前连接为「' + line.name + '」。' : line ? '' : '可在酒馆的「API 连接」中添加其他连接。';
+      out.routeRefresh = row('routeRefresh', connectionHint + (disabled ? disabled + '随后可更换排版。' : hintOf('routeRefresh')),
         '<div data-layout="' + esc(label) + '"><div class="row-acts">' +
-        action('routeLayout|next', '刷新线路', !!disabled) +
+        '<button type="button" class="plain sm" data-act="switchLine"' + (locked || !line || heminiLines.busy ? ' disabled' : '') + '>切换连接</button>' +
+        action('routeLayout|next', '更换排版', !!disabled) +
         (routeLayout ? action('routeLayout|restore', '恢复默认') : '') + '</div></div>', true);
     }
     return out;
@@ -150,6 +153,29 @@ function createProtocolUI(semantic) {
           '<span><i class="p-' + k + '"></i>' + labels[k] + ' <b>' + fmt(n) + '</b></span>').join('') + '</div>' : '') +
       (reported ? head(r.background?'最后一次服务商回执 · Token':'服务商回执 · Token') + reported : note(hintOf('noUsage')));
   }
+  function delivery(r) {
+    const s = heminiErrorLog.stats?.(r.id);
+    if (!s?.counts.total) return '';
+    const { row, counts: n } = s;
+    const labels = { ok:'收到正文', blocked:'服务商拦截', refusal:'疑似文本拒答', http:'接口错误', network:'连接失败',
+      service:'服务错误', timeout:'超时', cut:'断流', length:'达到上限', empty:'空回复', lost:'显示异常',
+      malformed:'格式异常', tool:'工具未完成正文', unknown:'未确认结束', stopped:'已停止' };
+    const change = (a,b) => a === b ? b || '未提供' : (a || '未提供') + ' → ' + (b || '未提供');
+    const titles = { model:'模型', version:'版本', provider:'服务商' };
+    const drift = (s.changed || []).map(d => field('上次 → 本次 · ' + titles[d.key], change(d.a, d.b))).join('');
+    const receipt = row ? group('发送 ' + row.count + ' 次', '首次 · ' + labels[row.first], '最终 · ' + labels[row.last]) +
+      fold('模型与服务商回执', field('请求模型', change(row.start.requested, row.end.requested)) +
+        field('返回模型', change(row.start.model, row.end.model)) +
+        ((row.start.version && row.start.version !== row.start.model) || (row.end.version && row.end.version !== row.end.model) ? field('模型版本', change(row.start.version, row.end.version)) : '') +
+        field('返回服务商', change(row.start.provider, row.end.provider)) +
+        note('同一轮内，箭头左侧为首次发送，右侧为末次发送。渠道可能使用别名，仅凭名称无法确认节点。')) +
+      (drift ? fold('与上次请求该模型相比，首次回执有变化', drift) : '') : '';
+    const ratio = value => value + ' / ' + n.total;
+    return receipt + fold('当前聊天 · 最近 ' + n.total + ' 轮', field('首次收到正文', ratio(n.ok)) +
+      field('首次服务商拦截', ratio(n.blocked)) + field('首次疑似文本拒答', ratio(n.refusal)) +
+      field('首次出错或截断', ratio(n.errors)) + (n.other ? field('首次未确认正文', ratio(n.other)) : '') +
+      field('最终收到正文', ratio(n.final)) + note('共发送 ' + n.requests + ' 次，含重试。仅统计当前页面记录的主对话，主动停止不计入。'));
+  }
   function health(r) {
     const o = r.result, m = r.metrics, first = r.lcp?.first;
     // 结束标记说明连接是否传完，不能单凭 stop 判断写出了正文。
@@ -189,6 +215,7 @@ function createProtocolUI(semantic) {
       group('结束原因 · ' + endText,
         o.streamChars == null ? '' : '流式接收 ' + o.streamChars + ' 字符',
         o.storedChars == null ? '' : '已存 ' + o.storedChars + ' 字符') +
+      delivery(r) +
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
       (r.retry ? field('拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
@@ -305,6 +332,7 @@ function createProtocolUI(semantic) {
 
   function open(target) {
     if (runtimeDisposed) return;
+    heminiErrorLog.onDelivery?.(() => { if (root && tab === 'health') draw(true); });
     close(); tab = Object.hasOwn(tabs, target) ? target : 'health'; index = 0;
     D.getElementById(id)?.remove();
     restoreFocus = sheetReturnFocus();

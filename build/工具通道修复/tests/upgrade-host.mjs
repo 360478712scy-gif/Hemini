@@ -53,7 +53,7 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   assert(saved.extensions.tavern_helper.scripts[0].content===target.extensions.tavern_helper.scripts[0].content);
   // 撤掉的规则：旧面板会把它当成玩家自建的带过来，新面板要自己清掉，开着的也清
   const gone = l => !l.some(r => r.id.endsWith('01a5b7d2e004'));
-  assert(!gone(initial.extensions.regex_scripts), '升级前应该有这条规则'); assert(gone(saved.extensions.regex_scripts), '硬盘上的新预设里还有撤掉的规则');
+  assert.equal(gone(initial.extensions.regex_scripts), from === '1.2.5', '1.2.5 原版已经移除旧规则，早期版本应带有该规则'); assert(gone(saved.extensions.regex_scripts), '硬盘上的新预设里还有撤掉的规则');
   assert(gone(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)), '当前设置里还有撤掉的规则');
   if (from !== '1.0.1') assert.equal(await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().getConfig().apologyRetry), true, '旧版里开着的拒答自动重试，升级后要保持开着');
   const waitSave = async () => {

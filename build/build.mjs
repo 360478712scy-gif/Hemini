@@ -1242,7 +1242,7 @@ const PANEL_PATCHES = [
   ["      const tag = '亲密 · ' +", "      const tag = (sb.issue ? '自动总结受阻，请展开底栏查看 · ' : '') + '亲密 · ' +"],
   ["'<button type=\"button\" class=\"qb-act' + (lv !== 0 ? ' hot' : '') + '\" data-qb=\"unfold\"", "'<button type=\"button\" class=\"qb-act' + (lv !== 0 || sb.issue ? ' hot' : '') + '\" data-qb=\"unfold\""],
   // 摘要逻辑独立维护，保留底稿入口。
-  [/const summaryEngine = \(\(\) => \{[\s\S]*?\n\}\)\(\);\n(?=summaryEngine\.start\(\);)/, () => read('src/summary.js').trimEnd() + '\n'],
+  [/const summaryEngine = \(\(\) => \{[\s\S]*?\n\}\)\(\);\n(?=summaryEngine\.start\(\);)/, () => ['archive-facts','archive-evidence','summary-tools','summary-api','summary'].map(f => read('src/' + f + '.js').trimEnd()).join('\n\n') + '\n'],
   ['  return { load, save, refreshPromptManager };', '  return { load, save, refreshPromptManager, getST, loadStOpenAi, readPromptMapFromOai };'],
   ["let externalUpdater = null;", "let externalUpdater = null;\nlet externalProtocol = null;"],
   ["  getUpdater: () => externalUpdater,", "  getUpdater: () => externalUpdater,\n  registerProtocol: p => { externalProtocol = p || null; },\n  getProtocol: () => externalProtocol,"],
@@ -1391,6 +1391,9 @@ for (const pr of preset.prompts) {
   if (typeof pr.content === 'string') pr.content = rename(pr.content);
 }
 panelScript.content = rename(panelScript.content);
+// 仅携带本版官方条目，不读取玩家的连接、聊天或扩展配置。
+const workBase={name:VER.name+' '+VER.version,prompts:preset.prompts,prompt_order:preset.prompt_order};
+panelScript.content=panelScript.content.replace('/* @workshop-base */{}',()=>JSON.stringify(workBase));
 
 // 新手引导 + 自动更新模块：拼进设置面板脚本的尾部（同一个闭包里，跟着面板一起装卸）
 {
@@ -1399,7 +1402,7 @@ panelScript.content = rename(panelScript.content);
   must(pc.endsWith(tail), '设置面板：脚本结尾不是 })();，没法接入扩展模块');
   must(!pc.includes('GUIDE_HOST_ID'), '设置面板：底稿里已经有一份新手引导了');
   must(!pc.includes('UPDATE_AUTO_KEY'), '设置面板：底稿里已经有一份自动更新模块了');
-  const modules = ['scroll', 'options', 'reasoning-view', 'body-type', 'chat-css', 'cast', 'display-repair', 'guide-start', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'echo-radar', 'protocol-ui', 'news', 'compat', 'note', 'care', 'inherit', 'plugs', 'lines', 'fitting'];
+  const modules = ['scroll', 'options', 'reasoning-view', 'body-type', 'chat-css', 'cast', 'display-repair', 'guide-start', 'function-calling', 'updater', 'stamp', 'reply-guard', 'error-log', 'word-range', 'context', 'memory', 'scenes', 'semantic', 'archive-ui', 'models-ui', 'response', 'stream', 'retry-stream', 'retry-view', 'retry', 'advanced', 'layers', 'turn-state', 'diagnostics', 'history', 'echo-radar', 'protocol-ui', 'news', 'compat', 'note', 'vector-offer', 'care', 'inherit', 'plugs', 'lines', 'fitting'];
   const wordRule = preset.prompts.find(p => p.identifier === 'hemini_word_count_2000')?.content || '';
   must(wordRule === '<length_target>\n' + vm.runInNewContext(read('src/word-range.js') + '\nHeminiWords.render()') + '\n</length_target>', '默认篇幅模板与实际条目不符');
   const stamp = vm.runInNewContext(read('src/stamp.js') + '\nheminiStamp');
@@ -1461,10 +1464,19 @@ write(`dist/${PRESET_FILENAME}`, json);
 write('dist/manifest.json', JSON.stringify(manifest, null, 2) + '\n');
 write('dist/Hemini美化.regex.json', JSON.stringify(scripts, null, 2) + '\n');
 write('dist/设置面板.js', panelScript.content);
+// 本机验收包禁用跨版本热更新，正式构建仍可跑完整的升级回归。
+{
+  const demo=structuredClone(preset), code=demo.extensions.tavern_helper.scripts[0];
+  must(code.content.includes('const WORKSHOP_TRIAL = false;'),'工坊体验版开关缺失');
+  code.content=code.content.replace('const WORKSHOP_TRIAL = false;', 'const WORKSHOP_TRIAL = true;');
+  write('dist/Hemini-工坊体验版.json',JSON.stringify(demo,null,2)+'\n');
+}
 // 创意工坊的命令行：分类和类型从工坊清单里取，和界面永远是同一套
 {
   const { cats, kinds } = JSON.parse(read('src/workshop-rules.json')); let cli = read('src/workshop-cli.mjs');
   for (const [a, b] of [['/* @shop-rules */{ cats: [], kinds: {} }', JSON.stringify({ cats, kinds })], ["/* @shop-version */'0'", JSON.stringify(VER.version)]]) { if (!cli.includes(a)) throw new Error('命令行脚本里找不到 ' + a); cli = cli.replace(a, () => b); }
+  const util = ['work-assets','work-images','work-charx','work-entries','work-input','works-split'].map(n=>read('src/'+n+'.js').replace(/^import .*$/gm,'').replace(/^export /gm,'')).join('\n');
+  cli=cli.replace('/* @workshop-util */',()=>util+'\nconst WORK_BASE='+JSON.stringify(workBase)+';');
   write('dist/hemini-workshop.mjs', cli);
 }
 write('preview/scripts.json', JSON.stringify(preset.extensions.regex_scripts, null, 2));

@@ -30,7 +30,7 @@ function heminiCardCheck(card, { regex = true, world = [] } = {}) {
     if (!text || text.length > 60000) continue; const ask = /输出|格式|模板|必须|每次|每轮|每条|回复(?:的)?(?:末尾|开头|最后|结尾)|format|output|always/i.test(text); if (!ask) continue;
     if (/<(options?|choices?|选项|分支|branches?)(?:\s[^>]*)?>[\s\S]*?<\/\1>/i.test(text) || /(?:输出|给出|提供|列出|生成|附上)[^。\n]{0,16}(?:\d|[一二两三四五])[^。\n]{0,8}(?:个|条|项)[^。\n]{0,10}(?:选项|分支|选择|行动)/.test(text)) add('options', 'rule', name);
     if (/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/i.test(text) || /(?:输出|先写|进行)[^。\n]{0,12}(?:思维链|思考过程)/.test(text)) add('slate', 'rule', name);
-    if (/[[【<][^\]】>\n]{0,10}(?:角色名|名字|人物名|姓名|name|speaker)[^\]】>\n]{0,14}[|｜:：][^\n]{0,40}(?:对白|台词|对话|话语|dialogue)/i.test(text)) add('body', 'rule', name);
+    if (/[[【<][^\]】>\n]{0,10}(?:角色名|名字|人物名|姓名|name|speaker)[^\]】>\n]{0,14}[|｜:：][^\n]{0,40}(?:对白|台词|对话|话语|dialogue)|[{【[<][^}】\]>\n]{0,10}(?:角色名|名字|人物名|姓名|name|speaker)[^}】\]>\n]{0,14}[}】\]>]\s*[「『“"][^\n]{0,30}(?:对白|台词|对话|话语|dialogue)/i.test(text)) add('body', 'rule', name);
     // 固定写在开头的时间、地点；放在状态栏标签里的不算，它在末尾另有自己的位置
     const top = text.replace(/<(Status\w*|状态栏?|UpdateVariable|JSONPatch)[^>]*>[\s\S]*?<\/\1>/gi, ' '); if (/(?:开头|最前|首行|第一行|顶部|正文(?:之)?前)/.test(top) && labels(top) >= 2) add('clock', 'rule', name);
   }

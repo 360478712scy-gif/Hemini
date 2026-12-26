@@ -20,13 +20,18 @@ const heminiNote = (() => {
 })();
 
 // ── 问一句 ── 和「角色卡自带美化」是同一种窗：标题、一句说明、几行可勾的、两颗圆钮。返回勾了哪几行；没答应就是 null
-function heminiAsk({ title, lead = '', rows = [], note = '', yes, no, need = !!rows.length }) {
+function heminiAsk({ title, lead = '', rows = [], note = '', yes, no, need = !!rows.length, onShown }) {
   return new Promise(end => {
     const host = D.createElement('div'); host.id = 'hemini-ask-host'; const root = host.attachShadow({ mode: 'open' }), css = D.createElement('style'), dlg = D.createElement('dialog'); css.textContent = WINDOW_CSS + '\n' + /* @compat-css */"" + '\n.compat>.dialogue>.detail{max-height:min(46vh,420px)!important;overflow:hidden auto!important;overscroll-behavior:contain;scrollbar-width:thin;padding:0 9px!important;margin:0 -9px}'; applyTheme(host); dlg.className = 'confirm-dlg compat'; dlg.setAttribute('aria-labelledby', 'hm-ask');
     dlg.innerHTML = '<div class="dialogue"><header><h2 id="hm-ask">' + esc(title) + '</h2><p class="confirm-copy">' + esc(lead) + '</p></header>' + (rows.length ? '<div class="detail">' + rows.map(r => '<button type="button" class="cp-r" role="checkbox" aria-checked="' + (r.on !== false) + '" data-k="' + esc(r.k) + '"><i aria-hidden="true"></i><b>' + esc(r.t) + '</b><span>' + esc(r.d || '') + '</span></button>').join('') + '</div>' : '') + '<footer class="modal-foot"><button type="button" class="verdict yes" data-a="yes"><i></i>' + esc(yes) + '</button><button type="button" class="verdict no" data-a="no"><i></i>' + esc(no) + '</button></footer>' + (note ? '<p class="cp-n">' + esc(note) + '</p>' : '') + '</div>';
+    if (onShown) {
+      dlg.querySelector('.confirm-copy').id = 'hm-ask-lead';
+      dlg.setAttribute('aria-describedby', 'hm-ask-lead');
+    }
     let open = true; const picked = () => [...dlg.querySelectorAll('.cp-r[aria-checked=true]')].map(b => b.dataset.k), check = () => { if (need) dlg.querySelector('[data-a=yes]').disabled = !picked().length; }, done = v => { if (!open) return; open = false; if (dlg.open) { try { heminiForm.unsheet(dlg); } catch { } dlg.close(); } host.remove(); end(v); };
     root.append(css, dlg); heminiLayer().append(host); check(); cleanupFns.push(() => done(null)); dlg.addEventListener('cancel', e => { e.preventDefault(); done(null); });
     dlg.addEventListener('click', e => { const r = e.target.closest('.cp-r'), a = e.target.closest('[data-a]'); if (r) { r.setAttribute('aria-checked', String(r.getAttribute('aria-checked') !== 'true')); heminiSound.play('pick'); check(); } else if (a && !a.disabled) done(a.dataset.a === 'yes' ? { yes: true, picked: picked() } : need ? null : { yes: false, picked: [] }); });
     heminiSound.play('window'); heminiForm.sheet(dlg); dlg.querySelector('.yes').focus({ preventScroll: true });
+    if (dlg.open && host.isConnected) onShown?.();
   });
 }

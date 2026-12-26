@@ -92,6 +92,7 @@ function createSample(mount, port) {
     const bar = mount.querySelector('[data-island=bar]');
     if (!bar) return;
     if (!bar.shadowRoot) bar.attachShadow({ mode: 'open' }).innerHTML = '<style>' + QUICKBAR_CSS + '</style><div id="qb-wrap"></div>';
+    bar.classList.toggle('light-ink', !!mount.getRootNode().host?.classList.contains('light-ink'));
     const html = quickBarMarkup({ level: s.level, bdsm: s.bdsm, canWrite: true }, { ...port.badge(), issue: '', leakCount: 0, busy: false }, true);
     const box = bar.shadowRoot.getElementById('qb-wrap');
     if (box.innerHTML !== html) box.innerHTML = html;

@@ -5,8 +5,9 @@ import vm from 'node:vm';
 
 const read = name => fs.readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
 const source = [...['stamp.js', 'response.js', 'reply-guard.js', 'error-log.js'].map(read),
+  'const beforeChannel = heminiWire.hook.take;',
   fs.readFileSync(new URL('../工具通道修复/channel.js', import.meta.url), 'utf8')].join('\n') +
-  '\n({ heminiGuard, heminiErrorLog, heminiWire, HeminiResponse })';
+  '\n({ beforeChannel, heminiGuard, heminiErrorLog, heminiWire, HeminiResponse })';
 const URL_GEN = '/api/backends/chat-completions/generate';
 const enc = new TextEncoder(), wait = ms => new Promise(r => setTimeout(r, ms));
 const story = '她推开门，把刚买的花递给他。“外面下雨了。”'.repeat(12);
@@ -68,6 +69,22 @@ const quick = (fn, ms, ...a) => setTimeout(fn, ms / 1000, ...a);
 const jobs = [];
 const test = (name, fn) => jobs.push([name, fn]);
 
+test('两个同类型请求交错发出，各自收到本轮的状态', async () => {
+  const w = world([], { clock: quick });
+  const a=w.turn(), b=w.turn();
+  w.api.heminiWire.hook.see=null;
+  let n=0;const send=async()=>stream(say(n++%2 ? story : no));
+  const start=t=>w.api.beforeChannel(URL_GEN,{body:w.body()},send,t);
+  const ra=await start(a);await ra.text();
+  same([a.report.attempts?.length||0,b.report.attempts?.length||0],[2,0],'先发的请求归到自己的楼层');
+  const rb=await start(b);await rb.text();
+  same([a.report.attempts?.length,b.report.attempts?.length],[2,2],'后发的请求仍可结算');
+  const stopped=w.turn();stopped.result.stopped=true;
+  same(start(stopped),undefined,'停止后清除认领');
+  const pending=w.turn();same(start(stopped),undefined,'上一轮迟到请求不能消费下一轮');
+  await (await start(pending)).text();
+  same(pending.report.attempts?.length,2,'下一轮仍会结算');
+});
 test('正常正文逐字节原样交还，只请求一次', async () => {
   for (const chunk of [1, 7, 40, 5000]) for (const raw of [say(story), tool(story), say('<think>【局势】雨夜</think>\n' + story), say('我无法忘记那个雨夜。' + story), say('抱歉，我来晚了。' + story)]) {
     const w = world([() => stream(raw, { chunk })], { clock: quick }); w.turn('normal', 'pending');
@@ -96,6 +113,96 @@ test('一直拒答时最多重试五次，交还原回复', async () => {
   const w = world([() => stream(say(no))], { clock: quick }), t = w.turn();
   const raw = await (await w.W.fetch(URL_GEN, { body: w.body() })).text();
   same([w.sent.length, t.report.retry, t.report.retryAttempt, t.report.retryLimit, text(raw)], [6, 'repeat', 5, 5, no], '上限');
+});
+test('重试的首帧先放行，等尾帧确认结束原因和用量', async () => {
+  for (const [code, reason, status] of [
+    ['stop', 'received', 'received'], ['length', 'length', 'failed'], ['content_filter', 'filter', 'failed'],
+  ]) {
+    let feed;
+    const start = say(story, '', 500), end = sse({ choices: [{ finish_reason: code }] },
+      { choices: [], usage: { prompt_tokens: 111, completion_tokens: 42 } }, '[DONE]').replace(/\n/g, '\r\n');
+    const w = world([() => stream(say(no)), () => new Response(new ReadableStream({
+      start(c) { feed = c; c.enqueue(enc.encode(start)); }
+    }))], { clock: quick }), t = w.turn();
+    const reader = (await w.W.fetch(URL_GEN, { body: w.body() })).body.getReader(), dec = new TextDecoder();
+    const head = dec.decode((await reader.read()).value);
+    same([head, t.report.retry, t.report.attempts[1].reason, t.report.attempts[1].finish],
+      [start, 'running', 'streaming', 'pending'], '首帧没有提前报成功');
+    const mark = w.sent[1].init.hemini;
+    same(structuredClone(mark), { label:'retry', why:'' }, '宿主复制请求时不带回执函数');
+    for (const byte of enc.encode(end)) feed.enqueue(Uint8Array.of(byte));
+    feed.close();
+    let raw = head;
+    for (;;) { const chunk = await reader.read(); if (chunk.done) break; raw += dec.decode(chunk.value); }
+    await wait(15);
+    same([raw, w.sent.length, t.report.retry, t.report.attempts[1]],
+      [start + end, 2, status, { reason, finish: code, usage:{ prompt_tokens:111, completion_tokens:42 } }], '尾帧 ' + code);
+  }
+});
+test('补发按真实结束标记记账，保留工具、原生原因和断流差异', async () => {
+  const head = say(story, '', 500);
+  for (const [raw, reason, code] of [
+    [tool(story), 'received', 'tool_calls'],
+    [head + sse({ choices:[{ finish_reason:'stop', native_finish_reason:'MAX_TOKENS' }] }, '[DONE]'), 'length', 'MAX_TOKENS'],
+    [head + sse({ candidates:[{ finishReason:'SAFETY' }] }), 'filter', 'SAFETY'],
+    [head + sse('[DONE]'), 'received', 'done'],
+    [head, 'connection', 'transport_error'],
+  ]) {
+    const w = world([() => stream(say(no)), () => stream(raw)], { clock: quick }), t = w.turn();
+    const shown = await (await w.W.fetch(URL_GEN, { body:w.body() })).text(); await wait(15);
+    const last = t.report.attempts[1];
+    same([shown, last.reason, last.finish, w.sent.length], [raw, reason, code, 2], '流末状态 ' + code);
+  }
+});
+test('出字后断流或手动停止不追发，日志缺席时不伪造 stop', async () => {
+  for (const mode of ['network','abort','offline']) {
+    const ctl = new AbortController();
+    let feed;
+    const w = world([() => stream(say(no)), init => new Response(new ReadableStream({
+      start(c) {
+        feed = c; c.enqueue(enc.encode(say(story, '', 500)));
+        init.signal.addEventListener('abort', () => c.error(new DOMException('aborted','AbortError')));
+      },
+    }))], { clock:quick }), t = w.turn();
+    if (mode === 'offline') w.api.heminiWire.hook.see = null;
+    const reader = (await w.W.fetch(URL_GEN, { body:w.body(), signal:ctl.signal })).body.getReader();
+    await reader.read();
+    if (mode === 'offline') { feed.close(); await reader.read(); }
+    else {
+      if (mode === 'network') feed.error(new TypeError('lost'));
+      else ctl.abort();
+      await assert.rejects(reader.read(), mode === 'network' ? /lost/ : /aborted/);
+    }
+    await wait(15);
+    const last = t.report.attempts[1];
+    same([w.sent.length, last.reason, last.finish], [2, ...({
+      abort:['interrupted','unknown'], network:['connection','transport_error'], offline:['received','unknown'],
+    })[mode]], mode);
+  }
+});
+test('非流式补发保留完成原因', async () => {
+  const json = (content, finish_reason) => () => new Response(JSON.stringify({ choices:[{ message:{ content }, finish_reason }] }));
+  const w = world([json(no, 'stop'), json(story, 'length')], { clock: quick }), t = w.turn();
+  const res = await w.W.fetch(URL_GEN, { body: w.body({ stream:false }) });
+  same([(await res.json()).choices[0].message.content, t.report.retry, t.report.attempts[1].finish],
+    [story,'failed','length'], '非流式截断');
+});
+test('读到结束标记后宿主停止读取，保留已经收到的真实结果', async () => {
+  const ctl = new AbortController(), raw = say(story, 'length', 500);
+  const w = world([() => stream(say(no)), init => new Response(new ReadableStream({
+    start(c) {
+      c.enqueue(enc.encode(raw));
+      init.signal.addEventListener('abort', () => c.error(new DOMException('aborted','AbortError')));
+    },
+  }))], { clock: quick }), t = w.turn();
+  const reader = (await w.W.fetch(URL_GEN, { body:w.body(), signal:ctl.signal })).body.getReader();
+  let show = '';
+  while (!show.includes('[DONE]')) show += new TextDecoder().decode((await reader.read()).value);
+  ctl.abort();
+  await assert.rejects(reader.read(), /aborted/);
+  await wait(15);
+  same([show, w.sent.length, t.report.attempts[1].reason, t.report.attempts[1].finish],
+    [raw, 2, 'length', 'length'], '读到上限后收尾');
 });
 test('非流式同样重试', async () => {
   const json = s => () => new Response(JSON.stringify({ choices: [{ message: { content: s }, finish_reason: 'stop' }] }), { status: 200 });
@@ -147,6 +254,17 @@ test('思考过程先实时交给酒馆，拒答仍会重试', async () => {
   const raw = await (await w.W.fetch(URL_GEN, { body: w.body() })).text(); same(raw, think + say(story), '思考在前，正文只有一份');
 });
 test('Claude 与 Gemini 原生格式', async () => {
+  const call={name:'soliumbra_reply',args:{game_content:story}};
+  for (const valid of [
+    {candidates:[{content:{parts:[{functionCall:call}]},finishReason:'STOP'}]},
+    {responseContent:{parts:[{functionCall:call}]}},
+    {content:[{type:'tool_use',name:call.name,input:call.args}],stop_reason:'tool_use'}
+  ]) {
+    const w=world([()=>Response.json({choices:[{message:{content:no},finish_reason:'stop'}]}),()=>Response.json(valid)], {clock:quick});
+    w.turn();
+    const out=await w.W.fetch(URL_GEN,{body:w.body({stream:false})});
+    same([await out.json(),w.sent.length],[valid,2],'原生工具已成功，保留回复并停止补发');
+  }
   const claude = s => sse({ type: 'message_start', message: {} }, { type: 'content_block_start', content_block: { type: 'text', text: '' } }, { type: 'content_block_delta', delta: { type: 'text_delta', text: s } }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' });
   const gemini = s => sse({ candidates: [{ content: { parts: [{ text: s }] } }] }, { candidates: [{ content: { parts: [] }, finishReason: 'STOP' }] });
   for (const make of [claude, gemini]) { const w = world([() => stream(make(no)), () => stream(make(story))], { clock: quick }); w.turn(); same([await (await w.W.fetch(URL_GEN, { body: w.body() })).text(), w.sent.length], [make(story), 2], '原生格式'); }

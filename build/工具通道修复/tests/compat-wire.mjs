@@ -17,21 +17,24 @@ const ext=()=>({type:'function',function:{name:'weather',parameters:{type:'objec
 const own='soliumbra_reply', reply={role:'assistant',content:null,tool_calls:[{type:'function',index:0,id:'test',function:{name:own,arguments:'{"game_content":"到站"}'}}]};
 const packets=[],cleanupFns=[],ctx={chatId:'x',chat:[],mainApi:'openai',ToolManager:{tools:[]},
   canPerformToolCalls:()=>true,chatCompletionSettings:{function_calling:true}};
+let mockError, mockGoogle;
 const raw=async(_,init)=>{
   packets.push(JSON.parse(init.body));
+  if(mockGoogle) return Response.json(mockGoogle);
+  if(mockError) return new Response(mockError.message,{status:mockError.status});
   return Response.json({choices:[{message:reply,finish_reason:'tool_calls'}]});
 };
 const W={fetch:raw,Function,Response,Headers,DOMException,__TAURITAVERN__:{},__TAURITAVERN_HOST__:{}};
 const {wire,ch}=vm.runInNewContext(src+';({wire:heminiWire,ch:HeminiToolBody})',
   {W,adapter:{getST:()=>ctx},runtimeDisposed:false,cleanupFns,TextDecoder,TextEncoder,URL,console});
-const fixture=(stream,extra={},shared=false)=>{
+const fixture=(stream,extra={},shared=false,lightRoute=false)=>{
   const proc=ctx.streamingProcessor=new Stream();
   const data={type:'normal',stream,model:'假流式-pg-gemini-4-neon',chat_completion_source:'custom',messages:[
     {role:'system',content:'<narrative_charter>合成测试</narrative_charter>'},{role:'user',content:'列车'}],...extra};
   const turn={type:'normal',floor:1,report:{mode:'full',trusted:true,notes:[]},
     scope:{chat:ctx.chat,key:'["x",null,null]'},result:{upstream:'unknown'}};
   const before=JSON.stringify(data);
-  ch.configure(ctx,data,turn,{valid:true},{toolBody:true,toolSession:true,toolCoexist:shared},{});
+  ch.configure(ctx,data,turn,{valid:true},{toolBody:true,toolSession:true,toolCoexist:shared,lightRoute},{});
   assert.equal(JSON.stringify(data),before);
   return {proc,turn,data,c:turn.report.channel, send:(signal=proc.abortController.signal)=>
     W.fetch(wire.endpoint,{body:JSON.stringify(data),signal})};
@@ -63,6 +66,25 @@ for(const stream of [false,true,false,true]){
   assert.notEqual(W.fetch,superseded);
 }
 {
+  const tool={functionCall:{name:own,args:{game_content:'到站'}}};
+  const thought={thought:true,text:'测试标记'}, weather={functionCall:{name:'weather',args:{city:'测试'}}};
+  for(const [parts,content,expected] of [
+    [[tool],'','到站'],
+    [[thought,tool],null,'到站'],
+    [[thought,{text:'序言'},tool,weather],'序言\n\n\n\n','序言\n\n到站'],
+    [[tool,{text:'尾注'}],'\n\n尾注','到站\n\n尾注'],
+    [[tool],'插件自有内容','插件自有内容'],
+    [[tool],'到站','到站']
+  ]){
+    mockGoogle={choices:[{message:{content}}],responseContent:{parts}};
+    const {send}=fixture(false,{chat_completion_source:'makersuite',model:'gemini-4-neon'});
+    const value=await (await send()).json();
+    assert.equal(value.choices[0].message.content,expected);
+    assert.deepEqual(value.responseContent.parts,parts.map(p=>p===tool?{text:'到站'}:p));
+  }
+  mockGoogle=null;
+}
+{
   const {data,c,send,proc}=fixture(true,{tools:[ext()],tool_choice:'auto',reasoning_effort:'auto'},true);
   data.temperature=.2;await send();
   const packet=packets.at(-1);
@@ -86,6 +108,45 @@ for(const extra of [{tools:[],tool_choice:'auto'},{tools:[ext()],tool_choice:'au
 for(const custom_api_format of ['gemini_interactions','gemini_generate_content','claude_messages']){
   const {c}=fixture(false,{tools:[ext()],custom_api_format},true);
   assert(c.path==='direct' && c.reason.includes('原生工具'));
+}
+// 只让明确拒绝命名工具参数的接口回退一次。保留插件工具、附加参数和原输入。
+for(const stream of [true,false]) for(const [status,message,expected] of [
+  [422,'tool_choice must be a string',2],[400,'invalid tool_choice',2],[400,'Invalid API key, tool_choice unsupported',1],
+  [422,'Invalid model with tool_choice',1],[400,'safety policy: tool_choice not allowed',1],
+  [400,JSON.stringify({message:'unsupported model',param:'model',body:{tool_choice:'required'}}),1],
+  [422,JSON.stringify({error:{message:'unsupported model'},body:{tool_choice:'required'}}),1],
+  [422,JSON.stringify({error:{message:'must be a string',param:'tool_choice'}}),2],
+  [400,JSON.stringify({error:{message:'invalid tool_choice',param:'model'}}),1],
+  [429,'unsupported tool_choice',1],[403,'tool_choice unsupported',1],[400,'role order',1],
+]){
+  const n=packets.length;
+  const {proc,send}=fixture(stream,{model:'sample-model'},false,true);
+  mockError={status,message};
+  try {
+    const result=await send();
+    assert.equal(result.status,status);
+    assert.equal(packets.length-n,expected,message);
+    assert.deepEqual(packets[n].tool_choice,{type:'function',function:{name:own}});
+    if(expected===2) assert.deepEqual(packets[n+1],{...packets[n],tool_choice:'required'});
+  } finally {mockError=null;proc.abortController.abort();}
+}
+for (const stream of [true,false]) for (const light of [true,false]) {
+  const n=packets.length;
+  const {proc,send}=fixture(stream,{},false,light);
+  mockError={status:422,message:'Unsupported tool_choice required, expected a function object'};
+  try {
+    await send();
+    assert.equal(packets.length-n,light?2:1);
+    assert.equal(packets[n].tool_choice,'required');
+    if (light) assert.deepEqual(packets[n+1],{...packets[n],tool_choice:{type:'function',function:{name:own}}});
+  } finally {mockError=null;proc.abortController.abort();}
+}
+for(const stream of [true,false]){
+  const {proc,send}=fixture(stream,{tools:[ext()],tool_choice:'auto'},true,true);
+  await send();
+  assert.equal(packets.at(-1).tool_choice,'required');
+  assert.deepEqual(packets.at(-1).tools.map(x=>x.function.name),['weather',own,'context']);
+  proc.abortController.abort();
 }
 ctx.canPerformToolCalls=()=>false;
 ctx.chatCompletionSettings.function_calling=false;

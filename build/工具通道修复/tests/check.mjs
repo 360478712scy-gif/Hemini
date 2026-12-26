@@ -26,6 +26,8 @@ assert.equal(panel.split(read('session.js').trimEnd()).length, 2, '分层对话�
 function previousFile(from) {
   const repo = process.env.HEMINI_RELEASE_REPO || local('../..');
   const filename = 'Hemini-' + from + '.json';
+  if (from === '1.2.5') return execFileSync('git', ['-C', repo, 'show', '9b7f0e1:' + filename],
+    { encoding:'utf8', maxBuffer:4*1024*1024 });
   if (['1.0.1', '1.1.3', '1.1.4', '1.1.5'].includes(from)) return fs.readFileSync(path.join(repo, filename), 'utf8');
   const commit = from === '1.1.2' ? 'bc875efefcfe4883f210ef0d0f543910fc702de2' : '2fb9d2f6b0c73b6cd1a4f87c01b6451c85951d4f';
   return execFileSync('git', ['-C', repo, 'show', commit + ':' + filename],
@@ -49,7 +51,7 @@ try {
   }
   if (flags.length === 0 || flags.includes('--all')) {
     fs.mkdirSync(path.join(temp,'src'));
-    for (const id of ['stamp','context','memory','semantic','layers','turn-state','display-repair','chat-css']) {
+    for (const id of ['stamp','context','archive-facts','memory','archive-evidence','semantic','layers','turn-state','display-repair','chat-css']) {
       const name = id + '.js', module = read('../src/' + name);
       assert(panel.includes(module.trimEnd()), '构建产物与源码不一致 ' + name);
       fs.writeFileSync(path.join(temp,'src',name),module);
@@ -59,7 +61,19 @@ try {
     await import('./tail-directives.mjs');
     await import('./light-route.mjs');
     await import('./compat-wire.mjs');
+    await import('./main-tools.mjs');
+    await import('./required-wire.mjs');
+    await import('./stream-fallback.mjs');
+    await import('./first-turn.mjs');
+    await import('./history-continuity.mjs');
+    await import('../../tests/provider-route.mjs');
+    await import('../../tests/delivery.mjs');
     await import('../../tests/workshop-size.mjs');
+    await import('../../tests/workshop-upgrade.mjs');
+    await import('../../tests/workshop-cycle.mjs');
+    await import('../../tests/workshop-draft-recovery.mjs');
+    await import('../../tests/workshop-boundaries.mjs');
+    await import('../../tests/workshop-theme.mjs');
     run('tests/run-tests.mjs');
     for (const name of ['response','reply-guard','error-log']) fs.writeFileSync(path.join(temp,'src',name+'.js'),read('../src/'+name+'.js'));
     fs.mkdirSync(path.join(temp,'工具通道修复'),{recursive:true});
@@ -132,12 +146,12 @@ preset.prompt_order.forEach(o=>o.order.push({identifier:'hm_custom_upgrade',enab
       .replace('calls.push(d);', `calls.push(d);
     if(d.tools?.some(t=>t.function?.name==='soliumbra_reply'))return sendTool(route,d,'风吹进了屋子。','normal');`);
     for (const file of ['upgrade-host.mjs','host-cases.mjs']) fs.copyFileSync(local('tests',file),path.join(temp,'tests',file));
-    fs.writeFileSync(test, `import {testUpgrade} from './upgrade-host.mjs';
+    const fixtureSource = `import {testUpgrade} from './upgrade-host.mjs';
 import {sendTool} from './host-cases.mjs';
 ` + prefix + `
   await testUpgrade({page,data,root,seen,calls,generate,ver});
 } finally {await browser.close()}
-`);
+`;
     // HEMINI_UPGRADE_ONLY=1.1.5 可以只测一个版本
     for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
       ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a'],
@@ -145,8 +159,12 @@ import {sendTool} from './host-cases.mjs';
       ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
       ['1.1.3','469262c4087f7a7d632f3eb169e85bee3027b5f1c585ec242bd4234f83f67ff6'],
       ['1.1.4','498876df3596efbcaf32d572af04144cc81dfdacef18f5c3d6db9eefa5aed213'],
+      ['1.2.5','d5f8ab6050c9c7a17d317f6d01f787f992d56b35d752175bcee98e91ffa1adcd'],
       ['1.1.5','2e7bf1601b349b38595030956a9b885f6b63e92ba77507b05b2be746d88673cd']]) {
       if (process.env.HEMINI_UPGRADE_ONLY && process.env.HEMINI_UPGRADE_ONLY !== from) continue;
+      // 用真实旧版本名启动，防止 1.2.5 误把测试文件当成 1.0.1 先改一次名。
+      fs.writeFileSync(test,fixtureSource.replaceAll('Hemini-1.0.1','Hemini-'+from));
+      fs.writeFileSync(path.join(temp,'tests/upgrade-host.mjs'),read('tests/upgrade-host.mjs').replaceAll('Hemini-1.0.1','Hemini-'+from));
       const older=previousFile(from);
       assert.equal(hash(older),expected);
       fs.writeFileSync(path.join(temp,'previous.json'), older);

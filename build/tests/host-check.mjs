@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(data, 'OpenAI Settings/Hemini-Test.json'), JSON.strin
 const browser = process.env.HEMINI_WEBKIT === '1' ? await webkit.launch({headless:true}) :
   await chromium.launch({ headless: true, channel: process.env.CHROME_CHANNEL || 'chrome' });
 const panelTest = process.env.HEMINI_PANEL_TEST;
-const mobile = process.env.HEMINI_TEST_WIDTH === 'mobile' || process.env.HEMINI_EJS_TEST === 'mobile' || !!process.env.HEMINI_ARCHIVE_TEST;
+const mobile = process.env.HEMINI_TEST_WIDTH === 'mobile' || process.env.HEMINI_EJS_TEST === 'mobile' || (!process.env.HEMINI_TEST_WIDTH && !!process.env.HEMINI_ARCHIVE_TEST && process.env.HEMINI_ARCHIVE_TEST !== 'api');
 const page = await browser.newPage({ viewport: mobile ? {width:390,height:844} : { width: 1240, height: 868 },
   serviceWorkers:'block', ...(mobile ? { isMobile:true, hasTouch:true, deviceScaleFactor:2 } : {}) });
 page.setDefaultTimeout(12000);
@@ -103,15 +103,21 @@ try {
     const key = 'hemini-update-meta-v1';
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ lastCheckAt: Date.now() }));
   });
-  await page.addInitScript(() => {
+  await page.addInitScript(vectorTest => {
     for (let v = 1; v <= 5; v++) localStorage.setItem('hemini-guide-seen-v' + v, '1');
     for (const k of ['bar-v1', 'shop-v1']) localStorage.setItem('hemini-guide-' + k, '1');
     localStorage.setItem('hemini-auto-update-v1', '0');
     localStorage.setItem('hemini-pack-ask-v1', '1.2');
+    if (!vectorTest) localStorage.setItem('hemini-vector-offer','1');
     localStorage.setItem('hemini-theme-offer-v1', '1');   // “要不要装配套主题”在 panel-host.mjs 里单独测
-  });
+  }, process.env.HEMINI_ARCHIVE_TEST === 'vector');
+  if (['api','vector'].includes(process.env.HEMINI_ARCHIVE_TEST) && !mobile) {
+    await page.setViewportSize({width:1470,height:923});
+    await page.addInitScript(()=>localStorage.setItem('hemini-panel-theme-v3','light'));
+  }
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => window.SillyTavern?.getContext?.()?.characters?.length > 0 && document.querySelector('#loader')?.offsetParent == null);
+  // 首次启动酒馆会在临时目录编译前端。给冷启动单独的时间，后续交互仍限 12 秒。
+  await page.waitForFunction(() => window.SillyTavern?.getContext?.()?.characters?.length > 0 && document.querySelector('#loader')?.offsetParent == null, null, {timeout:60000});
   const boot = await page.evaluate(async () => {
     const st = await import('/script.js'), oai = await import('/scripts/openai.js');
     await st.selectCharacterById(0);
@@ -177,6 +183,15 @@ try {
   } else if (process.env.HEMINI_WIRE_TEST || process.env.HEMINI_COMPAT_TEST) {
     const { testWire } = await import('./wire-host.mjs');
     await testWire({page,generate,calls,errors,url,inspect});
+  } else if (process.env.HEMINI_ARCHIVE_TEST === 'vector') {
+    const { testVectorOffer } = await import('./vector-host.mjs');
+    await testVectorOffer({page,errors,mobile,preset,retrievalCalls,panel:panelSteps(page)});
+  } else if (process.env.HEMINI_ARCHIVE_TEST === 'wire') {
+    const { testArchiveWire } = await import('./archive-wire-host.mjs');
+    await testArchiveWire({page,errors});
+  } else if (process.env.HEMINI_ARCHIVE_TEST === 'api') {
+    const { testArchiveApi } = await import('./archive-api-host.mjs');
+    await testArchiveApi({page,errors,url});
   } else if (process.env.HEMINI_ARCHIVE_TEST === 'recovery') {
     const { testArchiveRecoveryHost } = await import('./archive-recovery-host.mjs');
     await testArchiveRecoveryHost({page,errors});
@@ -584,6 +599,7 @@ try {
   await lookup.fill('第 8 卷'); await lookup.press('Enter');
   assert.equal(await volume.inputValue(),'待保存的第八卷。');
   await lookup.fill('');
+  await archiveAction('tab|ledger');
   await draftField.fill('合成账本的约定');
   await archiveAction('saveManual');
   await page.waitForFunction(() => {

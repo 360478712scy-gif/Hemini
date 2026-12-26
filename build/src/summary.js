@@ -22,6 +22,8 @@ const summaryEngine = (() => {
   class ArchiveError extends Error {
     constructor(message, kind = 'temp') { super(message); this.kind = kind; }
   }
+  const archiveTool = createArchiveTool(ArchiveError, serviceFailure, LEDGER_FIELDS);
+  const independent = createArchiveService(ArchiveError, serviceFailure, extractServiceText, archiveTool);
   const isHemini = ctx => Array.isArray(ctx?.chatCompletionSettings?.prompts) && CORE_SIGNATURE_IDS.every(id => ctx.chatCompletionSettings.prompts.some(p => p?.identifier === id));
   // 群聊每说一句都会换当前角色，不能算作换聊天。
   const chatKey = ctx => JSON.stringify([ctx?.chatId ?? ctx?.getCurrentChatId?.(), ctx?.groupId ? null : ctx?.characterId, ctx?.groupId]);
@@ -77,7 +79,7 @@ const summaryEngine = (() => {
         const pid = String(raw.profileId || '');
         const cmod = String(raw.customModel || '').trim();
         let mode = raw.modelMode;
-        if (mode !== 'main' && mode !== 'profile' && mode !== 'custom') {
+        if (mode !== 'main' && mode !== 'profile' && mode !== 'custom' && mode !== 'api') {
           mode = pid ? 'profile' : (cmod ? 'custom' : 'main');
         }
         return {
@@ -106,10 +108,11 @@ const summaryEngine = (() => {
       autoEnabled: !!merged.autoEnabled,
       batchSize: clampNum(merged.batchSize ?? 12, 6, 40, 1, 0),
       keepRecent: clampNum(merged.keepRecent ?? 6, 4, 20, 1, 0),
-      modelMode: (merged.modelMode === 'profile' || merged.modelMode === 'custom') ? merged.modelMode : 'main',
+      modelMode: ['profile','custom','api'].includes(merged.modelMode) ? merged.modelMode : 'main',
       profileId: String(merged.profileId || ''),
       customModel: String(merged.customModel || '').trim(),
     };
+    if (cur.modelMode === 'api' && clean.modelMode !== 'api') independent.dispose();
     writeCfg(clean);
     if (clean.autoEnabled !== cur.autoEnabled) saveHold(clean, calm());
     try { quickBar.renderOnly(); } catch { }
@@ -207,10 +210,10 @@ const summaryEngine = (() => {
     let size = 0, eligible = 0, full = false, edge = 0;
     for (const i of old) {
       const m = chat[i];
-      if (isSkipped(m, mark, later.length)) continue;
+      if (isSkipped(m, mark, later.length) || HeminiResponse.failedHistory(chat,i)) continue;
       if (m.extra?.media?.length || m.extra?.files?.length ||
           Object.getOwnPropertyDescriptor(m.extra || {}, 'image')?.value || Object.getOwnPropertyDescriptor(m.extra || {}, 'file')?.value ||
-          m.extra?.tool_calls || m.extra?.tool_invocations ||
+          m.extra?.tool_calls?.length || m.extra?.tool_invocations?.length ||
           typeof m.mes !== 'string' || m.mes.length > 64000) continue;
       let info = lengths.get(m);
       if (!info || info.source !== m.mes) {
@@ -307,12 +310,14 @@ const summaryEngine = (() => {
     return pieces.join('').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  function buildArchiveText(store, chatLen, vols = getActiveVolumes(store, chatLen)) {
+  // 账本与前一卷的自动写入结果完全一致，才允许用更短的全量原文代替重复转述。
+  const ledgerStamp = ledger => heminiStamp(JSON.stringify(LEDGER_FIELDS.map(([k])=>ledger?.[k] || '')));
+  function buildArchiveText(store, chatLen, vols = getActiveVolumes(store, chatLen), originals) {
     if (!store) return '';
     const l = effectiveLedger(store, chatLen);
     const hasLedger = LEDGER_FIELDS.some(([k]) => String(l[k] || '').trim());
     if (!vols.length && !hasLedger) return '';
-    const lines = ['<hemini_story_archive>', '【剧情防遗忘档案：以下为已归档并隐藏的历史楼层权威记录，请保持前后事实一致并自然衔接最新对话】'];
+    const lines = ['<hemini_story_archive>', '纪要写当时，账本截至归档。现状以此后原文中同一事项的最新变化为准，区分各人所知。'];
     if (hasLedger) {
       lines.push('<story_ledger>');
       for (const [k, label] of LEDGER_FIELDS) {
@@ -324,7 +329,7 @@ const summaryEngine = (() => {
     if (vols.length) {
       lines.push('<archived_volumes>');
       for (const v of vols) {
-        const txt = String(v.summary || '').trim();
+        const txt = originals?.get(v) || String(v.summary || '').trim();
         if (txt) lines.push('[第 ' + v.from + '～' + v.to + ' 楼] ' + txt);
       }
       lines.push('</archived_volumes>');
@@ -347,8 +352,26 @@ const summaryEngine = (() => {
     let xml = all;
     if (active && vols.length && cfg && HeminiMemory.limitsFor(cfg)) {
       const plan = HeminiMemory.stage(vols, buildArchiveText(store, chat.length, []), ctx.chatCompletionSettings, cfg);
-      xml = buildArchiveText(store, chat.length, plan.kept);
-      memoryPlan = { ...plan, xml, chat, key: chatKey(ctx), metadata: ctx.chatMetadata };
+      let originals;
+      if (vols.length === store.volumes.length && vols.length === plan.kept.length &&
+          vols.at(-1).autoLedger === ledgerStamp(store.ledger)) {
+        // 只比较内容本身，不能靠去掉 XML 标题挤掉本来更短的纪要或账本。
+        const cap = Math.min(plan.cap,AstraContext.cost(all));
+        const length = AstraContext.cost(vols.map(v=>v.summary).join('\n') +
+          LEDGER_FIELDS.map(([k])=>store.ledger?.[k] || '').join('\n'));
+        const source = HeminiEvidence.originals(vols,chat,stripDirtyTags,sameSource,cfg.formatRepair,Math.min(cap,length));
+        if (source.size === vols.length) {
+          const plain = '<hemini_story_archive>\n归档原文，楼号由早到晚。同一事项以所问时点之前的最后一次确认为准。\n' +
+            [...source.values()].map(t=>t.slice(t.indexOf('\n')+1)).join('\n') + '\n</hemini_story_archive>';
+          if (AstraContext.cost(plain) <= cap) { originals = source; xml = plain; }
+        }
+      }
+      if (!originals) {
+        originals = HeminiEvidence.originals(plan.kept,chat,stripDirtyTags,sameSource,cfg.formatRepair);
+        xml = buildArchiveText(store,chat.length,plan.kept,originals);
+      }
+      memoryPlan = { ...plan, token: Symbol('archive'), xml, chat, key: chatKey(ctx), metadata: ctx.chatMetadata,
+        evidence:HeminiEvidence.prepare(vols,chat,stripDirtyTags,sameSource,cfg.formatRepair,originals) };
     }
     revision = heminiStamp(all) + (all !== xml ? '/' + heminiStamp(xml) : '');
     for (const v of vols) if (!bindings.has(v)) {
@@ -375,7 +398,7 @@ const summaryEngine = (() => {
   function getMemoryPlan(ctx, rows) {
     const p = memoryPlan;
     if (!ctx || !p || p.chat !== ctx.chat || p.metadata !== ctx.chatMetadata || p.key !== chatKey(ctx)) return null;
-    if (p.xml && rows && !rows.some(r => r.id === SUMMARY_EXT_KEY && r.msg.role === 'system' && r.msg.content === p.xml)) return null;
+    if (p.xml && rows && !rows.some(r => r.msg.role === 'system' && (r.archive === p.token || r.id === SUMMARY_EXT_KEY && r.msg.content === p.xml))) return null;
     return p;
   }
   function recall(ctx, rows, options) {
@@ -451,7 +474,7 @@ const summaryEngine = (() => {
       if (typeof e === 'string') { clues.push(e.slice(0,512)); break; }
       const status = Number(e.status || e.statusCode || e.response?.status);
       if (status>=400 && status<=599) clues.push('http '+status);
-      for (const key of ['name','message','code','type']) {
+      for (const key of ['name','message','code','type','param']) {
         if (typeof e[key]==='string') clues.push(e[key].slice(0,512));
       }
     }
@@ -485,6 +508,11 @@ const summaryEngine = (() => {
       [/syntaxerror|invalid json|unexpected (?:token|end of json)/,'无法读取接口返回的数据，请检查连接配置。'],
     ];
     const hit = known.find(([re])=>re.test(clue));
+    if ((!hit || hit[2] == null) && !/http (?!400|422)\d{3}|safety|refusal|content_filter/.test(clue) &&
+        /\b(?:tools?|tool_choice|tool_config|toolconfig|function[ _-]?calling|functiondeclarations|tool[ _-]?use)\b/.test(clue) &&
+        /unsupported|not (?:supported|allowed|permitted|available|recognized)|does(?: not|n['’]t) support|unknown (?:field|name|parameter)|unrecognized|不支持/.test(clue))
+      return /tool_choice/.test(clue) ? new ArchiveError('当前归档模型不支持指定工具的方式。','unsupportedTool') :
+        new ArchiveError('当前归档模型不支持工具调用，请在归档设置中选择支持工具的模型。','fatal');
     return new ArchiveError(hit?.[1] || '总结请求失败，未取得具体原因。请查看酒馆后台报错。', hit?.[2]);
   }
 
@@ -496,7 +524,10 @@ const summaryEngine = (() => {
     const block = String((feedback?.blockReason ?? feedback?.block_reason) || '').trim().toLowerCase();
     if (block && !/^(?:block_reason_unspecified|unspecified|0)$/.test(block)) throw new ArchiveError(inputBlocked, 'blocked');
     if (res?.error) throw serviceFailure(res);
-    const values = [choice, candidate, result, res].filter(Boolean);
+    const output = Array.isArray(res?.output) ? res.output.filter(x => x?.type === 'message') : [];
+    const blocks = output.flatMap(item => Array.isArray(item.content) ? item.content : []);
+    if (blocks.some(b => b?.type === 'refusal')) throw new ArchiveError('模型拒绝生成纪要。','blocked');
+    const values = [choice, candidate, result, res, ...output].filter(Boolean);
     const reasons = values.flatMap(x => [x.finish_reason, x.finishReason, x.stop_reason, x.native_finish_reason, x.incomplete_details?.reason])
       .filter(x => typeof x === 'string').map(x => x.trim().toLowerCase());
     if (choice?.message?.refusal || reasons.includes('refusal')) throw new ArchiveError('模型拒绝生成纪要。', 'blocked');
@@ -505,11 +536,13 @@ const summaryEngine = (() => {
     if (reasons.includes('model_context_window_exceeded')) throw serviceFailure('context_length_exceeded');
     if (reasons.some(r => /^(?:length|max_tokens|max_output_tokens|max_completion_tokens|max_length)$/.test(r)) ||
         values.some(x => x.truncated === true || x.stopped_limit === true)) throw limitFailure(res);
-    if (res?.status === 'incomplete' || reasons.some(r => /^(?:error|cancelled|canceled|abort|aborted|incomplete|disconnect(?:ed)?|network_error|timeout)$/.test(r)))
+    if (values.some(x => x.status === 'incomplete') || reasons.some(r => /^(?:error|cancelled|canceled|abort|aborted|incomplete|disconnect(?:ed)?|network_error|timeout)$/.test(r)))
       throw new ArchiveError('总结响应中断，未写入纪要。请稍后重试。');
+    const args = archiveTool.read(res,choice,candidate);
+    if (args != null) return args;
     // 酒馆只取 Claude 回包的第一块。那一块是思考时外层为空，正文还在原始分块里。
     for (const value of [choice?.message?.content, choice?.text, result?.text, result?.content, res?.content,
-      candidate?.content?.parts, candidate?.output, res?.output_text, res?.text, res?.response]) {
+      candidate?.content?.parts, candidate?.output, res?.output_text, blocks, res?.text, res?.response]) {
       const text = Array.isArray(value) ? value.filter(x => !x?.thought && (!x?.type || x.type === 'text' || x.type === 'output_text') &&
         typeof x?.text === 'string').map(x => x.text).join('') : value;
       if (typeof text === 'string' && text.trim()) return text;
@@ -525,6 +558,7 @@ const summaryEngine = (() => {
   }
 
   function summaryEffort(source, model, options = {}) {
+    if (source === 'makersuite' && /^gemini-4(?:-|$)/.test(model)) return { include_reasoning: true };
     const least = options.reasoning_effort === 'min' || options.reasoning_effort === 'minimal';
     // 1.19 的 custom 后端不会转发 PG 的顶层 reasoning_effort。
     // 附加请求体和排除项归玩家，保留原值，避免重排 YAML 或覆盖反代策略。
@@ -561,6 +595,7 @@ const summaryEngine = (() => {
   // 失败后的退让只对当前模型和连接有效。换过之后，下一次正常触发会重新处理。
   const modeOf = cfg => cfg.modelMode === 'custom' && !cfg.customModel ? 'main' : cfg.modelMode;
   function summaryTarget(ctx,cfg) {
+    if (cfg.modelMode === 'api') return 'api/' + independent.target();
     const oai=ctx.chatCompletionSettings || {};
     if (cfg.modelMode==='profile') {
       const profile=listConnectionProfiles().find(p=>p.id===cfg.profileId);
@@ -592,13 +627,15 @@ const summaryEngine = (() => {
       data[data.max_completion_tokens ? 'max_completion_tokens' : 'max_tokens'] = cap;
     }
     Object.assign(data, summaryEffort(data.chat_completion_source, data.model, { ...data, reasoning_effort: ctx.chatCompletionSettings.reasoning_effort }));
-    const response = await W.fetch('/api/backends/chat-completions/generate', { method: 'POST', cache: 'no-cache',
-      headers: ctx.getRequestHeaders(), body: JSON.stringify(data), signal });
-    const json = await response.json();
-    if (json?.quota_error) throw serviceFailure('insufficient_quota');
-    if (!response.ok || json?.error) throw serviceFailure({ status: response.ok ? 0 : response.status, error: json?.error || 'Bad Request',
-      message: typeof json?.error === 'string' ? json.error : json?.error?.message });
-    return json;
+    return archiveTool.request(data, 'chat', signal, async payload => {
+      const response = await W.fetch('/api/backends/chat-completions/generate', { method: 'POST', cache: 'no-cache',
+        headers: ctx.getRequestHeaders(), body: JSON.stringify(payload), signal });
+      const json = await response.json();
+      if (json?.quota_error) throw serviceFailure('insufficient_quota');
+      if (!response.ok || json?.error) throw serviceFailure({ status: response.ok ? 0 : response.status, error: json?.error || 'Bad Request',
+        message: typeof json?.error === 'string' ? json.error : json?.error?.message });
+      return json;
+    });
   }
 
   async function callSummaryModel(systemPrompt, userPrompt, cfg, signal) {
@@ -609,19 +646,26 @@ const summaryEngine = (() => {
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
     ];
+    if (cfg.modelMode === 'api')
+      return independent.generate(msgs, summaryTokens(ctx.chatCompletionSettings || {}), signal);
     if (cfg.modelMode === 'profile' && cfg.profileId) {
       if (!ctx.ConnectionManagerRequestService || typeof ctx.ConnectionManagerRequestService.sendRequest !== 'function') {
         throw new ArchiveError('当前酒馆未启用 Connection Manager 连接管理扩展', 'fatal');
       }
       const profile = ctx.extensionSettings?.connectionManager?.profiles?.find(p => p?.id === cfg.profileId);
       const effort = profile?.mode === 'cc' ? summaryEffort(profile.api, profile.model, profile) : {};
-      const res = await ctx.ConnectionManagerRequestService.sendRequest(cfg.profileId, msgs, summaryTokens(ctx.chatCompletionSettings || {}), {
+      const send = options => ctx.ConnectionManagerRequestService.sendRequest(cfg.profileId, msgs, summaryTokens(ctx.chatCompletionSettings || {}), {
         extractData: false,
         includePreset: false,
         includeInstruct: false,
         stream: false,
         signal,
-      }, effort);
+      }, options);
+      if (profile?.mode && profile.mode !== 'cc' && archiveTool.enabled())
+        throw new ArchiveError('该连接是文本补全，请选择支持工具的聊天补全连接。','fatal');
+      const res = await (profile?.mode !== 'tc'
+        ? archiveTool.request({...effort,chat_completion_source:profile?.api},'chat',signal,({chat_completion_source,...args})=>send(args))
+        : send(effort));
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('独立连接配置未返回文本内容');
       return out;
@@ -637,25 +681,26 @@ const summaryEngine = (() => {
         return out;
       }
     }
-    if (mode === 'custom') {
+    if (mode === 'custom' || (archiveTool.enabled() && ctx.mainApi==='openai' && ctx.ChatCompletionService)) {
       if (!ctx.ChatCompletionService || typeof ctx.ChatCompletionService.processRequest !== 'function') {
         throw new ArchiveError('当前酒馆未提供 ChatCompletionService，请切回跟随主模型或使用 Connection Manager', 'fatal');
       }
       const connection = summaryConnection(ctx, oai);
-      const res = await ctx.ChatCompletionService.processRequest({
+      const res = await archiveTool.request({
         stream: false,
         messages: msgs,
-        model: cfg.customModel,
+        model: model || (oai.chat_completion_source==='custom' ? oai.custom_model : oai.openai_model),
         chat_completion_source: oai.chat_completion_source,
         max_tokens: summaryTokens(oai),
         temperature: 0.3,
         ...connection,
-        ...summaryEffort(oai.chat_completion_source, cfg.customModel, connection),
-      }, {}, false, signal);
+        ...summaryEffort(oai.chat_completion_source, model, connection),
+      }, 'chat', signal, payload => ctx.ChatCompletionService.processRequest(payload, {}, false, signal));
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('指定模型未返回文本内容');
       return out;
     }
+    if (archiveTool.enabled()) throw new ArchiveError('当前连接只能发文本，请在归档设置中选择支持工具的聊天模型。','fatal');
     const generate = typeof ctx.generateRawData === 'function' ? ctx.generateRawData : ctx.generateRaw;
     if (typeof generate === 'function') {
       const res = await generate.call(ctx, { systemPrompt, prompt: userPrompt, trimNames: true });
@@ -667,7 +712,7 @@ const summaryEngine = (() => {
   }
 
   // 模型常在纪要里直接写英文引号、换行，或写错逗号、冒号。只修这几种写法，没写完或串了栏的照旧拒收。
-  const ledgerKeys = 'volume_summary|summary|ledger|timePlace|relations|inventory|promises|blindspots';
+  const ledgerKeys = 'volume_summary|summary|ledger|timePlace|relations|inventory|promises|blindspots|events|at|key|fact';
   const nextKey = new RegExp('^\\s*[,，;；]?\\s*"(?:' + ledgerKeys + ')"\\s*[:：]');
   const leakedKey = new RegExp('"(?:' + ledgerKeys + ')"\\s*[:：]');
   function mendJson(text) {
@@ -736,7 +781,7 @@ const summaryEngine = (() => {
       const text = ledgerText(rawL[k]);
       if (text) ledger[k] = blank.test(text) ? '' : text;
     }
-    return { volume_summary: vol, ledger };
+    return { volume_summary: vol, ledger, events:obj.events };
   }
 
   function beginTask(ctx) {
@@ -904,6 +949,10 @@ const summaryEngine = (() => {
   function move(v, seats, chat) {
     const to = new Map(v.hiddenIds.map((id, n) => [id, seats[n]])), live = seats.filter(i => i > 0);
     for (const key of ['stateKeptIds', 'stateCandidates']) if (Array.isArray(v[key])) v[key] = v[key].map(i => to.get(i)).filter(i => i > 0);
+    if (Array.isArray(v.events)) v.events = v.events.flatMap(e => {
+      const n = live.indexOf(seats[e?.n]);
+      return n >= 0 && sameSource(chat[live[n]], v, e.n) ? [{ ...e, n }] : [];
+    });
     v.hiddenIds = live;
     v.from = live[0]; v.to = live.at(-1);
     markSources(v, live.map(i => chat[i]));
@@ -1120,7 +1169,6 @@ const summaryEngine = (() => {
     } else if (grown) next.need = 3;
     saveHold(cfg, next);
   }
-  const ledgerKept = (was, now) => !now || was && now.length < was.length * 0.6 ? was : now;
 
   async function summarizeNow(isAuto) {
     if (busy) return { ok: false, msg: '正在总结中，请稍候' };
@@ -1147,10 +1195,12 @@ const summaryEngine = (() => {
       const store = getStore();
       const active = getActiveVolumes(store, chat.length), next = active.find(v => v.from > batch[0]);
       // 补写中间一卷时，找到它要顶替的旧纪要。它记着改动前写了什么，以及那时候的账本。
-      const old = next && store.volumes.slice(store.volumes.findLastIndex(v => active.includes(v) && v.from < batch[0]) + 1,
-        store.volumes.indexOf(next)).find(v => v?.invalid);
+      const old = store?.volumes.slice(store.volumes.findLastIndex(v => active.includes(v) && v.from < batch[0]) + 1,
+        next ? store.volumes.indexOf(next) : undefined).find(v => v?.invalid);
       const prevLedger = effectiveLedger(store, chat.length);
-      const ledgerBlock = LEDGER_FIELDS.map(([k, label]) => '- ' + label + '：' + (prevLedger[k] || '暂无')).join('\n');
+      const prior = next ? old?.prevLedger || next.prevLedger || prevLedger : prevLedger;
+      const ledgerBlock = LEDGER_FIELDS.map(([k, label]) => '- ' + label + '：' + (prior[k] || '暂无')).join('\n') +
+        HeminiFacts.hint(next ? active.filter(v => v.to < batch[0]) : active);
       const transcript = batch.map(idx => {
         const m = chat[idx];
         const who = m.is_user ? (m.extra?.hemini_director ? '导演指示' : m.name || '玩家') : (m.name || '角色');
@@ -1161,19 +1211,19 @@ const summaryEngine = (() => {
       const sysPrompt =
         '你是严谨的小说剧情档案员。你的任务是把一批旧对话压缩为客观、准确、防失忆的分卷纪要，并基于已有长期账本做增量更新。\n' +
         '核心要求：\n' +
-        '1. 只输出纯 JSON 对象，不要额外寒暄或解释，字段固定为：{"volume_summary":"...","ledger":{"timePlace":"...","relations":"...","inventory":"...","promises":"...","blindspots":"..." } }\n' +
+        '1. 只输出纯 JSON 对象，不要额外寒暄或解释，字段固定为：{"volume_summary":"...","ledger":{"timePlace":"...","relations":"...","inventory":"...","promises":"...","blindspots":"..."},"events":[{"at":楼号,"key":"人物及具体事项","fact":"本次变化与结果"}]}\n' +
         '2. volume_summary：用 240～420 字按因果顺序写清本批次发生的具体事件、冲突结果、关键承诺与情绪转折，保留准确人名、地名、道具名与数字，不要用空洞抒情概括。\n' +
-        '3. ledger：对照旧账本做增量合并更新——已发生变化的更新为最新状态，仍有效且本批次未提及的旧物品、旧约定、旧伏笔和限知秘密必须保留，不要静默删失；已兑现或失效的才移除或标为已结案。\n' +
+        '3. ledger：对照旧账本做增量合并更新——已发生变化的更新为最新状态，仍有效且本批次未提及的旧物品、旧约定、旧伏笔和限知秘密必须保留，不要静默删失；已完成或取消的事项保留简短结果，区分已发生、计划与猜测。\n' +
         '4. blindspots 专记物理限知边界（例如某角色不知道的秘密或主角未公开的底牌），避免后续角色穿帮。\n' +
-        '5. 五栏都写成一段文字。先合并重复和已结案的内容，合计尽量在 800 字以内；仍有效的约定、秘密和物品放不下时，宁可超出也不要删。本批次没提到的栏照抄旧内容，原有内容已全部失效才写“无”。\n' +
-        '6. 引用台词用「」，不要在文字里使用英文双引号。' +
+        '5. 五栏各写一段，同栏内不同事项用分号隔开。先合并重复和已结案的内容，合计尽量在 800 字以内；仍有效的约定、秘密和物品放不下时，宁可超出也不要删。本批次没提到的栏照抄旧内容，原有内容已全部失效才写“无”。\n' +
+        '6. events 只列本批发生的重要变化，按先后记下来源楼号 at、事项名 key 和简短事实 fact。同一事项沿用原名，分次发生的不同事项分别命名。写清谁在何时做了什么、条件、结果和知情范围。没有变化就填 []。引用台词用「」。' +
         (batch.some(i => chat[i].is_user && chat[i].extra?.hemini_director) ? '\n7. 标为“导演指示”的楼层是故事外指令，不计作任何角色的言行，也不把指令本身写进纪要和账本。指令相关内容一律以正文实际写出的为准，未落实或与正文不符的部分直接忽略。' : '');
 
       const userPrompt =
         '【当前已有长期状态账本】\n' + ledgerBlock + '\n\n' +
         '【本批次待归档楼层（第 ' + batch[0] + '～' + batch[batch.length - 1] + ' 楼）】\n' + transcript + '\n\n' +
-        (next ? '这是重写较早的一段，之后的剧情已另有纪要，上面的账本已是最新。' + (old?.summary ? '玩家改过这段原文，改动前的纪要是：' + old.summary + '\n' : '\n') +
-          'ledger 只订正因为这次改动而不再成立的内容，其余逐字照抄，timePlace 不要改。\n' : '') + '请输出严格 JSON：';
+        (next ? '这是重写较早的一段，上面是本段开始前的账本。以本批原文为准。' + (old?.summary ? '玩家改过这段原文，改动前的纪要是：' + old.summary + '\n' : '\n') +
+          'ledger 更新到本批结束为止。旧纪要仅供定位改动，已被改写的事实以原文为准。\n' : '') + '请输出严格 JSON：';
 
       // 超过三分钟的模型，下一次多等两分钟。
       const minutes = hold.slow ? 5 : 3;
@@ -1193,9 +1243,7 @@ const summaryEngine = (() => {
       const parsed = parseSummaryJson(raw), live = task.chat;
 
       // 只在结果有效且仍属于同一聊天时提交。
-      const mergedLedger = { ...prevLedger };
-      if (!next) Object.assign(mergedLedger, parsed.ledger);
-      else for (const [k] of LEDGER_FIELDS) if (k !== 'timePlace') mergedLedger[k] = ledgerKept(prevLedger[k], parsed.ledger[k]);
+      const events = HeminiFacts.parse(parsed.events, batch, live);
       let id;
       do { id = 'vol_' + Date.now() + '_' + (++volumeSerial); }
       while (store?.volumes.some(v => v?.id === id));
@@ -1205,12 +1253,17 @@ const summaryEngine = (() => {
         to: batch[batch.length - 1],
         hiddenIds: batch.slice(),
         summary: parsed.volume_summary,
-        prevLedger: next ? old?.prevLedger || next.prevLedger || prevLedger : prevLedger,
+        prevLedger: prior,
+        ...(events.length ? { events } : {}),
         createdAt: Date.now(),
       };
       markSources(vol, batch.map(i => live[i]));
       const {volumes,hide,held}=stateRetention(live,getActiveVolumes(getStore(),live.length),vol);
-      await applyChange(task,{volumes,ledger:mergedLedger},hide,true,old);
+      const patch = HeminiFacts.ledger(prevLedger, parsed.ledger, prior, next, volumes, old && !next ? store.ledger : null);
+      // 手写账本、旧版存档和中途改卷不推断来源。保留原有两层，原始内容随时可在档案中查看。
+      if (!next && !old && (active.length ? active.at(-1).autoLedger === ledgerStamp(prevLedger)
+          : !LEDGER_FIELDS.some(([k])=>prevLedger[k]))) vol.autoLedger = ledgerStamp(patch.ledger);
+      await applyChange(task,patch,hide,true,old);
       if (isCurrent(task)) settle(batch, cfg);
       if (!isCurrent(task)) return { ok: true, msg: '已提交原聊天的归档' };
 
@@ -1307,7 +1360,7 @@ const summaryEngine = (() => {
         const next = { ...v };
         if (edits.has(note)) {
           const text = edits.get(note).trim();
-          if (text) { next.summary = text; next.manual = true; }
+          if (text) { next.summary = text; next.manual = true; delete next.events; }
           else restored = true;
         }
         if (edits.has(pin)) {
@@ -1456,7 +1509,7 @@ const summaryEngine = (() => {
     }
     cleanupFns.push(() => {
       if (autoTimer) { try { clearTimeout(autoTimer); } catch { } autoTimer = null; }
-      cancelTask(); closeModal(false); suspend();
+      independent.dispose(); cancelTask(); closeModal(false); suspend();
       const c = getCtx();
       if (c && typeof c.setExtensionPrompt === 'function') {
         try { c.setExtensionPrompt(SUMMARY_EXT_KEY, '', 0, 0, false, 0); } catch { }
@@ -1464,5 +1517,14 @@ const summaryEngine = (() => {
     });
   }
 
-  return { start, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
+  const api = { services:independent.services, view:independent.view, models:independent.models, cancelList:independent.cancelList,
+    save(form) {
+      if (busy || readCfg().modelMode !== 'api') throw new ArchiveError('请等当前总结完成，再选择独立 API。');
+      const current = independent.save(form);
+      saveHold(readCfg(), calm());
+      return current;
+    },
+    forget() { independent.dispose(); },
+    message:err => err instanceof ArchiveError ? err.message : '连接失败，请核对接口设置。' };
+  return { start, api, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
 })();

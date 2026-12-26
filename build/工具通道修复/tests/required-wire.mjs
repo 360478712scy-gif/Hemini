@@ -1,0 +1,76 @@
+// 同时准备两轮主生成和一轮归档。全部用合成数据，没有真实接口或用户信息。
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const read=file=>fs.readFileSync(new URL('../../'+file,import.meta.url),'utf8');
+const calls=[],ctx={chatId:'x',chat:[],mainApi:'openai',chatCompletionSettings:{}},cleanupFns=[];
+const send=async (_,init)=>{
+  const packet=JSON.parse(init.body);
+  calls.push(packet);
+  return Response.json({choices:[{message:{role:'assistant',tool_calls:[{type:'function',function:{
+    name:'soliumbra_reply',arguments:'{"game_content":"回包"}'}}]},finish_reason:'tool_calls'}]});
+};
+const W={fetch:send,Function,Headers,Response,DOMException};
+const config={mode:'full',toolBody:true,toolSession:true,toolCoexist:true,requireBody:true};
+const runtime={W,adapter:{getST:()=>ctx},externalProtocol:{getConfig:()=>config},cleanupFns,runtimeDisposed:false,TextEncoder,TextDecoder,URL};
+const src=['src/advanced.js','src/context.js','src/response.js','src/reply-guard.js','工具通道修复/channel.js','src/summary-tools.js'].map(read).join('\n');
+const {wire,ch,archive}=vm.runInNewContext(src+';({wire:heminiWire,ch:HeminiToolBody,archive:createArchiveTool(Error,e=>e,[])})',runtime);
+function prepare(id,custom=true) {
+  const include_body=JSON.stringify({temperature:.1,tool_choice:'none',tools:[],toolConfig:{functionCallingConfig:{mode:'NONE'},retrievalConfig:{region:'x'}}});
+  const exclude_body=JSON.stringify(['tools','tool_choice','toolConfig.functionCallingConfig.mode','logprobs']);
+  const data={model:'test',type:'normal',stream:false,messages:[{role:'system',content:id}],
+    ...(custom?{chat_completion_source:'custom',custom_include_body:include_body,custom_exclude_body:exclude_body}
+      :{chat_completion_source:'makersuite',additional_parameters:{include_body,exclude_body}})};
+  const turn={scope:{chat:ctx.chat,key:'["x",null,null]'},report:{mode:'full',notes:[],trusted:false},type:'normal',result:{}};
+  const before=JSON.stringify(data);
+  ch.configure(ctx,data,turn,{},config,{});
+  return async()=>{
+    const res=await W.fetch(wire.endpoint,{body:JSON.stringify(data)});
+    assert.equal(JSON.stringify(data),before);
+    assert.equal((await res.json()).choices[0].message.content,'回包');
+    assert.equal(turn.report.channel.path,'tool');
+    const packet=calls.at(-1);
+    assert.ok(packet.messages.find(m=>m.tool_call_id==='call_init_context_00')?.content.includes('\n'+id+'\n'));
+    assert.equal(packet.messages.at(-1).tool_call_id,'call_sync_final');
+    assert.ok(!Object.hasOwn(JSON.parse(packet.messages.at(-1).content),'user_input'));
+    assert.equal(packet.tools[1].function.name,'context');
+    assert.equal(packet.tools[0].function.name,'soliumbra_reply');
+    assert.equal(packet.tool_choice.function.name,'soliumbra_reply');
+    assert.deepEqual(JSON.parse(custom?packet.custom_include_body:packet.additional_parameters.include_body),
+      {temperature:.1,toolConfig:{retrievalConfig:{region:'x'}}});
+    assert.deepEqual(JSON.parse(custom?packet.custom_exclude_body:packet.additional_parameters.exclude_body),['logprobs']);
+  };
+}
+const first=prepare('first'), second=prepare('second',false);
+const base={chat_completion_source:'custom',type:'quiet',custom_exclude_body:'["tools","tool_choice","logprobs"]'};
+const sent=[];
+const unsupported=Object.assign(Error('unsupported tool_choice'),{kind:'unsupportedTool'});
+await archive.request(base,'chat',null,async payload=>{
+  sent.push(payload);
+  if (sent.length===1) throw unsupported;
+  return {ok:true};
+});
+assert.equal(sent.length,2);
+for (const payload of sent) {
+  assert.equal(payload.tools.length,1);
+  assert.equal(payload.tools[0].function.name,'hemini_archive');
+  assert.deepEqual(JSON.parse(payload.custom_exclude_body),['logprobs']);
+}
+assert.equal(sent[0].tool_choice,'required');
+assert.equal(sent[1].tool_choice.function.name,'hemini_archive');
+assert.equal(base.custom_exclude_body,'["tools","tool_choice","logprobs"]');
+await second();await first();
+let attempts=0;
+await assert.rejects(archive.request(base,'chat',null,async p=>{
+  assert.equal(p.tools[0].function.name,'hemini_archive'); attempts++;throw unsupported;
+}),/unsupported/);
+assert.equal(attempts,2);
+let blocked=0;
+await assert.rejects(archive.request(base,'chat',null,async()=>{blocked++;throw Object.assign(Error('blocked'),{kind:'blocked'});}),/blocked/);
+assert.equal(blocked,1);
+const later=()=>prepare('reconnected');
+W.fetch=send;
+await later()();
+assert.equal(calls.length,3);
+for (const clean of cleanupFns) clean();
+console.log('并发发包、连接附加参数、归档工具参数切换、重挂验证通过');

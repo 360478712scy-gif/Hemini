@@ -7,7 +7,7 @@ const modes = JSON.parse(readFileSync(new URL('../src/writing-modes.json', impor
 
 // 同时校验文字、条目属性、开关和两组编排。仅允许本次人工确认的文字修订与默认关闭的双视角条目。
 const fingerprint = p => createHash('sha256').update(JSON.stringify([p.prompts, p.prompt_order])).digest('hex');
-const approved = '822576fb5c2bfdc5e6de83fb8e7bcc2a905cb266f60f856538604c2da3d01b35';
+const approved = '9b58101018d846b429a79983e5aa5317d1194f8a9f57f88f9130264227e5531e';
 // 对白标记：人物头像靠它认人，新增、默认打开，跟在时间栏那一条后面（由 Gemini 定稿，六组盲评不影响文笔）
 const mark = { id: 'addon_speaker_mark', after: 'addon_scene_clock', text: readFileSync(new URL('../src/say-prompt.txt', import.meta.url), 'utf8').trim() };
 const previous = '5490dc3fb7dbdf8ecd2edd3571bcc089b7fca74e937788e9c3e9becb97e67669';

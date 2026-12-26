@@ -1,7 +1,7 @@
 /* 样稿：右页上的一条示范回复。时间栏、思维链、心声用聊天里的同一份样式，这里只管摆放、点亮和“刚变过”的那一下。 */
 .sample {
   /* 样稿跟着面板自己的深浅走，不跟外面酒馆的 */
-  --SmartThemeBodyColor: var(--ink); --fort-ink2: var(--ink2); --fort-ink3: var(--ink3); --fort-edge: var(--edge); --fort-edge2: var(--edge2); --fort-win2: var(--win2); --fort-brass: var(--brass); --fort-fill: var(--fill); --fort-on-fill: var(--on-fill); --fort-head: var(--serif);
+  --SmartThemeBodyColor: var(--ink); --SmartThemeQuoteColor: color-mix(in srgb, var(--brass) 75%, var(--ink)); --fort-ink2: var(--ink2); --fort-ink3: var(--ink3); --fort-edge: var(--edge); --fort-edge2: var(--edge2); --fort-win2: var(--win2); --fort-brass: var(--brass); --fort-fill: var(--fill); --fort-on-fill: var(--on-fill); --fort-head: var(--serif);
   position: relative;
   color: var(--ink);
   font: 400 15px/1.9 var(--sans);

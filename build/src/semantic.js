@@ -63,7 +63,8 @@ function createSemanticSearch() {
     catch { return false; }
     return true;
   }
-  const state = () => ({ embed: cfg.embed.on, rank: cfg.rank.on, cards: cfg.cards, size: index.size, manual });
+  const state = () => ({ embed: cfg.embed.on, rank: cfg.rank.on, cards: cfg.cards, size: index.size, manual,
+    configured: !!(cfg.embed.url.trim() && cfg.embed.model.trim()) });
   // 原生 fetch 与忽略 signal 的第三方实现都受同一截止时间约束。迟到的响应不写入索引。
   async function bounded(work, ms, kind) {
     const ac = new W.AbortController();
@@ -149,8 +150,22 @@ function createSemanticSearch() {
   // 当轮仅查非固定、非常驻旧卷。卡资料与发包共用同一个可见性和解锁判断。
   function volumes(pool, input = '') {
     const order = new Map(HeminiMemory.search(pool, HeminiMemory.queryFor(input)).map((item, i) => [item.number, i]));
-    return pool.slice().reverse().map(({ vol, number }) =>
-      documentFor('v/' + number, vol.summary, order.has(number) ? 200 - Math.min(100, order.get(number)) : 0));
+    const main = [], events = [];
+    for (const {vol,number} of pool.slice().reverse()) {
+      const id='v/'+number, score=order.has(number) ? 200-Math.min(100,order.get(number)) : 0;
+      const whole=documentFor(id,HeminiMemory.documentText(vol),score);
+      const parts=vol.events?.length ? HeminiFacts.passages(vol,whole.text) : [];
+      if (!parts.length) { main.push(whole); continue; }
+      // 同一份已允许检索的文字拆成纪要与事件，不读取原楼。索引先覆盖各卷，再逐卷补齐事件。
+      const parent={id,stamp:whole.stamp};
+      const summary = documentFor(id,vol.summary,score);
+      if (summary.text) main.push({...summary,parent});
+      parts.reverse().forEach(({text,at},i)=>{
+        const doc=documentFor('e/'+number+'/'+i,text,score);
+        (events[i] ||= []).push({...doc,parent,at});
+      });
+    }
+    return main.concat(events.flat());
   }
   function documents(pool, packets, input, recent) {
     const docs = volumes(pool, input);
@@ -307,8 +322,17 @@ function createSemanticSearch() {
       }, waitLimit(), 'query');
     } catch (e) { stats.timeout = e.message === 'timeout'; }
     if (version !== epoch || id !== queryId) return null;
-    stats.used = picked.size; stats.ms = Math.max(0, Date.now() - start);
-    return { picked, stats: { ...stats } };
+    // 缓存只按实际片段复用。回到卷时再次绑定整卷指纹，换卷、编辑后的迟到结果不得沿用。
+    const byId = new Map(docs.map(d=>[d.id,d])), linked = new Map();
+    for (const [key,value] of picked) {
+      const d=byId.get(key);
+      if (!d?.parent) { linked.set(key,value); continue; }
+      const {id,stamp}=d.parent;
+      if (!linked.has(id)) linked.set(id,{...value,stamp,locations:[]});
+      if (d.at!=null) linked.get(id).locations.push({at:d.at,stamp:d.stamp,bonus:value.bonus});
+    }
+    stats.used = linked.size; stats.ms = Math.max(0, Date.now() - start);
+    return { picked:linked, stats: { ...stats } };
   }
   return { configure, test, state, search, build, cancel, clear, editor: () => cfg };
 }

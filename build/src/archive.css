@@ -40,4 +40,35 @@
 /* 窄一点：账本收进第三个入口；手机上一块接一块往下排 */
 @media (min-width: 1041px) { .arc-nav [data-sa="tab|ledger"] { display: none; } }
 @media (max-width: 1040px) { .arc .fw-deck { grid-template-columns: 250px minmax(0, 1fr); } .arc:not([data-tab=ledger]) .arc-r, .arc[data-tab=ledger] #sum-body { display: none; } .arc[data-tab=ledger] .fw-deck { grid-template-rows: auto min(536px, calc(100dvh - 356px)) auto; } .arc[data-tab=ledger] .arc-r { grid-row: 2; grid-column: -2 / -1; } .arc[data-tab=ledger] .arc-m { display: block; grid-row: 3; grid-column: -2 / -1; } }
-@media (max-width: 760px) { .arc { overflow: hidden auto !important; } .arc[data-tab=ledger] .fw-deck { grid-template-rows: none; } .arc .fw-deck { position: relative; inset: auto; min-height: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; align-content: start; gap: 10px; padding: 18px 12px 14px; } .arc-t { transform: none; grid-template-columns: minmax(0, 1fr); } .arc-t h2 { padding-left: 18px; line-height: 48px; } .arc-t h2 small { display: none; } .arc-nav { padding: 0 6px; } .arc-nav button { flex: 1; height: 44px; line-height: 44px; padding: 0 6px; } .arc-nav button::after { bottom: 5px; } .arc-sky { gap: 3px; margin: 6px 16px 0; height: 62px; } .arc-sky svg { height: 50px; } .arc-axis { margin-inline: 16px; } .arc-axis span:last-child { display: none; } .arc:not([data-tab=volumes]) .arc-l { display: none; } .arc-l { max-height: 34dvh; } .arc-list, .arc-cur { margin-inline: 0; } .arc-list { padding: 0; } .arc-m > .detail { padding: 0 18px 20px; overflow: visible; } .arc-m[data-page=settings] > .detail { padding: 16px 18px; } .arc-hd > b { font-size: 54px; } .arc-m .modal-foot { position: sticky; bottom: 0; padding: 8px 14px max(8px, env(safe-area-inset-bottom)); flex-wrap: wrap; background: var(--win); } .arc textarea.arc-ink { font-size: 16px; } .arc-find input { font-size: 16px; } .arc .fw-x { right: -4px; top: -10px; } }
+@media (max-width: 760px) { .arc { overflow: hidden auto !important; } .arc[data-tab=ledger] .fw-deck { grid-template-rows: none; }
+  /* 手机归档区滚动时，固定操作栏的下沿要封住说明文字。 */
+  .arc[data-tab=settings] .fw-deck { padding-bottom: 0; } .arc .fw-deck { position: relative; inset: auto; min-height: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto; align-content: start; gap: 10px; padding: 18px 12px 14px; } .arc-t { transform: none; grid-template-columns: minmax(0, 1fr); } .arc-t h2 { padding-left: 18px; line-height: 48px; } .arc-t h2 small { display: none; } .arc-nav { padding: 0 6px; } .arc-nav button { flex: 1; height: 44px; line-height: 44px; padding: 0 6px; } .arc-nav button::after { bottom: 5px; } .arc-sky { gap: 3px; margin: 6px 16px 0; height: 62px; } .arc-sky svg { height: 50px; } .arc-axis { margin-inline: 16px; } .arc-axis span:last-child { display: none; } .arc:not([data-tab=volumes]) .arc-l { display: none; } .arc-l { max-height: 34dvh; } .arc-list, .arc-cur { margin-inline: 0; } .arc-list { padding: 0; } .arc-m > .detail { padding: 0 18px 20px; overflow: visible; } .arc-m[data-page=settings] > .detail { padding: 16px 18px; } .arc-hd > b { font-size: 54px; } .arc-m .modal-foot { position: sticky; bottom: 0; padding: 8px 14px max(8px, env(safe-area-inset-bottom)); flex-wrap: wrap; background: var(--win); } .arc textarea.arc-ink { font-size: 16px; } .arc-find input { font-size: 16px; } .arc .fw-x { right: -4px; top: -10px; } }
+
+/* 独立连接沿用归档模型的两行位置，编辑时只替换中栏。 */
+.arc .arc-model {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  width:100%; height:42px; padding:0 13px 0 10px; min-width:0;
+  color:var(--ink); background:var(--pit); box-shadow:inset 0 -1px 0 var(--edge);
+  font:400 15px/1.6 var(--sans); text-align:left;
+}
+.arc .arc-model span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.arc .arc-model::after { content:""; flex:none; width:7px; height:7px; border-right:1.5px solid var(--ink3); border-top:1.5px solid var(--ink3); transform:rotate(45deg); }
+.arc .arc-model:is(:hover,:focus-visible) { box-shadow:inset 0 -2px 0 var(--fill); }
+.arc .sum-model-col:has(.arc-model) { grid-template-columns:minmax(0,1fr); }
+.arc [data-sapi-form] [hidden] { display:none !important; }
+.arc [data-sapi-form] .sum-model-col { width:100%; min-width:0; grid-template-columns:minmax(0,1fr); }
+.arc [data-sapi-form] .set-row { grid-template-columns:minmax(86px,1fr) minmax(0,3fr); }
+.arc [data-sapi-form] :is(select,input) { min-width:0; width:100%; }
+.arc [data-sapi-form] .arc-pick { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; }
+.arc [data-sapi-form] .arc-pick button { padding-inline:12px; }
+.arc [data-sapi-form] .sum-acts { display:flex; gap:8px; justify-content:flex-end; margin-top:12px; }
+.arc [data-sapi-form] .sum-acts [data-sa="backApi"] { margin-right:auto; }
+.arc [data-sapi-form] .p-note { margin:12px 0; line-height:1.6; }
+@media (max-width:760px) {
+  .arc[data-connection] .fw-deck { height:auto; grid-auto-rows:max-content; }
+  .arc[data-connection] .arc-m[data-page=settings] { grid-template-rows:auto auto; min-height:max-content; max-height:none; }
+  .arc[data-connection] .arc-m[data-page=settings] > .detail { height:auto; max-height:none; overflow:visible; }
+  .arc[data-connection] .arc-m[data-page=settings] .modal-foot { position:static; }
+  .arc [data-sapi-form] .set-row { grid-template-columns:minmax(0,1fr); }
+  .arc [data-sapi-form] .sum-acts button { padding-inline:12px; }
+}

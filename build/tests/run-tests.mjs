@@ -408,6 +408,9 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
       savePreset: async (name, obj) => { savedPresetCalls.push({ name, obj: structuredClone(obj) }); },
     }),
     generateRaw: async () => '',
+    ChatCompletionService: { processRequest: async data => stCtx.generateRaw({
+      systemPrompt:data.messages[0].content,prompt:data.messages[1].content,tools:data.tools,tool_choice:data.tool_choice,
+    }) },
   };
   const replacedScriptTreeCalls = [];
   const toastrCalls = [];

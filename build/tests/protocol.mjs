@@ -5,7 +5,7 @@ import { testArchiveRecovery } from './archive-recovery.mjs';
 import { sampleCases } from './recovery-cases.mjs';
 import { testRetry } from './retry.mjs';
 import { testStream } from './stream.mjs';
-import { checkRequestBaseline } from './request-baseline.mjs';
+import { checkRequestBaseline, checkLayeredRequests } from './request-baseline.mjs';
 import vm from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { render } from './pipeline.mjs';
@@ -50,11 +50,25 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   let semantic, repair;
   // 仅在测试沙箱里引出检索实例。正式脚本不公开连接和密钥。
   const observeModel = model => { semantic = model; };
+  // 原协议断言校验消息清理、归属、字数和旧版 PG 历史。用旧调用方的参数单独测这套接口。
+  // 新分层用独立实例，直接经过完整的主生成入口，分别核对带包装和不带包装的实际报文。
+  function legacyTransport(body) {
+    if (!body) return;
+    const configure = body.configure;
+    body.configure = (ctx, data, turn, draft, config, ...rest) => {
+      const { requireBody, ...legacy } = config;
+      return configure(ctx, data, turn, draft, legacy, ...rest);
+    };
+  }
   panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
   panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view };', 'observeRepair(repair); $&');
   const observeRepair = fn => { repair = fn; };
-  const startup = () => {
-    vm.runInNewContext(panelCode, { ...win, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
+  const startup = (legacy = false) => {
+    // 旧宿主只有安装了发包包装才补认重建请求。保留原绑定器和旧接口，用独立实例测这条旧契约。
+    const code = legacy ? panelCode
+      .replace('observeModel(semantic);', '$& legacyTransport(HeminiToolBody);')
+      .replace('const main=ticket &&', 'const main=heminiWire.ready && ticket &&') : panelCode;
+    vm.runInNewContext(code, { ...win, legacyTransport, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
     return win.__heminiPanelRuntime;
   };
   const fetchBefore = win.fetch;
@@ -65,7 +79,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     return addStyle.call(head, node);
   };
   const styles = () => [...mountedStyles].filter(node => node.parentNode === head).length;
-  let rt = startup(), api = rt.getProtocol(), se = rt.getSummaryEngine();
+  let rt = startup(true), api = rt.getProtocol(), se = rt.getSummaryEngine();
   fire('APP_READY'); fire('CHAT_CHANGED');
   check(styles() === 1, '原生思考只挂一份局部显示规则');
   ctx.mainApi = 'textgenerationwebui'; fire('MAIN_API_CHANGED');
@@ -796,6 +810,20 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     try {
       Object.assign(oai, { chat_completion_source:'custom', function_calling:true, squash_system_messages:false });
       ctx.canPerformToolCalls = () => true;
+      for (const [source,model,expected] of [
+        ['makersuite','gemini-4-neon',true],['makersuite','gemini-4-hydrogen',true],
+        ['makersuite','gemini-40',false],['makersuite','gemini-3.5-flash',false],
+        ['custom','gemini-4-neon',false],['vertexai','gemini-4-neon',false]
+      ]) {
+        for (const toolBody of [true,false]) {
+          reset(); oai.chat_completion_source = source; api.setConfig({toolBody});
+          const prior = oai.show_thoughts;
+          const req = prepare(def(), { params:{chat_completion_source:source,model,include_reasoning:false,reasoning_effort:'low'} });
+          req.send();
+          check(req.data.include_reasoning===expected && oai.show_thoughts===prior && req.data.reasoning_effort==='low',
+            '逐次处理 Gemini 4 的推理返回参数，保留强度与酒馆显示设置 · '+source+'/'+model+'/'+toolBody);
+        }
+      }
       for (const source of ['custom','openai','makersuite','claude']) {
         reset(); oai.chat_completion_source = source; oai.function_calling = false;
         const req = cloned({params:{...opts.params,chat_completion_source:source}});
@@ -1289,6 +1317,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   check(latest().result.classification === 'render_loss' && ctx.chat.at(-1).mes === '聊天记录里有这一段。', '显示层空白时只报疑似隐藏，不改原始楼层');
   win.document.querySelector = originalQuery;
   await testArchiveRecovery({ se, ctx, oai, check, reset, fire, timers, win, storage, extPrompts, advance });
+  const { testArchiveMemory } = await import('./archive-memory.mjs');
+  await testArchiveMemory({se,ctx,oai,win,storage,check,reset,fire,extPrompts,src,def,run,user,ai,text,latest,api});
   await testLongMemory({ api, ctx, se, oai, check, reset, src, def, run, prepare, fire, answer, history,
     latest, text, sig, state, user, ai, extPrompts, packet, card });
   const { testRetrievalGuard } = await import('./retrieval-guard.mjs');
@@ -1348,18 +1378,40 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   rt = startup(); fire('CHAT_CHANGED');
   check(styles() === 0, '用户选择显示后重新加载会沿用这一选择');
   rt.dispose('test');
-  // 使用真实分层配置和请求快照。只走到发包准备阶段，沙箱 fetch 仍禁止联网。
+  // 新入口从完整成品另起两个实例。测试只使用合成回包，绝不访问网络。
   if (preset.function_calling) {
     storage.clear();
+    rt = startup(); api = rt.getProtocol();
+    try {
+      check(!win.Response && !win.Function && win.fetch === fetchBefore, '无网络包装的测试宿主保持原入口');
+      await checkLayeredRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check });
+    } finally {
+      rt.dispose('test');
+    }
+    storage.clear();
     storage.set('hemini-protocol-cfg-v1', JSON.stringify({toolBody:true,lightRoute:false,...Object.fromEntries(linkedTools.map(k=>[k,false]))}));
-    const props = [[win,'Function'],[win,'Response'],[ctx,'canPerformToolCalls'],[oai,'function_calling'],
+    const props = [[win,'Function'],[win,'Response'],[win,'Headers'],[win,'fetch'],[ctx,'canPerformToolCalls'],[oai,'function_calling'],
       [oai,'chat_completion_source'],[oai,'squash_system_messages']].map(([obj,key]) => [obj,key,Object.getOwnPropertyDescriptor(obj,key)]);
     try {
-      Object.assign(win, { Function, Response });
+      const sent = [];
+      const endpoint = '/api/backends/chat-completions/generate';
+      Object.assign(win, { Function, Response, Headers, fetch: async (url,init) => {
+        if (url !== endpoint) throw Error('测试禁止外联');
+        sent.push(JSON.parse(init.body));
+        return Response.json({ choices:[{ index:0, message:{role:'assistant',content:'模拟回包'}, finish_reason:'stop' }] });
+      }});
       Object.assign(oai, { function_calling:true, chat_completion_source:'custom', squash_system_messages:false });
       ctx.canPerformToolCalls = () => true;
       rt = startup(); api = rt.getProtocol();
       check(linked(true) && !api.getConfig().lightRoute, '重载时工具总开关优先于旧子项，不覆盖独立防路由选择');
+      await checkLayeredRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check,
+        send: async data => {
+          const count=sent.length;
+          await win.fetch(endpoint,{method:'POST',body:sig(data)});
+          check(sent.length===count+1,'每个分层请求只发出一次');
+          return sent.at(-1);
+        }
+      });
       reset();
       const request = (params={}, image=false) => {
         const rows = def();
@@ -1379,9 +1431,12 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       check(layoutNote(request()) && api.snapshot(true).routeLayout===1, '关闭防路由后实际发包恢复默认排版，保留聊天选择');
       api.setConfig({lightRoute:true});
       check(layoutNote(request()) && api.snapshot(true).routeLayout===1, '重新开启防路由恢复此前排版');
-      const direct = request({ enable_web_search:true });
-      check(direct.channel.path === 'direct' && modeNote(direct), '纯文本回退直发只提示通道切换');
-      check(modeNote(request()), '直发切回分层对话只提示通道切换');
+      const search = request({ enable_web_search:true });
+      check(search.channel.path === 'pending' && !modeNote(search), '联网开关不再让主生成退出工具正文');
+      const opening = prepare([builtin('main'),history(1,'前文','assistant')],{params:{...pg,stream:false,tools:[]}});
+      opening.send();
+      check(latest().channel.layered && latest().channel.path==='pending' && !layoutNote(latest()), '助手结尾的开场仍使用分层，不误报排版变化');
+      check(!modeNote(request()), '开场和下轮发言使用同一分层通道');
       const weather = {type:'function',function:{name:'weather',parameters:{type:'object',properties:{}}}};
       const withPlugin = () => request({tools:[weather]});
       const plugin = withPlugin();

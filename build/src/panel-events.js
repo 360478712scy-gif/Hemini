@@ -1,6 +1,6 @@
 // ── 画面 ── 每次都从头算出整页文字，再只把变了的地方对上去。
 const isLocked = () => !canEdit();
-const sideKind = () => TABS.find(t => t.key === ui.tab).sample ? 'sample' : ui.tab;
+const sideKind = () => workDetail.has(ui.at[ui.tab]) || ui.tab.startsWith('wk_') ? 'workshop' : TABS.find(t => t.key === ui.tab).sample ? 'sample' : ui.tab;
 
 function renderState() {
   if (!env) return;
@@ -11,6 +11,7 @@ function renderState() {
 }
 function renderTabs() {
   const alert = externalUpdater?.hasUpdate?.(), left = tourLeft();
+  tabsEl.classList.toggle('wk-extra',TABS.length>5);
   heminiMorph(tabsEl, TABS.map((t, i) => '<button type="button" class="orb" style="--i:' + i + '" data-act="tab|' + t.key + '" aria-current="' + (t.key === ui.tab && !ui.find ? 'page' : 'false') + '"><span class="orb-i">' + svgIcon(t.icon) + '</span><span class="orb-t">' + esc(t.label) + '</span>' + (t.key === 'wake' && alert ? '<i class="dot" title="有新版本"></i>' : '') + '</button>').join(''));
   heminiMorph(toolsEl, (guiding() ? '' : '<button type="button" class="tool" data-act="openShop" title="打开创意工坊">' + svgIcon('shop') + '<span>创意工坊</span></button>') + (guiding() ? '' : '<button type="button" class="tool" data-act="openGuide" title="新手引导">' + svgIcon('guide') + '<span>' + (left ? '继续引导 ' + left + '/' + (TOUR.length - 2) : '新手引导') + '</span></button>') +
     '<button type="button" class="tool" data-act="find" title="搜索设置（快捷键 /）" aria-pressed="' + ui.find + '">' + svgIcon('find') + '<span>搜索</span></button>' + '<button type="button" class="tool" data-act="undo" title="撤销上一步"' + (past.length ? '' : ' disabled') + '>' + svgIcon('undo') + '<span>撤销</span></button>');
@@ -18,10 +19,11 @@ function renderTabs() {
 }
 // 窗边的小尖角指着眼下这颗圆钮；琥珀色的光标停在眼下这一行
 const tail = () => listEl.toggleAttribute('data-end', listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 4);
+tabsEl.addEventListener('scroll',()=>settle(),{passive:true});
 function settle() {
   tail();
   const on = tabsEl.querySelector('[aria-current=page] .orb-i'), win = dlg.querySelector('.win.list');
-  if (on && win) { const orb = on.closest('.orb'), y = tabsEl.parentElement.offsetTop + tabsEl.offsetTop + orb.offsetTop + on.offsetTop + on.offsetHeight / 2 - win.offsetTop; win.style.setProperty('--y', Math.round(Math.min(win.offsetHeight - 40, Math.max(40, y))) + 'px'); }
+  if (on && win) { const orb = on.closest('.orb'), y = tabsEl.parentElement.offsetTop + tabsEl.offsetTop + orb.offsetTop - tabsEl.scrollTop + on.offsetTop + on.offsetHeight / 2 - win.offsetTop; win.style.setProperty('--y', Math.round(Math.min(win.offsetHeight - 40, Math.max(40, y))) + 'px'); }
   slideCursor(); drawWire();
 }
 // 说明窗的标题栏：左边是名字，右边是现在的值；带开关和按钮的，开关和按钮就放在那儿
@@ -40,6 +42,7 @@ function render({ fresh = false, card = false } = {}) {
     const was = detailEl.dataset.at, body = ui.find ? finderCard() : withValue(rowBox.get(at)); detailEl.dataset.at = ui.find ? 'find' : at || '';
     if (was !== detailEl.dataset.at || turned) { detailEl.innerHTML = body; detailEl.scrollTop = 0; { const box = detailEl.closest('.win.card'); if (box) box.scrollTop = 0; } detailEl.classList.remove('turn'); void detailEl.offsetWidth; detailEl.classList.add('turn'); } else heminiMorph(detailEl, body);
   } catch (err) { console.warn('Hemini', page, err); listEl.innerHTML = '<div class="banner warn">当前页面加载失败，其他页面可正常使用。</div>'; }
+  if (turned && TABS.length>5) tabsEl.querySelector('[aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'});
   renderSelf(turned); renderSide(ui.find ? '' : sideKind(), lock, turned || card); settle(); tourCheck();
   // 原来有焦点的东西被换掉了，焦点会掉到页面上，键盘就不灵了；接回眼下这一行
   if (dlg.open && (!D.activeElement || D.activeElement === D.body)) (listEl.querySelector('.item[data-at] .item-b') || headingEl).focus({ preventScroll: true });
@@ -163,6 +166,12 @@ function handleAction(act, el) {
   // 去创意工坊：面板先收走，工坊从同一颗按钮的位置展开
   if (cmd === 'openBarGuide') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed && !heminiBarGuide.start()) W.toastr?.info('请先进入聊天，并在「打开方式」中开启底栏。', 'Hemini'); }, 700); return; }
   if (cmd === 'openAccount') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed) heminiShop.show({ v: 'settings', root: 'settings' }); }, 240); return; }
+  if (cmd==='workSwitch'||cmd==='workEntry'||cmd==='workReset') {
+    const part=workDetail.get(arg); if (!part||isLocked()) return;
+    const done=cmd==='workSwitch'?heminiWorkLayer.change(arg):heminiWorkLayer.switchEntry(part.entry,cmd==='workReset');
+    done.then(()=>{if(!disposed){workRows(); workSkin.textContent=heminiWorkLayer.skin; render({card:true});}}).catch(e=>showToast(e.message));
+    return;
+  }
   if (cmd === 'openShop') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed) heminiShop.show(); }, 240); return; }
   if (cmd === 'openGuide') { ui.find = false; ui.side = false; return startTour(tourLeft()); }
   if (cmd === 'sound') { remember(); heminiSound.set(!heminiSound.isOn()); return changed(); }
@@ -195,6 +204,12 @@ function handleAction(act, el) {
   // 角色卡兼容检查：先把没存完的存好，再动预设，免得两边互相盖
   if (cmd === 'compat') { flush().then(() => arg === 'undo' ? heminiCompat.undo() : heminiCompat.recheck()).then(async () => { if (disposed) return; const e = await adapter.load(); if (disposed || !e) return; env = e; for (const o of [saved, draft]) { o.prompts = { ...e.prompts }; o.regexes = { ...e.regexes }; } render(); showToast(arg === 'undo' ? '已恢复' : heminiCompat.state().hits?.length ? '检查完成' : '未发现冲突'); }).catch(err => showToast(err?.message || '检查失败', true)); return; }
   if (cmd === 'hideNativeReasoning') { remember(); nativeReasoningView.toggle(); return changed(); }
+  if (cmd === 'switchLine') {
+    flush().then(ok => {
+      if (ok && !disposed && el?.isConnected) heminiLines.menu(el, () => { if (!disposed) render({ card: true }); });
+    });
+    return;
+  }
   if (cmd === 'protocol' && externalProtocol) {
     if (['mode', 'memory', 'clean', 'flag', 'defaults'].includes(arg)) remember(); heminiSound.play(['open', 'models'].includes(arg) ? 'window' : 'pick');
     externalProtocol.action(arg, arg2);
@@ -414,11 +429,6 @@ dlg.addEventListener('input', e => {
 });
 dlg.addEventListener('change', e => {
   const el = e.target;
-  if (el?.dataset?.summary) {
-    remember('model');
-    if (summarySelection(el)) changed();
-    return;
-  }
   if (el?.matches?.('input[type=range][data-param]')) render();
 });
 dlg.addEventListener('focusout', e => {

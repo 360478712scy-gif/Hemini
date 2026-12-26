@@ -41,14 +41,18 @@ const heminiWire = (() => {
       if (code.includes('canHandleRequest(') && code.includes('routedResponse(')) start();
     } catch { /* 只读宿主仍由原路径处理，发送状态以本轮回执为准。 */ }
   }
-  return { hook, ready, reconnectTauri, endpoint: '/api/backends/chat-completions/generate' };
+  // 只在新一轮正文开始时重接宿主替换的 fetch。原包装作为下游保留，旧的 Hemini 入口自动失效。
+  function ensure() {
+    try { return active && (W.fetch === active.shell || start()); } catch { return false; }
+  }
+  return { hook, ready, ensure, reconnectTauri, endpoint: '/api/backends/chat-completions/generate' };
 })();
 
 const heminiGuard = (() => {
   // 最多重试 5 次。第一次拒答起 200 秒内可以开始新的一次，每次等正文开头最多 150 秒，已经出字的不限时。
   const LIMIT = 5, OPEN_MS = 200000, ATTEMPT_MS = 150000, WHOLE_MS = 240000, GAP_MS = 300, HOLD = 6000;
   const live = new Set();
-  let waiting = null;
+  let waiting = null, byTurn = new WeakMap();
 
   // 只取能看见的正文。别的工具、图片、报错和多候选一律放行。
   function pick(j, state) {
@@ -59,6 +63,13 @@ const heminiGuard = (() => {
     const part = c?.delta || c?.message;
     state.thinking = !!(part?.reasoning_content || part?.reasoning || j.delta?.thinking || j.candidates?.[0]?.content?.parts?.some(p => p?.thought));
     if (c?.index > 0 || part?.images?.length) return false;
+    // 原生工具交给宿主解包。重试时也要记下工具，避免误判为空回复再发一次。
+    const native = j.responseContent?.parts ?? j.candidates?.[0]?.content?.parts ?? j.content;
+    if ((Array.isArray(native) && native.some(p => p?.functionCall || p?.type === 'tool_use')) ||
+        j.content_block?.type === 'tool_use' || j.delta?.partial_json != null) {
+      state.tool = true;
+      return false;
+    }
     if (typeof part?.content === 'string') state.text += part.content;
     else if (Array.isArray(part?.content)) for (const x of part.content) { if (typeof x?.text === 'string') state.text += x.text; else if (x?.type !== 'thinking') return false; }
     for (const call of part?.tool_calls || []) {
@@ -71,7 +82,6 @@ const heminiGuard = (() => {
       else if (p && Object.keys(p).some(k => !/^thought/.test(k))) return false;
     }
     if (typeof j.delta?.text === 'string') state.text += j.delta.text;
-    if (j.content_block?.type === 'tool_use' || j.delta?.partial_json != null) return false;
     if (typeof j.content_block?.text === 'string') state.text += j.content_block.text;
     if (Array.isArray(j.content)) for (const x of j.content) { if (typeof x?.text === 'string') state.text += x.text; else if (x?.type !== 'thinking' && x?.type !== 'redacted_thinking') return false; }
     return true;
@@ -118,16 +128,20 @@ const heminiGuard = (() => {
     waiting = null;
     if (!heminiWire.ready || !options.enabled() || t.automatic) return false;
     waiting = { t, at: Date.now(), ...options };
+    byTurn.set(t,waiting);
     return true;
   }
-  function take(input, init, send) {
-    const job = waiting;
-    if (!job || Date.now() - job.at > 15000 || typeof init.body !== 'string' ||
+  function take(input, init, send, turn) {
+    // 工具通道已经确认了本次请求的归属，同类型生成交错发出时仍按原回合结算。
+    const job = turn ? byTurn.get(turn) : waiting;
+    if (!job || job.t.result?.stopped || Date.now() - job.at > 15000 || typeof init.body !== 'string' ||
         !String(input?.url || input).includes(heminiWire.endpoint)) return;
     let data;
     try { data = JSON.parse(init.body); } catch { return; }
-    if ((data.type || 'normal') !== job.t.type || data.n > 1 || !Array.isArray(data.messages)) return;
-    waiting = null;
+    if ((data.type || 'normal') !== job.t.type || data.n > 1 || !Array.isArray(data.messages) ||
+        data.tools?.some?.(t=>t?.function?.name==='hemini_archive')) return;
+    byTurn.delete(job.t);
+    if (job === waiting) waiting = null;
     // 重发内容不变，只标明是重抽，方便中转按不同请求处理。续写仍按续写发。
     const again = data.type === 'continue' ? init : { ...init, body: JSON.stringify({ ...data, type: 'swipe' }) };
     return run(job, input, init, again, send, data.stream === true);
@@ -147,8 +161,10 @@ const heminiGuard = (() => {
   });
   function note(state, reason, usage, finish) {
     const r = state.job.t.report;
-    state.trace.push({ reason, usage: usage && state.job.usage(usage) || undefined, finish: finish || 'stop' });
+    const row = { reason, usage: usage && state.job.usage(usage) || undefined, finish: finish || 'unknown' };
+    state.trace.push(row);
     r.attempts = state.trace;
+    return row;
   }
   function finish(state, status, cause) {
     const { t, refresh } = state.job, r = t.report;
@@ -157,6 +173,33 @@ const heminiGuard = (() => {
     r.retry = status;
     if (cause) r.retryCause = cause;
     refresh();
+  }
+  // 决定放行开头和确认结束分开记。复用日志已在读的那份回包，不再复制流或等待正文。
+  function received(state, usage, early, pipe) {
+    const row = note(state, pipe ? 'streaming' : 'received', usage, pipe ? 'pending' : early);
+    let observed = false;
+    const close = ({ kind, finish: primary, native, done, usage: total } = {}) => {
+      const code = HeminiResponse.finishReason(primary, native) || early;
+      const evidence = { upstream: 'unknown' };
+      HeminiResponse.evidence(evidence, { reason: code });
+      const stopped = (kind === 'stopped' || state.host?.aborted) && !done && !code;
+      const reason = stopped ? 'interrupted'
+        : kind === 'blocked' || evidence.upstream === 'blocked' ? 'filter'
+        : kind === 'length' || evidence.upstream === 'length' ? 'length'
+        : ['cut','service','network'].includes(kind) || ['error','disconnect'].includes(evidence.upstream) ? 'connection'
+        : 'received';
+      row.reason = reason;
+      row.finish = code || (done ? 'done' : reason === 'connection' ? 'transport_error' : 'unknown');
+      if (total) row.usage = state.job.usage({ usage: total }) || row.usage;
+      if (observed && reason === 'received') delete state.job.t.report.retryCause;
+      finish(state, stopped ? 'interrupted' : reason === 'received' ? 'received' : 'failed', reason === 'received' ? '' : reason);
+    };
+    // 旁听副本和宿主读取可能先后完成。副本给出的最终标记与用量优先。
+    state.outcome?.then(meta => { observed = true; close(meta); }).catch(() => {});
+    if (!pipe) close();
+    else pipe.then(() => { if (!observed) close(); }, () => {
+      if (!observed) close({ kind: state.host?.aborted ? 'stopped' : 'cut' });
+    }).catch(() => {});
   }
   // 返回下一次的回包。次数、时间用完或玩家点停时返回空，交还手里那条原回复。
   async function again(state, input, init, send, streaming) {
@@ -173,6 +216,9 @@ const heminiGuard = (() => {
       await pause(state.trace.at(-1)?.reason === 'connection' ? 1500 : GAP_MS, state.host);
       if (state.host?.aborted || state.off) continue;
       const ctl = new W.AbortController(), stop = () => ctl.abort(), mark = { label: 'retry', why: '' };
+      // 仅本次补发有效，隐藏回执入口，避免宿主序列化原生请求时带上函数。
+      state.outcome = streaming && heminiWire.hook.see
+        ? new Promise(resolve => Object.defineProperty(mark, 'settle', { value: resolve })) : null;
       state.host?.addEventListener?.('abort', stop, { once: true });
       clearTimeout(state.timer);
       state.timer = setTimeout(() => { mark.why = 'timeout'; ctl.abort(); }, streaming ? ATTEMPT_MS : WHOLE_MS);
@@ -197,7 +243,11 @@ const heminiGuard = (() => {
         if (j && pick(j, seen)) reason = verdict(state.job.t, seen);
         // 已经在重试时，报错和空回复也算没成，接着试。首次则照常交给酒馆提示。
         if (state.n && !reason) reason = !j || j.error ? 'connection' : seen.text.trim() || seen.tool ? '' : 'empty';
-        if (!reason) { if (state.n) note(state, 'received', j); finish(state, 'received'); return res; }
+        if (!reason) {
+          if (state.n) received(state, j, HeminiResponse.finishReason(seen.finish || j.stop_reason,
+            j.choices?.[0]?.native_finish_reason || j.candidates?.[0]?.finishReason));
+          return res;
+        }
         if (reason !== 'connection' && reason !== 'empty') kept = res;
         note(state, reason, j, seen.finish);
         res = await state.again();
@@ -234,7 +284,9 @@ const heminiGuard = (() => {
       for (const x of held) put(x);
       if (rest.length) put(rest);
       reader.releaseLock(); writer.releaseLock();
-      res.body.pipeTo(writable).catch(() => { });
+      const pipe = res.body.pipeTo(writable);
+      pipe.catch(() => { });
+      return pipe;
     };
     const entry = { release() { if (done) return; state.off = true; if (reader) try { pass(); } catch { } } };
     live.add(entry);
@@ -270,8 +322,8 @@ const heminiGuard = (() => {
             }
             if (!go && (seen.text || seen.tool)) go = !undecided(story(seen), t.report.channel?.path === 'pending');
             if (go) {
-              if (state.n) { note(state, 'received', usage); finish(state, 'received'); }
-              pass();
+              const pipe = pass();
+              if (state.n) received(state, usage, seen.finish, pipe);
               return;
             }
           }
@@ -280,7 +332,7 @@ const heminiGuard = (() => {
         if (broke && !state.n) { for (const x of held) put(x); throw broke; }
         const reason = broke ? 'connection' : verdict(t, seen) || (state.n && !story(seen).trim() ? 'empty' : '');
         if (!reason) {
-          if (state.n) { note(state, 'received', usage, seen.finish); finish(state, 'received'); }
+          if (state.n) received(state, usage, seen.finish);
           break;
         }
         if (!broke && reason !== 'empty') kept = held.concat(rest.length ? [rest] : []);
@@ -299,7 +351,7 @@ const heminiGuard = (() => {
 
   if (heminiWire.ready) {
     heminiWire.hook.take = take;
-    cleanupFns.unshift(() => { waiting = null; for (const x of [...live]) x.release(); });
+    cleanupFns.unshift(() => { waiting = null; byTurn = new WeakMap(); for (const x of [...live]) x.release(); });
   }
   return { expect, undecided, reasonOf, limit: LIMIT };
 })();

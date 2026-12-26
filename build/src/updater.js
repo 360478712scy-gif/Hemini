@@ -704,6 +704,7 @@ const updaterEngine = (() => {
   }
 
   async function checkForUpdate(opts) {
+    if (WORKSHOP_TRIAL) { if (opts?.manual) W.toastr?.info('工坊体验版不检查正式更新。'); return {ok:true,skipped:true}; }
     const manual = !!(opts && opts.manual);
     const allowSilentApply = !!(opts && opts.allowSilentApply);
     if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
@@ -948,4 +949,6 @@ const updaterEngine = (() => {
 if (typeof runtimeHandle === 'object' && runtimeHandle && typeof runtimeHandle.registerUpdater === 'function') {
   runtimeHandle.registerUpdater(updaterEngine);
 }
-updaterEngine.start();
+// 副本不自动联网覆盖，也不清理原来的同名预设。
+const WORKSHOP_TRIAL = false;
+if (!WORKSHOP_TRIAL) updaterEngine.start();

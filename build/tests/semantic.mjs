@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 export async function testSemantic(check) {
-  const files = ['stamp','context','memory','semantic'].map(f => fs.readFileSync(new URL('../src/' + f + '.js',import.meta.url), 'utf8'));
+  const files = ['stamp','context','archive-facts','memory','archive-evidence','semantic'].map(f => fs.readFileSync(new URL('../src/' + f + '.js',import.meta.url), 'utf8'));
   const calls = [], storage = new Map();
   const endpoint = (input, path) => ({ on:true, url:'https://test.invalid' + path, model:input, key:'fixture-secret-' + input });
   const embed = endpoint('vectors',''), rank = endpoint('rank','/v2/');
@@ -27,8 +27,8 @@ export async function testSemantic(check) {
       const result = await respond(body, opts);
       return {ok:!!result, json:async () => result};
     } };
-  const { model, context, memory, create } = vm.runInNewContext([...files,
-    '({model:createSemanticSearch(),context:AstraContext,memory:HeminiMemory,create:createSemanticSearch})'].join('\n'),
+  const { model, context, memory, create, E, F } = vm.runInNewContext([...files,
+    '({model:createSemanticSearch(),E:HeminiEvidence,F:HeminiFacts,context:AstraContext,memory:HeminiMemory,create:createSemanticSearch})'].join('\n'),
     { W, URL, setTimeout: slow, clearTimeout, clampNum:(x,low,high) => Math.min(high,Math.max(low,x)) });
   const verify = (v,m) => check(!!v,'模型检索：' + m);
   const invalid = async fn => {try { await fn(); return false; } catch { return true; }};
@@ -199,5 +199,44 @@ export async function testSemantic(check) {
   verify(partial.stats.timeout && partial.picked.get('v/1')?.reason === '语义相近','重排超时时保留已完成的向量召回');
   release(); await new Promise(r => setTimeout(r,0));
   verify(partial.picked.get('v/1')?.reason === '语义相近','迟到的重排不能改写本轮发送结果');
+  // 同义命中不在卷尾。后续变更在另一卷且用词完全不同，保留来源与时序。
+  {
+    const sm=create(), chat=[{}], set=[];
+    respond=stub;
+    sm.configure({embed});
+    for (let i=0;i<2;i++) {
+      const v={summary:'第'+i+'期展会。',id:'saved-'+i,from:chat.length,hiddenIds:[],events:[],sources:[]};
+      for (let n=0;n<8;n++) {
+        v.hiddenIds.push(chat.length);
+        v.sources.push('dummy');
+        chat.push({is_system:true,extra:{hemini_archive:v.id},mes:'仅保存在本地的原句'+i+'-'+n+'。'});
+        v.events.push(n===1?{n,key:'银章归属',fact:i?'已转交丙方。':'虎符暂归乙方。'}:{n,key:'日程'+n,fact:'第'+i+'期活动'+n+'已完。'});
+      }
+      v.to=chat.length-1;
+      set.push({number:i+1,vol:v,size:40});
+    }
+    const volumes=set.map(e=>e.vol), start=calls.length;
+    const probe=()=>sm.search({input:user,pool:set});
+    const q=await probe(),hit=q.picked.get('v/1');
+    verify(hit?.locations?.length===1 && hit.locations[0].at===2,'换词查询只命中对应事件，楼号来自存档');
+    const sent=calls.slice(start).flatMap(x=>x.body.input||[]);
+    verify(!sent.some(x=>x.includes('仅保存在本地'))&&sent.length===19 &&
+      sent.every(x=>x===user||volumes.some(v=>memory.documentText(v).slice(0,1400).includes(x))),'向量只拆已允许检索的完整纪要与事件，不外发原楼');
+    const get=(picked)=>memory.recall({pool:set,count:set.length,kept:[],evidence:E.prepare(volumes,chat,x=>x,()=>true,false)},
+      {input:user,ranked:picked,available:1600,existing:new Set(),cfg:{mode:'full',memory:'auto'}});
+    const result=get(q.picked), s=result.content||'';
+    verify(s.includes('虎符暂归乙方')&&s.includes('已转交丙方')&&s.indexOf('虎符')<s.indexOf('丙方')&&!s.includes('期活动7')&&
+      result.stats.used<=result.stats.budget,'跨卷找出同一事项的后续变更，不误拿同卷末条，仍守住原配额');
+    const cached=await probe();
+    verify(cached.stats.reused===18&&calls.at(-1).body.input.length===1,'二次查询复用事件和纪要向量');
+    volumes[0].events[1].fact='改过的事实。';
+    verify(!get(q.picked).content,'卷内容变更后丢掉迟到的旧排序');
+    await probe();
+    verify(calls.at(-1).body.input.length===2&&calls.at(-1).body.input.some(v=>v.includes('改过的事实')),'修改单条事件不重建整卷向量');
+    volumes[0].manual=true;
+    verify(!F.passages(volumes[0],memory.documentText(volumes[0])).length,'手动改写后不再拆出旧事件');
+    const v=volumes[1], cut=memory.documentText(v).indexOf('丙方');
+    verify(!F.passages(v,memory.documentText(v).slice(0,cut)).some(e=>e.at===10),'1400 字边界不把半条事件送出');
+  }
   console.log('向量与重排模拟，连接组合、权限、乱序、索引、切换与迟到回包，总时限',wait,'ms');
 }

@@ -52,7 +52,7 @@ try {
     if (i === 239) throw Error('临时酒馆启动超时');
     await pause(250);
   }
-  const check = spawn(process.execPath, ['tests/host-check.mjs'], { cwd: root, stdio: 'inherit',
+  const check = spawn(process.execPath, [process.env.HEMINI_WORKSHOP_TEST?'tests/workshop-host.mjs':'tests/host-check.mjs'], { cwd: root, stdio: 'inherit',
     env: { ...process.env, HEMINI_ST_TMP: folder, HEMINI_ST_PORT: String(port), HEMINI_HELPER: useHelper ? '1' : '' } });
   const [status] = await once(check, 'exit');
   process.exitCode = status ?? 1;

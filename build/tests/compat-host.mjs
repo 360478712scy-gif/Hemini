@@ -3,7 +3,23 @@ import assert from 'node:assert/strict';
 
 export async function checkCompat({page, generate, endpoint, packets, errors, respond}) {
   const panel=page.locator('#hemini-settings-host');
-  await page.evaluate(()=>window.__heminiPanelRuntime.open());
+  // 只向测试账户加入两个合成的同地址模型和一个不可连接的异址档案。
+  await page.evaluate(endpoint=>{
+    const c=SillyTavern.getContext(), o=c.chatCompletionSettings;
+    const model='pg-gemini-4-neon';
+    Object.assign(o,{chat_completion_source:'custom',custom_model:model,custom_url:endpoint,custom_prompt_post_processing:''});
+    document.getElementById('custom_model_id').value=model;
+    const cm=c.extensionSettings.connectionManager;
+    window.prevTestProfiles={profiles:cm.profiles,selectedProfile:cm.selectedProfile};
+    const profile={mode:'cc',api:'custom','api-url':endpoint};
+    Object.assign(cm,{selectedProfile:'line_a',profiles:[
+      {...profile,id:'line_a',name:'同址 A',model},
+      {...profile,id:'line_b',name:'同址 B',model:'pg-gemini-4-carbon',preset:'foreign','regex-preset':'other'},
+      {...profile,id:'line_c',name:'异址 C',model:'another-model','api-url':'https://other.invalid/'}
+    ]});
+    window.testProfiles=JSON.stringify(cm.profiles);
+    window.__heminiPanelRuntime.open();
+  },endpoint);
   await panel.locator('[data-act="tab|engine"]').click();
   const fold=panel.locator('[data-act="fold|tools"]');
   if (await fold.getAttribute('aria-expanded')==='false') await fold.click();
@@ -17,6 +33,19 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
     }
   }
   assert.equal(await panel.locator('[data-setting="toolCoexist"]').count(),0);
+  await panel.locator('.item[data-setting=routeRefresh] .item-b').click({timeout:6000});
+  const swap=panel.locator('[data-act=switchLine]');
+  await swap.click({timeout:6000});
+  await panel.locator('.hm-pick button').filter({hasText:'同址 B'}).first().click({timeout:4500});
+  await page.waitForFunction(()=>SillyTavern.getContext().chatCompletionSettings.custom_model==='pg-gemini-4-carbon',null,{timeout:4000});
+  assert.equal(await page.evaluate(endpoint=>{
+    const c=SillyTavern.getContext(),cm=c.extensionSettings.connectionManager;
+    const ok=c.chatCompletionSettings.custom_url===endpoint && cm.selectedProfile==='line_a' &&
+      c.chatCompletionSettings.preset_settings_openai==='Hemini-Test' && JSON.stringify(cm.profiles)===window.testProfiles;
+    Object.assign(cm,window.prevTestProfiles);
+    return ok;
+  },endpoint),true);
+  assert.equal(packets.length,0);
   await panel.locator('[data-act=close]').first().click();
   await page.waitForTimeout(380);
   console.log('工具调用和防路由默认开启，独立开关已验证');
@@ -77,7 +106,11 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
   }
   for (const [k,stream,post] of [['none',true],['mvu',true],['collision',false]]) {
     const {b,c}=await check(k,stream,post,true);
-    assert(!names(b).includes(own) && c.path==='direct' && c.reason,k);
+    const peers=k==='mvu'?['mvu_VariableUpdate']:k==='collision'?['context']:[];
+    assert.deepEqual(names(b),[...peers,own,k==='collision'?'hemini_context':'context'],k);
+    assert.deepEqual(b.tool_choice,peers.length?'required':{type:'function',function:{name:own}},k);
+    assert(c.sent && c.compat && c.path==='tool' && c.frames>0,k);
+    assert.equal(!!c.shared,!!peers.length,k);
   }
   console.log('主请求、空工具、完整复制、指定格式及函数开关验证通过。');
   await page.evaluate(name=>{
@@ -88,11 +121,11 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
   },foreign);
   for (const [k,stream,share] of [['offShare',true,false],['named',false,true],['share',true,true],['share',false,true]]) {
     const {b,c}=await check(k,stream,'',share);
-    const enabled=k==='share';
+    const enabled=k!=='offShare';
     assert.deepEqual(names(b),enabled?[foreign,own,'context']:[foreign],k);
     assert.equal(!!c.shared,enabled);
     assert.equal(b.tools[0].function.parameters.properties.city.type,'string');
-    assert.deepEqual(b.tool_choice,k==='named'?{type:'function',function:{name:foreign}}:enabled?'required':'auto');
+    assert.deepEqual(b.tool_choice,enabled?'required':'auto');
     assert.equal(b.messages.some(m=>m.role==='tool'),enabled);
   }
   console.log('实际插件注册、开关、工具顺序和指定选择验证通过。');
@@ -123,9 +156,17 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
     assert.equal(packets.length,n+2);
     assert.deepEqual(names(packets[n].body),[foreign,own,'context']);
     const follow=packets[n+1].body;
-    assert(!names(follow).includes(own));
-    assert.equal(follow.messages.filter(m=>m.role==='tool').length,1);
-    assert(!follow.messages.some(m=>m.tool_calls?.some(t=>t.function?.name===own)));
+    // 分层续轮同时有上下文、历史及真实插件回执。逐项匹配，不将历史计作插件执行。
+    assert.deepEqual(names(follow),[foreign,own,'context']);
+    assert.equal(follow.tool_choice,'required');
+    const calls=follow.messages.flatMap(m=>m.tool_calls || []);
+    const results=follow.messages.filter(m=>m.role==='tool');
+    assert.equal(new Set(calls.map(t=>t.id)).size,calls.length);
+    assert.deepEqual(results.map(m=>m.tool_call_id).sort(),calls.map(t=>t.id).sort());
+    const weather=calls.filter(t=>t.function.name===foreign);
+    assert.equal(weather.length,1);
+    assert.equal(results.filter(m=>m.tool_call_id===weather[0].id && m.content.includes('晴天')).length,1);
+    assert(!calls.some(t=>t.function.name===own && t.id==='demo_0'));
     console.log('插件执行一次，宿主续轮一次',stream,mixed);
   }
   assert.deepEqual(errors,[]);

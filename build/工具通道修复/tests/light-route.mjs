@@ -8,7 +8,8 @@ const ctx = {
   mainApi:'openai', chatId:'demo', chat:[], ToolManager:{tools:[]}, canPerformToolCalls:()=>true,
   chatCompletionSettings:{function_calling:true, reasoning_effort:'high', openai_max_context:128000}
 };
-const wire = {ready:true, hook:{}, endpoint:'/api/backends/chat-completions/generate'};
+let owner;
+const wire = {ready:true, hook:{take:(_url,_init,_send,t)=>{owner=t;}},  endpoint:'/api/backends/chat-completions/generate'};
 const files = ['src/advanced.js','src/context.js','src/response.js','工具通道修复/channel.js',
   '工具通道修复/turn-history.js','工具通道修复/form-history.js','工具通道修复/session.js'];
 // 从第 1 种布局连续走到第 36 种，再回到第 1 种。
@@ -60,20 +61,25 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
     ch.configure(ctx,data,turn,draft,{toolBody:true,toolSession,lightRoute,routeLayout,toolContext,
       toolForms:true,forwardEffort:true,clean:'standard'},{});
     assert.equal(JSON.stringify(data),before);
+    owner=null;
     await wire.hook.take(wire.endpoint,{body:before,signal:controller.signal},async (_,opts)=>{
       packets.push(JSON.parse(opts.body));
-      if (mergeRetry && packets.length===1) return new Response('consecutive assistant messages',{status:400});
+      if (mergeRetry && packets.length===1) return new Response(stream ? 'consecutive assistant messages' : JSON.stringify({error:{param:'messages',message:'consecutive assistant messages'}}),{status:400});
       return new Response('{}',{status:200});
     });
     if (collision || !toolSession || type==='quiet') {
       assert.equal(packets.length,0);
       return;
     }
+    assert.ok(owner===turn,'发包时丢失本轮归属');
     assert.equal(packets.length,mergeRetry ? 2 : 1);
     const packet = packets[0], tail = packet.messages.at(-1);
     assert.equal(tail.tool_call_id,'call_sync_final');
     assert.equal(JSON.parse(tail.content).user_input,input);
+    assert.equal(packet.tool_choice,'required');
     if (mergeRetry) {
+      assert(packets[1].messages.length<packet.messages.length);
+      assert(packets[1].messages.every((m,i,a)=>!m.tool_calls || ['user','tool'].includes(a[i-1]?.role)));
       assert.deepEqual(packets[1].messages.at(-1),tail);
       assert.deepEqual(packets[1].messages.slice(0,2),packet.messages.slice(0,2));
     }

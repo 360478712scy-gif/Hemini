@@ -1,0 +1,102 @@
+// 与外部回归工具同一入口，全部数据均为测试用例。
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+const src = readFileSync(new URL('../channel.js', import.meta.url), 'utf8');
+const anchor = '  const compat = (() => {';
+const i = src.indexOf(anchor), j = src.indexOf('    let pending;', i);
+assert(i >= 0 && j > i);
+const {buildRequest, TOOL_DEFS} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS};})()');
+// 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
+import { createHash } from 'node:crypto';
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'feda50c638f5695f19d4606cfeb6b4541d4f2082f8b426853abc81cf72da165a');
+const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
+const sys = content => ({role:'system',content});
+const user = content => ({role:'user',content});
+const reply = content => ({role:'assistant',content});
+const latest = '「几点开车？」\n<我的标签> A & B </我的标签>';
+function check(history,opts={},tail=[]) {
+  const input = {messages:[sys(world),...history,user(latest),...tail]};
+  const before=JSON.stringify(input);
+  const {messages,pairs}=buildRequest(input,opts);
+  assert.equal(JSON.stringify(input),before);
+  assert(messages.find(m=>m.tool_call_id==='call_init_context_00').content.includes([world,...history.filter(m=>m.role==='system').map(m=>m.content)].join('\n\n')));
+  const seen=new Set(), timeline=[];
+  const append=(role,content)=>{
+    if (!content) return;
+    if (role==='user' && timeline.at(-1)?.role==='user') timeline.at(-1).content+='\n\n'+content;
+    else timeline.push({role,content});
+  };
+  for (const [n,m] of messages.entries()) {
+    if(m.role==='tool') assert.equal(messages[n-1].tool_calls[0].id,m.tool_call_id);
+    if(n>=5 && m.role==='user') append('user',m.content);
+    if(!m.tool_calls) continue;
+    const [call]=m.tool_calls;
+    assert(!seen.has(call.id));
+    seen.add(call.id);
+    const ack=messages[n+1];
+    assert.equal(ack.tool_call_id,call.id);
+    assert.equal(ack.name,call.function.name);
+    if (call.function.name==='soliumbra_reply') {
+      const {game_content}=JSON.parse(call.function.arguments);
+      const {user_input}=JSON.parse(ack.content);
+      append('assistant',game_content);
+      append('user',user_input);
+    }
+  }
+  assert.equal(pairs,seen.size-2);
+  const actual=timeline.splice(0);
+  for(const m of history) if(m.role!=='system') append(m.role,m.content);
+  assert.deepEqual(actual,timeline,'还原后的问答顺序必须与原历史相同');
+  const sync=JSON.parse(messages.at(-1).content);
+  assert.equal(sync.user_input,latest);
+  assert.equal(messages.filter(m=>m.role==='tool'&&m.tool_call_id==='call_sync_final').length,1);
+  return sync;
+}
+check([]);
+check([reply('开场'),user('1'),user('2'),reply('3'),sys('  天气\n晴朗  '),reply('4'),user('5')]);
+check([user('  上次\n“输入” '),reply(' <panel>\\t"\\</panel> ')],{lightRoute:true});
+check(Array.from({length:1000},(_,n)=>(n%2 ? reply : user)('第 '+n+' 条')));
+const table='| 车站 | 车次 |\n|---|---|\n| 北京 | A1 |';
+const s=check([reply('开场')],{pinPlayer:latest},[user(table)]);
+assert(s.live_world_state?.includes(table)||s.live_directives?.includes(table));
+// 没有本轮输入时仍须建立两层资料记录，原助手发言必须完整保存在历史中。
+for (const input of [[reply('结束')], [sys(world),reply('结束')], [sys(world)], [sys(world),user('上一轮'),reply('结束')]]) {
+  const before = JSON.stringify(input);
+  const {messages, pairs} = buildRequest({messages:input}, {pinPlayer:'上一轮'});
+  assert.equal(JSON.stringify(input), before);
+  const history = input.filter(m => m.role === 'assistant');
+  assert.equal(pairs, history.length);
+  const ids = new Set(), got = [], users = [];
+  for (const [index, m] of messages.entries()) {
+    if (index>=5 && m.role==='user') users.push(m.content);
+    if (m.role === 'tool') assert.equal(messages[index-1].tool_calls[0].id, m.tool_call_id);
+    if (!m.tool_calls) continue;
+    const [call] = m.tool_calls, ack = messages[index+1];
+    assert.ok(!ids.has(call.id));
+    ids.add(call.id);
+    assert.equal(ack.role, 'tool');
+    assert.equal(ack.tool_call_id, call.id);
+    assert.equal(ack.name, call.function.name);
+    if (call.function.name === 'context') {
+      if (call.id === 'call_init_context_00') {
+        assert.equal(JSON.parse(call.function.arguments).query, 'init_world');
+        if (input[0].role === 'system') assert.ok(ack.content.includes(world));
+      } else {
+        assert.equal(call.id, 'call_sync_final');
+        assert.equal(JSON.parse(call.function.arguments).query, 'sync');
+        assert.equal(ack, messages.at(-1));
+        assert.ok(!Object.hasOwn(JSON.parse(ack.content), 'user_input'), '不能把历史输入当作本轮发言');
+      }
+    } else {
+      assert.equal(call.function.name, 'soliumbra_reply');
+      const value=JSON.parse(ack.content).user_input;
+      if (value) users.push(value);
+      got.push(JSON.parse(call.function.arguments).game_content);
+    }
+  }
+  assert.ok(ids.has('call_init_context_00') && ids.has('call_sync_final'));
+  assert.deepEqual(got, history.map(m => m.content));
+  assert.deepEqual(users,input.filter(m=>m.role==='user').map(m=>m.content));
+}
+console.log('发布版组包核对通过，覆盖无玩家开场、连续发言、深插规则、附表和 500 轮长聊。');

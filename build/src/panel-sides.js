@@ -100,6 +100,6 @@ function skinView() {
   const st = heminiTheme.status(), [say, go] = SKIN_SAY[st] || SKIN_SAY.none;
   return '<div class="skin" data-key="skin" data-state="' + st + '">' + skinPics() + skinRun() + '<div class="skin-f" data-key="foot"><p role="status"' + (st === 'failed' ? ' class="bad"' : '') + '>' + esc(say) + '</p>' + (go ? press('skin|go', go, st === 'on' ? 'plain sm' : 'primary') : '') + '</div></div>';
 }
-const SIDES = { memory: packView, engine: roadView, wake: lock => atSkin() ? skinView() : mapView(lock) };
-const SIDE_TITLES = { sample: '实时预览', memory: '本轮上下文', engine: '生成流程', get wake() { return atSkin() ? GUIDE_TEXT.skinSide : '入口位置'; } };
-const SIDE_HINTS = { get memory() { return canHover ? '悬停选项可预览变化' : '修改选项后实时更新'; }, engine: '点击步骤可跳转到对应设置', get wake() { return atSkin() ? GUIDE_TEXT.skinHint : '点击图标可开启或关闭入口'; } };
+const SIDES = { workshop:workSide, memory: packView, engine: roadView, wake: lock => atSkin() ? skinView() : mapView(lock) };
+const SIDE_TITLES = { workshop:'作品详情', sample: '实时预览', memory: '本轮上下文', engine: '生成流程', get wake() { return atSkin() ? GUIDE_TEXT.skinSide : '入口位置'; } };
+const SIDE_HINTS = { workshop:'修改自动保存', get memory() { return canHover ? '悬停选项可预览变化' : '修改选项后实时更新'; }, engine: '点击步骤可跳转到对应设置', get wake() { return atSkin() ? GUIDE_TEXT.skinHint : '点击图标可开启或关闭入口'; } };

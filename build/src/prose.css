@@ -24,10 +24,10 @@ p:is([is_system=false] [class~=mes_text] > p:not([class]):not([style]):last-chil
   margin-bottom: 0;
 }
 
-/* 说出口的话比叙述亮一级、重一级 */
+/* 说出口的话换成主题自己的“引用颜色”，和叙述分得开；字重只加半级，不发光、不垫底色 */
 q:is([is_system=false] [class~=mes_text] > p q) {
   font-weight: 500;
-  color: var(--SmartThemeBodyColor);
+  color: var(--SmartThemeQuoteColor, var(--SmartThemeBodyColor));
 }
 
 /* 动作：汉字不做假斜体，退一步就够 */
@@ -42,6 +42,13 @@ strong:is([is_system=false] [class~=mes_text] > p strong) {
   color: var(--SmartThemeBodyColor);
   text-decoration: underline 1px color-mix(in srgb, var(--fort-fill, #f0b053) 70%, transparent);
   text-underline-offset: .32em;
+}
+
+/* 台词里的动作和重点跟着台词走，一句话里不换来换去；系统提示里的引号不是台词，不变色 */
+em:is([is_system=false] [class~=mes_text] > p q em),
+strong:is([is_system=false] [class~=mes_text] > p q strong),
+q:is([is_system=false] [class~=mes_text] > p[data-hm=sys] q) {
+  color: inherit;
 }
 
 /* 换场：一枚小菱形，两段细线 */

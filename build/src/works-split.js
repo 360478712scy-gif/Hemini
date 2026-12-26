@@ -1,7 +1,8 @@
+import { heminiAssets } from './work-assets.js';
 // 一件作品里到底装了哪几样东西。后台审核（src/judge/split.js）和面板安装（面板 src/works-split.js）用的是同一份文件，一字不差：
 // 审核看过的，就是装上去的。规矩只有一条：认不出来的写法一律不收，不猜。test/run.mjs 会核对两边。
 export const heminiSplit = (() => {
-  const KINDS = ['text', 'css', 'regex', 'world', 'script', 'kit'], isMap = v => !!v && typeof v === 'object' && !Array.isArray(v), str = v => typeof v === 'string' ? v : '', num = (v, d) => typeof v === 'number' && Number.isFinite(v) ? v : d, own = (o, k) => isMap(o) && Object.hasOwn(o, k) ? o[k] : undefined;
+  const KINDS = ['text', 'css', 'regex', 'world', 'script', 'kit', ...heminiAssets.extra], isMap = v => !!v && typeof v === 'object' && !Array.isArray(v), str = v => typeof v === 'string' ? v : '', num = (v, d) => typeof v === 'number' && Number.isFinite(v) ? v : d, own = (o, k) => isMap(o) && Object.hasOwn(o, k) ? o[k] : undefined;
   // 酒馆助手运行前会剥掉脚本外面的 ```。这里先剥好，看的和跑的才是同一段
   const bare = s => s.match(/^\s*```[^\n]*\n([\s\S]*)\n```\s*$/)?.[1] ?? s;
   const read = s => { try { return JSON.parse(s); } catch { return undefined; } };
@@ -37,6 +38,6 @@ export const heminiSplit = (() => {
   // 预设方案：外面包着名字，里面是一套设置
   function kit(content) { const v = read(str(content)); if (!isMap(v)) return null; const s = isMap(own(v, 'state')) ? v.state : v; return isMap(own(s, 'prompts')) ? { name: str(own(v, 'name')).slice(0, 40), state: s } : null; }
   // 合不合它自称的类型
-  const fits = (kind, content) => kind === 'regex' ? !!regexes(content) : kind === 'world' ? !!world(content) : kind === 'kit' ? !!kit(content) : kind === 'script' ? !!scripts(content) : typeof content === 'string' && !!content.trim();
+  const fits = (kind, content) => heminiAssets.extra.includes(kind) ? !!heminiAssets.inspect(kind,read(content)) : kind === 'regex' ? !!regexes(content) : kind === 'world' ? !!world(content) : kind === 'kit' ? !!kit(content) : kind === 'script' ? !!scripts(content) : typeof content === 'string' && !!content.trim();
   return { KINDS, pieces, scripts, regexes, world, kit, fits };
 })();

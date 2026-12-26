@@ -323,6 +323,20 @@ const protocolEngine = (() => {
         (!it.tool_calls || it.tool_calls === m.tool_calls);
     });
     draft.valid = ok && !env.settings.squash_system_messages;
+    // 合并系统消息后，原有标识可能只剩首条。只认领本轮完整、独立成行的档案片段。
+    if (ok && pending && !extra) {
+      const plan = summaryEngine.getMemoryPlan(env.ctx);
+      if (plan?.xml) {
+        const matches = event.chat.filter((m, i) => {
+          if (m.role !== 'system' || m.name || typeof m.content !== 'string') return false;
+          if (draft.valid) return items[i].identifier === SUMMARY_EXT_KEY && m.content.trim() === plan.xml;
+          const lines = '\n' + m.content.trim().replace(/\r\n/g, '\n') + '\n';
+          const block = '\n' + plan.xml.replace(/\r\n/g, '\n') + '\n';
+          return lines.includes(block) && lines.indexOf(block) === lines.lastIndexOf(block);
+        });
+        if (matches.length === 1) draft.archive = { token:plan.token, msg:matches[0], text:matches[0].content.trim() };
+      }
+    }
     if (env.settings.squash_system_messages && pending) {
       // 合并只可靠地保留第一条的标识。分别核验篇幅和开场，不解锁重排、工具或后台隔离。
       draft.mergedWords = HeminiWords.captureMerged(event.chat, ok ? items : []);
@@ -449,7 +463,10 @@ const protocolEngine = (() => {
           const p = msg.content[i];
           return (p?.type === 'text' ? p.text : p) === t;
         })));
-      return { msg, id: known ? pin.id : '' };
+      const a = draft.archive;
+      const archive = a && msg === a.msg && msg.role === 'system' && !msg.name &&
+        typeof msg.content === 'string' && msg.content.trim() === a.text ? a.token : null;
+      return { msg, id: known ? pin.id : '', archive };
     });
   }
 
@@ -503,8 +520,14 @@ const protocolEngine = (() => {
       data.request_images || rows.some(r => r.msg.role === 'tool' || r.msg.tool_calls) ||
       rows.at(-1)?.msg.role === 'assistant' || (!allowMerged && ctx.chatCompletionSettings.squash_system_messages));
   }
-  const recentOf = (chat, floor) => chat.slice(Math.max(floor - 4, 0), Math.max(floor, 0)).filter(m => m && !m.is_system)
-    .map(m => String(m.mes || '').slice(-1200)).join('\n');
+  function recentOf(chat, floor) {
+    const recent=[];
+    for (let i=Math.max(0,floor-4);i<floor;i++) {
+      const m=chat[i];
+      if (m && !m.is_system && !response.failedHistory(chat,i)) recent.push(String(m.mes || '').slice(-1200));
+    }
+    return recent.join('\n');
+  }
   function enrich(rows, draft, env, report, data, floor, prior) {
     const { ctx, settings } = env;
     const format = adv.hasFormat(data);
@@ -619,8 +642,11 @@ const protocolEngine = (() => {
         const recall = summaryEngine.recall(ctx, rows, { input, recent, available, existing, cfg: config, ranked: draft.ranked });
         if (recall) {
           report.memory = recall.stats;
-          if (recall.content && !existing.has(recall.content))
+          if (recall.content && !existing.has(recall.content)) {
             rows.splice(insert++, 0, { id: '@recall', tail: true, msg: { role: 'system', content: recall.content } });
+            existing.add(recall.content);
+            available = Math.max(0,available - recall.stats.used - overhead);
+          }
         }
       }
       if (separated) rows.splice(insert, 0, ...separated.groups);
@@ -688,7 +714,7 @@ const protocolEngine = (() => {
       if (!data.type || !mainTypes.has(type) || (current && lastMainTicket <= current.ticket)) return;
       detachMain(); skipped++;
     };
-    if (!data.messages.length || data.messages.length > 2048 || !data.messages.every(m => m && typeof m === 'object')) {
+    if (!data.messages.length || !data.messages.every(m => m && typeof m === 'object')) {
       unmatched();
       return;
     }
@@ -696,10 +722,46 @@ const protocolEngine = (() => {
     const helper = first?.helper ? first : null;
     if (helper && (type !== 'normal' || !isVariableHelper(helper, data))) return;
     const background = helper ? 'mvu' : route(data, type);
-    const draft = bind(data.messages, env, type, helper, background ? null : slot, data);
+    let draft = data.messages.length<=2048 && bind(data.messages, env, type, helper, background ? null : slot, data);
     if (helper && !draft) return;
     if (background && background !== 'other') isolation[background] = (isolation[background] || 0) + 1;
-    if (!draft || background === 'other') { if (!background) unmatched(); return; }
+    if (background) {
+      if (draft && background!=='other') return processSettings(data,env,type,time,draft,background);
+      return;
+    }
+    // 有的插件复制或重建整份消息。只有本轮主生成起点可以补认，后台任务不能占用它。
+    const ticket=draft?.ticket ?? [...awaiting].find(r=>r.ticket===lastMainTicket &&
+      r.type===type && !r.bound && !r.signal?.aborted && time-r.at<180000 &&
+      (data.type || (data.messages.some(m=>links.get(m)?.requests?.includes(r)) ||
+        (r.signal && r.signal===env.ctx.streamingProcessor?.abortController?.signal))))?.ticket;
+    const main=ticket && ticket!==stoppedTicket && mainTypes.has(type) && config.mode==='full' &&
+      config.toolBody && HeminiToolBody;
+    if (!draft && !main) { unmatched(); return; }
+    const processor=env.ctx.streamingProcessor;
+    const complete=()=>{
+      if (!main || receipts.get(data)?.report.channel?.path==='pending' || scope!==env.scope ||
+          stoppedTicket===ticket || runtimeDisposed || !enabled || !config.toolBody || config.mode!=='full' ||
+          (data.stream && (ctxNow()?.streamingProcessor!==processor || processor?.abortController?.signal?.aborted)) ||
+          route(data,kind(data.type))) return;
+      // 检索期间消息被改写、原件只读、没有条目标识等情况，仅对最终请求副本补工具。
+      const ctx=env.ctx, t=receipts.get(data) || {type,ticket,scope:env.scope,at:time,automatic:true,
+        floor:lastUser(ctx.chat),result:response.outcome(),report:{type,mode:'full',trusted:false,notes:[]}};
+      HeminiToolBody.configure(ctx,data,t,{mixed:true},{...config,requireBody:true},{},stream.clearWait);
+      receipts.set(data,t);
+      for (const r of awaiting) if (r.ticket===ticket) { r.bound=true; awaiting.delete(r); }
+    };
+    if (!draft) {
+      for (const r of awaiting) if (r.ticket===ticket) { r.bound=true; awaiting.delete(r); }
+      // 保留本轮诊断，但不让重建的消息参与历史清理、条目移动和状态更新。
+      draft={ticket, pins:new WeakMap(), overrides:new Set(), packets:[], valid:false, mixed:true, rebuilt:true, automatic:true};
+    }
+    let work;
+    try { work=processSettings(data,env,type,time,draft,background); }
+    finally { if (!work?.then) complete(); }
+    if (work?.then) return work.finally(complete);
+    return work;
+  }
+  function processSettings(data,env,type,time,draft,background) {
     const baseline = background ? null : detachMain();
     const { settings, ctx } = env;
     let rows = materialize(data.messages, draft);
@@ -723,23 +785,31 @@ const protocolEngine = (() => {
     if (wi?.role === 1 && wi.position === 1 && wi.depth === 0 && typeof wi.value === 'string' && wi.value.trim() &&
         rows[at]?.msg.role === 'user' && rows[at - 1]?.msg.role === 'user' && rows[at - 1].msg.content === chat[floor]?.mes &&
         draft.pins.get(rows[at].msg)?.text?.trim?.() === wi.value.trim()) rows[at].world = true;
-    const finish = () => finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor });
+    // 工具和合并消息只限制重排。能核对本轮原档案和玩家消息时，仍可在本地补充摘录。
+    const last = rows[at]?.msg, sentText = Array.isArray(last?.content)
+      ? last.content.filter(p=>p?.type==='text').map(p=>p.text).join('') : last?.content;
+    const mergedMemory = (settings.squash_system_messages || trusted && restrictedTurn(ctx,rows,data,type)) &&
+      !draft.ambiguous && !draft.mixed && !draft.automatic && draft.ticket === tick && floor >= 0 &&
+      last?.role === 'user' && typeof sentText==='string' && sentText.trim()===chat[floor]?.mes?.trim?.() &&
+      type!=='continue' && !data.json_schema && !data.response_format && !data.responseSchema && !data.responseMimeType &&
+      rows.some(r=>r.archive) && !!summaryEngine.getMemoryPlan(ctx,rows);
+    const finish = () => finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor, mergedMemory });
     const model = semantic.state();
     const processor = ctx.streamingProcessor;
     const aborted = () => processor?.abortController?.signal?.aborted || processor?.isStopped || processor?.isFinished;
     const taken = () => 'tools' in data || 'tool_choice' in data || adv.hasFormat(data) ||
       data.toolConfig != null || data.tool_config != null || data.parallel_tool_calls != null;
-    if (!trusted || (!model.embed && !model.rank) || config.mode !== 'full' || floor < 0 || draft.mixed ||
-        draft.automatic || draft.ticket !== tick || taken() || aborted() || restrictedTurn(ctx, rows, data, type) ||
+    if ((!trusted && !mergedMemory) || (!model.embed && !model.rank) || config.mode !== 'full' || floor < 0 || draft.mixed ||
+        draft.automatic || draft.ticket !== tick || taken() || aborted() || restrictedTurn(ctx, rows, data, type, mergedMemory) ||
         rows.some(r => typeof r.msg.content !== 'string')) return finish();
     const pool = summaryEngine.getMemoryPlan(ctx, rows)?.pool || [];
-    const packets = model.cards && config.context && config.budget ? (draft.packets?.length ?
+    const packets = trusted && model.cards && config.context && config.budget ? (draft.packets?.length ?
       draft.packets : [AstraContext.fromCard(ctx)].filter(Boolean)) : [];
     if (!pool.length && !packets.length) return finish();
     const player = chat[floor], input = player.mes, recent = recentOf(chat, floor), before = cycle;
     const messageId = processor?.messageId;
     // 仅取当前已发送的玩家原话。深度为零的世界书也可能是最后一条 user。
-    const sent = rows.findLast(r => !r.world && diag.isHistory(r) && r.msg.role === 'user')?.msg.content;
+    const sent = mergedMemory ? rows[at].msg.content : rows.findLast(r => !r.world && diag.isHistory(r) && r.msg.role === 'user')?.msg.content;
     if (typeof input !== 'string' || !input.trim() || sent?.trim() !== input.trim()) return finish();
     const messages = data.messages, request = messages.map(m => ({ m, role: m.role, text: m.content, name: m.name }));
     const { model: provider, stream: streaming, chat_completion_source: source } = data;
@@ -753,7 +823,7 @@ const protocolEngine = (() => {
           now.ctx.streamingProcessor !== processor || processor?.abortController?.signal !== signal ||
           processor?.messageId !== messageId || signal?.aborted || aborted() || taken() ||
           data.model !== provider || data.stream !== streaming || data.chat_completion_source !== source ||
-          kind(data.type) !== type || restrictedTurn(now.ctx, rows, data, type) ||
+          kind(data.type) !== type || restrictedTurn(now.ctx, rows, data, type, mergedMemory) ||
           chat[floor] !== player || player.mes !== input || lastUser(chat) !== floor ||
           data.messages !== messages || messages.length !== request.length ||
           request.some(({ m, role, text, name }, i) => m !== messages[i] || role !== m.role || text !== m.content || name !== m.name)) return;
@@ -775,7 +845,7 @@ const protocolEngine = (() => {
     }
   }
 
-  function finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor }) {
+  function finishMain({ env, data, draft, baseline, rows, map, time, type, trusted, floor, mergedMemory }) {
     const { ctx } = env, chat = ctx.chat;
     const report = { id: ++serial, type, floor, notes: [], cleaned: 0, saved: 0, moved: 0, hooks: [],
       result: response.outcome(), trusted, mode: config.mode };
@@ -793,12 +863,26 @@ const protocolEngine = (() => {
       reanchor(); baseline.previous = null; report.notes.push('剧情档案已更新，重新建立比较基线。');
     }
     summaryRevision = revision;
-    if (draft.mixed || draft.sideOverlap) report.notes.push(draft.ambiguous ? '同类请求同时开始，本轮只观察。' : '多轮同时开始，世界书留在原位。');
+    if (draft.rebuilt) report.notes.push('使用最终生成的消息，原有顺序和附件保持不变。');
+    else if (draft.mixed || draft.sideOverlap) report.notes.push(draft.ambiguous ? '同类请求同时开始，本轮只观察。' : '多轮同时开始，世界书留在原位。');
     const merged = !trusted && rows.some(r => r.wordPart);
     if ((trusted || merged) && !draft.mixed && HeminiWords.acceptsText(data))
       HeminiWords.apply(rows, config, report, AstraContext.outputLimit(data));
     if (!draft.mixed) hushOptions(rows, map);
     const plan = trusted ? enrich(rows, draft, env, report, data, floor, baseline.previous) : { rows, restricted: true };
+    if (mergedMemory && config.mode === 'full' && !report.memory) {
+      const measured = rows.map(r=>r.msg.tool_calls ?
+        {msg:{role:r.msg.role,content:(r.msg.content || '') + JSON.stringify(r.msg.tool_calls)}} : r);
+      const room = AstraContext.room(measured, Number(env.settings.openai_max_context), data, config.budget);
+      const existing=room.existing, free=Math.max(0,room.free-(data.tools ? AstraContext.cost(JSON.stringify(data.tools)) : 0));
+      const recall = summaryEngine.recall(ctx, rows, { input:chat[floor].mes, recent:recentOf(chat, floor),
+        available:free, existing, cfg:config, ranked:draft.ranked });
+      if (recall) report.memory = recall.stats;
+      if (recall?.content && !existing.has(recall.content)) {
+        const insert = rows.findLastIndex(r => r.msg.role === 'user') + 1;
+        rows.splice(insert, 0, { id:'@recall', tail:true, msg:{ role:'system', content:recall.content } });
+      }
+    }
     const mergedPage = draft.mergedPage && env.settings.squash_system_messages;
     if ((trusted || merged || mergedPage) && !draft.mixed && !draft.ambiguous && !draft.automatic &&
         !plan.schema && !draft.packets?.length && !restrictedTurn(ctx, rows, data, type, merged || mergedPage)) {
@@ -807,8 +891,8 @@ const protocolEngine = (() => {
       if ((trusted || merged) && (config.clean === 'standard' || config.clean === 'deep'))
         HeminiHistory.compactState(plan.rows, report);
     }
-    if (!trusted && !draft.ambiguous) report.notes.push(merged || report.mergedForm != null ?
-      '酒馆已合并系统消息，保留原通道与消息顺序。' : '本轮未核对到酒馆条目来源，只观察，不改写。');
+    if (!trusted && !draft.ambiguous && !draft.rebuilt) report.notes.push(mergedMemory || merged || report.mergedForm != null ?
+      '酒馆已合并系统消息，保留消息顺序。' : '酒馆条目来源不明确，保留消息顺序。');
     const snap = diag.describe(plan.rows, data, report, capture, Number(env.settings.openai_max_context));
     if (config.mode === 'full') {
       diag.compare(baseline.previous, snap, report);
@@ -820,6 +904,10 @@ const protocolEngine = (() => {
         report.notes.push('前部资料已变化，按最新设定发送。');
     }
     if (commit(data, plan.rows, plan.schema) === false) { skipped++; return; }
+    // 酒馆 1.20.1 把这个值转为 includeThoughts。仅调整这次生成，保留玩家的显示设置。
+    if (data.chat_completion_source === 'makersuite' && /^gemini-4(?:-|$)/.test(data.model) &&
+        data.include_reasoning === false && Object.getOwnPropertyDescriptor(data, 'include_reasoning')?.writable)
+      data.include_reasoning = true;
     if (plan.schema) report.structured = true;
     anchorPending = false;
     if (config.mode === 'full') previous = draft.ambiguous ? null : snap;
@@ -845,17 +933,17 @@ const protocolEngine = (() => {
     report.channel = { path: 'direct', stream: data.stream === true };
     if (HeminiToolBody) {
       const lightRoute = config.toolBody && config.lightRoute;
-      const channelConfig = { ...config, stableCache: config.stableCache && !!plan.layers, lightRoute,
+      const channelConfig = { ...config, requireBody: config.mode === 'full' && config.toolBody && mainTypes.has(type), stableCache: config.stableCache && !!plan.layers, lightRoute,
         routeLayout: lightRoute ? routeLayout(routeKey(ctx)) || 0 : 0 };
       try { HeminiToolBody.configure(ctx, data, current, draft, channelConfig, snap, stream.clearWait); }
-      catch { report.channel.reason = '工具配置未完成，沿用酒馆设置'; }
+      catch { report.channel.reason = '工具配置未完成'; }
       if (snap.toolForm || snap.toolHistory) report.streak = streak = 0;
       if (report.lcp && !report.lcp.providerChanged) {
         // 只有分层对话记录排版编号。0 是默认排版，与没有编号的直发分开判断。
         const prev = baseline.previous;
         const wasLayered = Number.isInteger(prev.routeLayout), layered = Number.isInteger(snap.routeLayout);
         const switched = wasLayered !== layered || prev.toolBody !== snap.toolBody ||
-          prev.toolContext !== snap.toolContext || prev.effort !== snap.effort;
+          prev.toolContext !== snap.toolContext || prev.sharedTools !== snap.sharedTools || prev.effort !== snap.effort;
         if (switched || (wasLayered && layered && prev.routeLayout !== snap.routeLayout)) {
           report.lcp.providerChanged = true;
           report.streak = streak = 0;
@@ -1013,7 +1101,7 @@ const protocolEngine = (() => {
         (!current || current.result.ended)) { stage = null; return; }
     const t = active();
     if (!t || t.result.ended) return;
-    HeminiToolBody?.clear();
+    HeminiToolBody?.clear(t);
     stream.clearWait(t);
     t.result.ended = true;
     if (t.ticket === tick) stream.observe(t, ctxNow());
@@ -1111,7 +1199,7 @@ const protocolEngine = (() => {
     }
     if (name === 'mode') setConfig({ mode: arg });
     else if (name === 'memory') setConfig({ memory: arg });
-    else if (name === 'models') modelUI.open();
+    else if (name === 'models') modelUI.open(typeof arg === 'function' ? arg : null);
     else if (name === 'clean') setConfig({ clean: arg });
     else if (name === 'reset') { reanchor(); anchorPending = true; refresh(); }
     else if (name === 'defaults') { reset(); setConfig(DEFAULT); }
@@ -1130,7 +1218,7 @@ const protocolEngine = (() => {
       connected: !!ctxNow()?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY }));
   }
   const api = { start, action, snapshot, setConfig, reanchor, offerContext, reportTransport, reportUsage,
-    getConfig: () => ({ ...config }), parts: ui.parts, brief: ui.brief,
+    getConfig: () => ({ ...config }), retrievalState: semantic.state, parts: ui.parts, brief: ui.brief,
     open: tab => ui.open(tab), close: () => ui.close() };
   ui.connect(api);
   cleanupFns.push(() => {

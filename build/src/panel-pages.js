@@ -91,11 +91,11 @@ function stepper(k, key, n, min, max, lock, unit) {
     (lock || (d < 0 ? v <= min : v >= max) ? ' disabled' : '') + '>' + (d < 0 ? '−' : '+') + '</button>';
   return '<div class="sum-step">' + adjust(-n) + '<span>' + v + '<i>' + unit + '</i></span>' + adjust(n) + '</div>';
 }
-function summaryRows(lock) {
+function summaryRows(lock, kit) {
   const c = summaryEngine.readCfg(), badge = summaryEngine.getBadge();
   return row('manual', press('openSummary', '打开'), { desc: badge.volumeCount ? '已归档 ' + badge.volumeCount + ' 卷，另有 ' + badge.pendingCount + ' 条消息待归档。' : hintOf('manual') }) +
     row('auto', toggleSwitch('archive|auto', c.autoEnabled, titleOf('auto'), lock)) +
-    row('side', summaryModelPicker(c, summaryEngine.listProfiles(), 'data-summary').replace(/<(select|input) /g, lock ? '<$1 disabled ' : '<$1 ')) +
+    join(kit, 'semantic') +
     row('batch', stepper('batchSize', 'batch', 2, 6, 40, lock, '条')) + row('keep', stepper('keepRecent', 'keep', 1, 4, 20, lock, '条'));
 }
 
@@ -153,8 +153,8 @@ const PAGES = {
   },
   memory(lock) {
     const badge = summaryEngine.getBadge(), kit = parts(lock), old = ['001','012','002'];
-    return [{ title: '归档', html: summaryRows(lock || badge.busy) }, { title: '上下文', html: join(kit, 'long clean') },
-      { title: '高级设置', fold: 'recall', note: '通常无需修改', html: join(kit, 'scenes semantic') + (env.regexAvailable ? old.map(id => regexRow(id, lock)).join('') : '') + toggleRow('addon_story_summary', 'brief', lock) }];
+    return [{ title: '归档', html: summaryRows(lock || badge.busy, kit) }, { title: '上下文', html: join(kit, 'long clean') },
+      { title: '高级设置', fold: 'recall', note: '通常无需修改', html: join(kit, 'scenes') + (env.regexAvailable ? old.map(id => regexRow(id, lock)).join('') : '') + toggleRow('addon_story_summary', 'brief', lock) }];
   },
   engine(lock) {
     const p = draft.prompts, fixed = lock || !env.canWriteParams, kit = parts(lock), cfg = externalProtocol?.getConfig?.() || {};
@@ -177,6 +177,52 @@ const PAGES = {
       { title: '更新与帮助', html: (up.updates || '') + packRow() + (up.autoUpdate || '') + row('guide', press('openGuide', '开始')) + row('guideBar', press('openBarGuide', '查看')) + row('handbook', press('find', '查看')) + row('restore', press('askReset', '恢复', 'plain sm grave', lock)) }];
   },
 };
+// 直接接入现有清单、键盘操作和搜索。作品标题、描述、条目文字均走文本转义。
+function workRows() {
+  workLabels.clear(); workDetail.clear();
+  for (const s of heminiWorkLayer.sections) for (const c of s.controls) {
+    workLabels.set(c.key,[c.label,c.hint||c.effects.join('、')]);
+    workDetail.set(c.key,{tab:s.tab,control:c});
+  }
+  if (!TABS.some(t=>t.key==='wk_entries')) return;
+  for (const [i,e] of heminiWorkLayer.entries().entries()) {
+    const it=heminiWorks.get(e.owner), key='wke_'+i;
+    const state=!e.prompt?'已移除':e.restored?'由工坊补入':e.enabled?'已替换':'已关闭';
+    workLabels.set(key,[e.prompt?.name||e.id,(it?.name||'')+' · '+state+(e.others.length?' · 另有 '+e.others.length+' 件作品修改此项':'')]);
+    workDetail.set(key,{tab:'wk_entries',entry:e});
+  }
+}
+workRows();
+for (const {key} of TABS) {
+  const base=PAGES[key];
+  PAGES[key]=lock=>{
+    const groups=base?base(lock):[];
+    if (key==='wk_entries') {
+      const entries=[...workDetail].filter(([,v])=>v.entry);
+      const html=entries.map(([id,{entry:e}])=>{
+        const canToggle=e.prompt && e.editable;
+        return row(id,canToggle?toggleSwitch('workEntry|'+id,e.enabled,titleOf(id),lock):'<span class="dim">'+(e.prompt?e.enabled?'开':'关':'已移除')+'</span>');
+      }).join('');
+      if (!html) workLabels.set('wk_none',['没有生效的修改','启用分区里的开关后，对应的条目会显示在这里。']);
+      return [{title:heminiWorkLayer.available()?'工坊修改 · '+entries.length+' 条':'未连接到酒馆条目管理器',html:html||row('wk_none','')}];
+    }
+    for (const s of heminiWorkLayer.sections.filter(s=>s.tab===key)) groups.push({ title:s.it.name===s.title?'来自工坊 · '+s.it.name:s.title+' · '+s.it.name,
+      html:s.controls.map(c=>row(c.key,toggleSwitch('workSwitch|'+c.key,c.on,c.label,lock))).join('') });
+    return groups;
+  };
+}
+function workSide() {
+  const d=workDetail.get(ui.at[ui.tab]);
+  if (!d) return '';
+  const c=d.control, e=d.entry, it=c?.it||heminiWorks.get(e.owner);
+  const fields=c?c.effects:[e.id,e.index>=0?'第 '+(e.index+1)+' 位':'本轮移除',e.prompt&&({user:'用户',system:'系统',assistant:'助手'}[e.prompt.role]||'动态内容')].filter(Boolean);
+  const text=c?c.prompt:e.prompt?.content;
+  return '<div class="wk-view"><small>创意工坊</small><h3>'+esc(it?.name||'')+'</h3><div>'+fields.map(f=>'<span>'+esc(f)+'</span>').join('')+'</div>'+
+    (e?.others.length?'<p>当前作品优先。也修改此条目的作品有 '+esc(e.others.map(id=>heminiWorks.get(id)?.name||id).join('、'))+'。</p>':'')+
+    (e?.restored?'<p>预设中没有这一条，由作品补入。</p>':'')+
+    (e&&Object.hasOwn(it?.entrySettings||{},e.id)?press('workReset|'+ui.at[ui.tab],'恢复作品开关状态'):'')+
+    (text?'<pre>'+esc(text)+'</pre>':'')+press('openShop','管理作品')+'</div>';
+}
 // 没装拓展包时不出现；装和启用在上面「酒馆外观」里
 function packRow() {
   const p = heminiTheme.pack; if (!p.shown) return ''; const at = p.phase, busy = at === 'busy' || at === 'leaving';
@@ -193,11 +239,11 @@ function regexNotice() {
 
 // ── 全部功能 ── 搜索和说明书是同一页：不输入就是一本目录，输入就筛。只匹配界面文案和常见叫法，不读聊天。
 const aliases = {
-  auto:'自动总结 自动成卷 记忆 失忆', side:'副模型 总结模型', semantic:'向量化 召回 重排 BGE 硅基流动 检索 API', float:'悬浮窗 悬浮按钮 悬浮球', bar:'底边栏 齿轮 快捷栏', top:'输入框 横条 快捷栏',
+  auto:'自动总结 自动成卷 记忆 失忆', semantic:'向量化 召回 重排 BGE 硅基流动 检索 API', float:'悬浮窗 悬浮按钮 悬浮球', bar:'底边栏 齿轮 快捷栏', top:'输入框 横条 快捷栏',
   lightRoute:'防路由 线路 工具回执', routeRefresh:'刷新线路 更换 缓存 排版', schemes:'推荐 组合 一键 预设 均衡开局 自主扮演 直出正文 缓慢升温',
   agency:'抢话 防抢话 半抢话 代写 控制 不代笔 轻度代笔 完整代笔 替我说话', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速', account:'登录 注册 云端 备份 换电脑 换设备 同步 恢复码 密码', dual:'双线 平行 视点 切换 重要角色', bilingual:'翻译 英文 日文 法文 韩文 英语 日语 法语 韩语 外语 中英 中日 中法 中韩 翻译腔 八股 古文 双语', draftShow:'底稿 原文 对照 英文 日文 折叠 隐藏', pov:'导演 上帝视角 旁观 编剧 我 你 他 她 视角 第一人称 第二人称 第三人称',
   echo:'复读 重复 开场 复述', style:'明快爽文 轻小说 松弛幽默 细腻暧昧 欢脱网文 笔调 文笔', intimate:'R18 成人 亲密 慢火温存 强势征服 狂野极限 档位', intBase:'R18 底座 成人', intChoices:'慢火温存 强势征服 狂野极限 混搭', intBdsm:'调教 束缚', intPref:'底栏 3 档',
-  words:'字数 篇幅 长度 正文 上限 下限 范围 太长 太短', native:'英文 思考中 隐藏 推理', limit:'字数 截断 断掉 长度 token 上限', manual:'失忆 总结 归档 账本 笔记 忘记 人物档案 剧情梗概 物品 约定',
+  words:'字数 篇幅 长度 正文 上限 下限 范围 太长 太短', native:'英文 思考中 隐藏 推理', limit:'字数 截断 断掉 长度 token 上限', manual:'归档模型 副模型 总结模型 独立 API OpenAI Gemini Claude 失忆 总结 归档 账本 笔记 忘记 人物档案 剧情梗概 物品 约定',
   toolBody:'工具调用 兼容 插件 正文 通道', updates:'版本 升级 检查', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
   slateShow:'思维链 折叠 五栏 隐藏 COT', slate:'COT 五栏 思考 局势 因果 黑箱 活人 镜头', rx014:'正文美化 字体 排版', mvu:'变量 MVU 状态栏 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p', receipt:'诊断 原因 断流 缓存 用量 token 预览',
   errorLog:'错误 日志 报错 截断 空回 反馈 导出', retry:'拒答 道歉 重试 拒绝', reconnect:'断流 续写 中断', prefix:'缓存 前移', context:'人物 世界书 动态角色资料', world:'世界书 后置', plugs:'扩展 插件 关闭 停用 禁用 恢复 冲突 卡顿 一键', sound:'声音 音效 静音 提示音', theme:'深色 浅色 黑 白 夜间 主题', tavernLook:'浮城 潮痕 美化 皮肤 同步配色 酒馆主题 安装主题 背景 界面',
@@ -206,7 +252,7 @@ const aliases = {
 function finderList() {
   const words = ui.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const groups = TABS.map(tab => {
-    const hits = finderGroups[tab.key].split(' ').filter(k => {
+    const hits = [...(finderGroups[tab.key]||'').split(' ').filter(Boolean),...[...workDetail.keys()].filter(k=>workDetail.get(k).tab===tab.key)].filter(k => {
       if (!env.regexAvailable && (/^rx/.test(k) || k === 'slateShow')) return false;
       if ((k === 'native' && !nativeReasoningView.available()) || (['updates', 'autoUpdate'].includes(k) && !externalUpdater) || (k === 'packUpdate' && !heminiTheme.pack.shown)) return false;
       const text = [tab.label, titleOf(k), aliases[k], hintOf(k), moreOf(k)].join(' ').toLowerCase();

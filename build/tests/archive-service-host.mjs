@@ -5,7 +5,14 @@ export async function testArchiveService({page,errors}) {
   const sent = [], name = 'gemini-3.5-flash';
   const answer = (n,end='stop') => ({json:{choices:[{finish_reason:end,
     message:{role:'assistant',content:JSON.stringify({volume_summary:'站台纪要'+n,ledger:{inventory:'票据'+n}})}}]}});
-  let reply=answer(1);
+  const tool = (n,reason='tool_calls')=>({json:{choices:[{finish_reason:reason,message:{role:'assistant',content:null,
+    tool_calls:[{id:'archive_'+n,type:'function',function:{name:'hemini_archive',arguments:answer(n).json.choices[0].message.content}}]}}]}});
+  const checkTool = data=>{
+    assert.equal(data.tool_choice,'required');
+    assert.deepEqual(data.tools.map(t=>t.function.name),['hemini_archive']);
+    assert.deepEqual(data.tools[0].function.parameters.required,['volume_summary','ledger','events']);
+  };
+  let reply=tool(1);
   await page.route('**/api/backends/chat-completions/generate',async route=>{
     sent.push(route.request().postDataJSON());
     if (reply==='abort') return route.abort('failed');
@@ -42,7 +49,8 @@ export async function testArchiveService({page,errors}) {
     await page.waitForFunction(()=>!window.__heminiPanelRuntime.getSummaryEngine().getBadge().busy);
     assert.equal(sent.length,before+1);
     const data=sent.at(-1);
-    assert(data.model===name && data.stream===false && data.messages.length===2 && !data.tools);
+    assert(data.model===name && data.stream===false && data.messages.length===2);
+    checkTool(data);
     assert(!data.messages[1].content.includes('车次29'));
     return await status();
   };
@@ -55,6 +63,7 @@ export async function testArchiveService({page,errors}) {
   const sampleErr = message=>({json:{error:{message}}});
   const generic='请核对模型配置、返回格式或聊天是否变化';
   const cases=[
+    [sampleErr('Bad Request: tools are not supported'),/不支持工具/],
     [sampleErr('Bad Request'),/拒绝|参数|请求无效|请求有误/],
     [sampleErr('Too Many Requests'),/频繁|限流|稍后/],
     [sampleErr('Prompt was blocked due to : SAFETY'),/拦截了总结输入/],
@@ -62,6 +71,8 @@ export async function testArchiveService({page,errors}) {
     [sampleErr('Provider error with dummy-token-654'),/后台/],
     [sampleErr('context_length_exceeded'),/减少每卷消息数/],
     [answer(2,'length'),/输出上限/],
+    [tool(2,'length'),/输出上限/],
+    [tool(2,'content_filter'),/过滤了总结输出/],
     [{json:{...answer(2,'length').json,usage:{completion_tokens_details:{reasoning_tokens:2378}}}},/思考用了 2378 Token/],
     [{json:{...answer(2).json,status:'incomplete',incomplete_details:{reason:'max_output_tokens'},usageMetadata:{thoughtsTokenCount:8191}}},/思考用了 8191 Token/],
     [{json:{...answer(2).json,status:'incomplete'}},/中断/],
@@ -84,7 +95,7 @@ export async function testArchiveService({page,errors}) {
     assert(!msg.includes('dummy-token-654'));
     assert.deepEqual(await snapshot(),saved);
     assert(!msg.includes(generic) && msg.includes('15～28') && expected.test(msg),msg);
-    if(res===cases[5][0]) {
+    if(res===cases[6][0]) {
       await shot('archive-context');
       for(const width of [320,390]) {
         await page.setViewportSize({width,height:width===320?568:844});
@@ -122,6 +133,7 @@ export async function testArchiveService({page,errors}) {
     for(const [reason,msg] of [['length',/输出上限/],[' MAX_TOKENS ',/输出上限/],['safety',/过滤了总结输出/],
       ['content_filter',/过滤了总结输出/],['blocklist',/过滤了总结输出/],['recitation',/过滤了总结输出/],['refusal',/拒绝生成/]]){
       const d=await attempt(answer(2,reason),msg);
+      checkTool(d);
       assert.equal(d.max_tokens,mode==='main'?65535:16384);
       if(mode==='profile'){
         assert.equal(d.model,'pg-gemini-helium');
@@ -145,7 +157,7 @@ export async function testArchiveService({page,errors}) {
     assert.equal(await page.evaluate(()=>SillyTavern.getContext().chatCompletionSettings.openai_max_tokens),cap);
   }
   // 只核对发给本机宿主的请求，连接请求由本页接收，不会访问外部模型。
-  for (const [source,model,effort] of [['makersuite','gemini-2.5-flash','low'],
+  for (const [source,model,effort] of [['makersuite','gemini-4-neon',undefined],['makersuite','gemini-2.5-flash','low'],
     ['vertexai','gemini-3.5-flash','low'],['makersuite','gemini-2.0-flash',undefined],
     ['custom','gemini-3.5-flash',undefined]]) {
     await page.evaluate(source=>{SillyTavern.getContext().chatCompletionSettings.chat_completion_source=source},source);
@@ -154,6 +166,7 @@ export async function testArchiveService({page,errors}) {
     assert.equal(d.chat_completion_source,source);
     assert.equal(d.model,model);
     assert.equal(d.max_tokens,12000);
+    if (model === 'gemini-4-neon') assert.equal(d.include_reasoning,true);
     // 参数由酒馆组装，自动档可能不写，也可能写成 auto。
     assert.equal(d.reasoning_effort??'auto',effort??'auto');
     assert(!d.custom_include_body);
@@ -170,12 +183,13 @@ export async function testArchiveService({page,errors}) {
   assert(!(await auto()).ok);
   assert.equal(sent.length,before+2,'接着失败就先让过，不逐轮扣费');
   assert.deepEqual(await snapshot(),saved);
-  reply=answer(2);
+  reply=tool(2);
   await page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().updateCfg({customModel:'fixture-backup'}));
   assert.equal(sent.length,before+2,'改设置时不后台请求');
   assert((await auto()).ok,'换总结模型后下一次自动归档能继续');
   assert.equal(sent.length,before+3);
   assert.equal(sent.at(-1).model,'fixture-backup');
+  checkTool(sent.at(-1));
   assert(!sent.at(-1).messages[1].content.includes('车次29'));
   const result=await snapshot();
   assert.deepEqual(result.volumes,[[1,14],[15,28]]);
@@ -183,5 +197,5 @@ export async function testArchiveService({page,errors}) {
   assert.equal(result.total,35);
   assert.deepEqual(result.hidden,Array.from({length:28},(_,i)=>i+1));
   assert.equal(errors.length,0);
-  console.log('归档回归通过。三条连接的截断保护、参数隔离、思考档和额度通过。切换模型后第二卷成功，开场与最近六条保留。');
+  console.log('归档回归通过。三条连接的归档工具、截断保护、参数隔离、思考档和额度通过。切换模型后第二卷成功，开场与最近六条保留。');
 }

@@ -26,7 +26,7 @@ const HeminiAdvanced = (() => {
   // 只复用已核对的出厂原文。用户宏、开关、覆盖关系和同文冲突仍逐轮检查。
   const verified = new WeakMap();
   // 篇幅条目的旧出厂原文，依次为 1.0.1～1.1.2 和 1.1.3～1.1.4。
-  const pastWords = ['425.1669652446.63108662', '395.2640084443.2940390317'];
+  const pastWords = ['425.1669652446.63108662', '395.2640084443.2940390317', '182.3758284425.1859253003'];
   function factoryText(p) {
     const last = verified.get(p);
     if (last && last.id === p.identifier && last.text === p.content) return true;

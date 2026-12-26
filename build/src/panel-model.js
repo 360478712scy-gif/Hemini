@@ -166,7 +166,7 @@ TAB_OF_PROMPT.addon_story_summary = 'memory';
 const finderGroups = {
   write: 'schemes agency pace pov dual echo style words dialogue natural diction bilingual draftShow persona intimate intBase intChoices intBdsm intPref',
   reader: 'clock slate slateShow mind options faces faceList rx014 bodyFont bodyLine compat native rx016 rx003 rx018 rx013 rx015 rx005 rx019 rx017 rx009 rx010 rx011',
-  memory: 'manual auto side batch keep long clean scenes semantic brief rx001 rx012 rx002',
+  memory: 'manual auto semantic batch keep long clean scenes brief rx001 rx012 rx002',
   engine: 'effort slateOnly limit retry formatRepair reconnect errorLog receipt temp topP startCue protocol toolBody lightRoute routeRefresh mvu context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar prefix stableCache depth isolate protocolReset',
   wake: 'theme tavernLook sound nav bar wand float top account autoUpdate updates packUpdate guide guideBar handbook restore',
 };

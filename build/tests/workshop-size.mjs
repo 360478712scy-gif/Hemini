@@ -5,13 +5,22 @@ import assert from 'node:assert/strict';
 import { Blob } from 'node:buffer';
 
 const read = f => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8');
-const source = read('workshop.js')
+const util=['work-assets','work-entries','work-images','work-charx','work-input','works-split'].map(n=>read(n+'.js').replace(/^import .*$/gm,'').replace(/^export /gm,'')).join('\n');
+const source = util + '\n const workFactory={prompts:[]};\n'+Object.entries({data:'workshop-data',drafts:'work-drafts',box:'workshop-box',pages:'workshop-pages',look:'workshop-look',gallery:'work-gallery',studio:'work-studio'}).reduce((t,[k,f])=>t.replace('/* @'+k+' */',()=>read(f+'.js')),read('workshop.js'))
   .replace(/\/\* @shop-works \*\/\{[^;]+;/, () => read('workshop-rules.json') + ';')
-  .replace('  return { show, get open()', '  ui = { open: new Map() }; return { ui, checkContent, readFiles, asWork, full, previewItems, cut, inner, show, get open()');
+  .replace('  return { show, get open()', '  ui = { open: new Map(), folds: new Set() }; return { ui, fromCloud, known, checkContent, readFiles, asWork, look, studio, show, get open()');
 const shop = runInNewContext(source + '\nheminiShop', {
   TextDecoder, TextEncoder, cleanupFns: [], runtimeHandle: {}, heminiCloud: { share() {} }, heminiKits: { onChange() {} },
   setTimeout() {}, esc: s => String(s).replaceAll('<', '&lt;'),
 });
+for (const kind of ['pack','packs']) {
+  const record = { id:'w12345678901', kind, name:'组合包', author:'作者', summary:'测试', keywords:'', version:'1.0.0' };
+  const item = shop.fromCloud(Object.freeze(record));
+  assert.ok(shop.known(item));
+  assert.equal(item.kind, 'pack');
+  assert.equal(item.cat, 6);
+  assert.equal(record.kind,kind);
+}
 const limit = 20 * 1024 * 1024;
 const file = (s, name = '正文.txt') => Object.assign(new Blob([s]), { name });
 const utf = (bytes, unit) => unit.repeat(Math.floor(bytes / Buffer.byteLength(unit))) + 'a'.repeat(bytes % Buffer.byteLength(unit));
@@ -48,14 +57,14 @@ await assert.rejects(shop.readFiles(draft, [file(Uint8Array.of(255))]), /UTF-8/)
 assert.equal(JSON.stringify(draft), start);
 const big = { content: 'a'.repeat(32767) + '😀' + 'b'.repeat(32766) + '\r\n' + 'c'.repeat(90000) + '尾' };
 const x = { kind: 'script' };
-assert.ok(shop.full(x, big).includes('复制全文'));
-assert.equal(shop.previewItems(x, big)[0].count, big.content.length - 1);
-assert.equal(shop.inner({ kind: 'script', sample: big.content }).includes(big.content), false);
+assert.ok(shop.look.show(x, big).includes('分页阅读全文'));
+shop.ui.draft = { name: '', desc: '', about: '', keywords: '', trial: '', art: 0, cat: 5, shots: [], began: true, kind: 'script', sample: big.content };
+assert.equal(shop.studio.form().includes(big.content.slice(0, 200)), false);
 let joined = '';
 for (let i = 0; i < Math.ceil(big.content.length / 32768); i++) {
-  shop.ui.open.set(0, i);
-  const html = shop.full(x, big);
-  const part = /<pre>([\s\S]*?)<\/pre>/.exec(html)[1];
+  shop.ui.open.set('c0', i);
+  const html = shop.look.show(x, big);
+  const part = /<pre[^>]*>([\s\S]*?)<\/pre>/.exec(html)[1];
   assert.ok(!/[\r\ud800-\udbff]$/.test(part));
   joined += part;
 }

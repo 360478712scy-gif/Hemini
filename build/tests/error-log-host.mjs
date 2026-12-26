@@ -61,6 +61,15 @@ export async function testErrorLog({ page, errors, shots }) {
     const m = await last(), r = await turn();
     assert.equal(sent.length, 3, name + ' 发送次数'); assert(m.text.includes('她推开门') && !m.text.includes('无法') && m.swipes === 1, name + ' ' + JSON.stringify(m));
     assert.deepEqual([r.retry, r.retryAttempt, r.retryLimit], ['received', 2, 5], name);
+    const receipt=await page.evaluate(async()=>{
+      const protocol=window.__heminiPanelRuntime.getProtocol();
+      await protocol.open('health');
+      const root=document.querySelector('#hemini-protocol-host').shadowRoot;
+      const t=root.querySelector('.detail').textContent;
+      protocol.close();
+      return { attempts:t.includes('发送 3 次'), first:t.includes('首次 · 疑似文本拒答'), last:t.includes('最终 · 收到正文') };
+    });
+    assert.deepEqual(receipt,{attempts:true,first:true,last:true},name+' 首次和最终结果应分别记录');
     const logs = await list(); assert(logs.length === 1 && logs[0].recovered && /道歉/.test(logs[0].title), name + ' 日志 ' + JSON.stringify(logs));
   }
   console.log('道歉静默重发通过，覆盖普通流式、非流式、PG 工具正文和带前缀的模型，聊天只留下正常回复。');

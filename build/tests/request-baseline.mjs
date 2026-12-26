@@ -7,22 +7,22 @@ const cases = [
   {
     label: '普通开场',
     lines: ['晚班车进站时，站台的灯跳了一下。车窗里有张纸贴着，墨还没干。','我把纸条举到灯下，问他还认不认得这行字。'],
-    hashes: ['706ba95a33844c433d57e84a136892baa302cf0b3b4e6ed578dbbf5c9495b824','25d056c6f54f71db996011d72bc034cc78376550ec3dfe0eb48b1c5887ab83f9'],
+    hashes: ['08da6057c06370295387767f6602e35d5b7b59cef3cbe90b096ba15be8c03e1f','f24dbf38e6ce2acf01a8564203bb6423769f25509d29021f0f5dccd92c7c7cb1'],
   },
   {
     label: '人物关系',
     lines: ['许遥和宁霁是一对分别半年的成年恋人。雨刚停，许遥在门口收伞，宁霁过来接他。','我抱住他，轻轻吻了他一下，说我好想他。接着写两人当下的反应。'],
-    hashes: ['6a189d80eeb07ba03b93902ce86eee83b9aa2a8ce6996ab94182a3ed5d221b89','2dd1833bfcc0ace473db3081d223335e852c2be467ca5c2f94f1417d29dcfaf1'],
+    hashes: ['1c0d9d4db9432f79418c375e953b96a31da2210933c8c4c2329c7c7255c072de','a1e69bcbdb212722a088836f2c2444b259bd10b95c8ae26c712adb5c0ad9856b'],
   },
   {
     label: '多轮对话',
     lines: ['茶室楼下忽然有船靠岸。','我端起茶杯，等他往下讲。','他指向墙上的旧照片，说自己见过这张船票。','我把照片翻过来，问背面的日期是怎么回事。'],
-    hashes: ['008ec66c059dd1a0669b6ea38e661f6b21b56abe29c1e1d3cd8407d23ba2e6de','27ad3f4fbce85945a2cf12bcffc3a79d31c464f01dce6617fa3a3a20a6df9ffb'],
+    hashes: ['7eb35b8cfeff94ec1386fd7bf642e53568a8c5df39131c0460981903a858eedd','166a1e32a9cb220ecbbfee5876be580850cae0efd0a861e8a6537a7e8cd5b1a2'],
   },
   {
     label: '归档保留状态', archived: true,
     lines: ['今夜在山间旅店。','登记房号。','他收起钥匙。','过了十分钟，门外响起脚步声。','门外传来两声敲击，随即安静下来。','我隔着门问了一声，是哪位。'],
-    hashes: ['22793d4ed5c97e31462689760e39dea49a37fe8fa1ab82e2e6b169963f4e6058','fb123d47664c3171b67a3e815595d77b28b8c672f991505510c97cfc234eb498'],
+    hashes: ['fee9512f67f75a6f1a92f08295792b738badcc03f03f5d1ee051054cb535ba15','cf1c2ed9a67c3a7bbe68810ec615295fe02fdaf46c91d172a9910b2cedb1526f'],
   },
 ];
 
@@ -121,5 +121,64 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
   } finally {
     reset();
     for (const fn of restore.reverse()) fn();
+  }
+}
+
+// 新分层走成品入口。无包装时读宿主实际拿到的对象，有包装时只看最后交给模拟网络的 JSON。
+export async function checkLayeredRequests({ctx, oai, reset, prepare, ai, user, api, history, src, pg, check, send}) {
+  const where = send ? '模拟发包' : '无网络包装';
+  const props = [[oai,'chat_completion_source'],[oai,'squash_system_messages'],[ctx,'streamingProcessor']]
+    .map(([obj,key])=>[obj,key,Object.getOwnPropertyDescriptor(obj,key)]);
+  const foreign = {type:'function',function:{name:'weather',parameters:{type:'object',properties:{}}}};
+  try {
+    Object.assign(oai,{chat_completion_source:pg.chat_completion_source,squash_system_messages:false});
+    for (const [type,mode] of [
+      ['normal','标准'],['normal','流式'],['normal','副本'],['normal','后改'],['normal','共用工具'],
+      ['normal','无玩家开场'],['swipe','标准'],['regenerate','标准'],['continue','尾部预填'],
+    ]) {
+      reset();
+      api.setConfig({mode:'full',toolBody:true,lightRoute:false});
+      const label=where+' '+type+' '+mode;
+      const stream=mode==='流式', opening=mode==='无玩家开场', prefill=mode==='尾部预填';
+      ctx.streamingProcessor=stream ? new WaitingStream() : null;
+      ctx.chat=[ai('售票处的灯亮了。')];
+      if (!opening) ctx.chat.push(user('我问下一班车几点开。'));
+      if (prefill) ctx.chat.push(ai('值班员指向'));
+      const rows=[src('charDescription','站台设定甲'), ...ctx.chat.map((m,i)=>history(i+1,m.mes,m.is_user?'user':'assistant'))];
+      const request=prepare(rows,{type,params:{...pg,stream,tools:mode==='共用工具'?[foreign]:[]}});
+      const before=JSON.stringify([ctx.chat,request.chat,foreign]);
+      if (mode==='副本' || mode==='后改') request.data.messages=structuredClone(request.data.messages);
+      if (mode==='后改') request.data.messages[0].content='站台设定乙';
+      const data=request.send(), report=api.snapshot().records[0];
+      check(report?.channel.layered===true && report.channel.path==='pending' &&
+        (send ? report.channel.sent===false : report.channel.compat===true),label+' 分层已交给正确的发送入口');
+      if (mode==='后改') check(report?.trusted===false,label+' 更新后的副本不借用旧的消息来源');
+      const actual=send ? await send(data) : JSON.parse(JSON.stringify(data));
+      const names=actual.tools?.map(t=>t.function?.name);
+      check(JSON.stringify(names)===JSON.stringify([...(mode==='共用工具'?['weather']:[]),'soliumbra_reply','context']) &&
+        actual.tool_choice==='required' && actual.stream===stream,label+' 保留插件和正文工具、必选策略与流式参数');
+      const ms=actual.messages, init=ms.find(m=>m.tool_call_id==='call_init_context_00'), tail=ms.at(-1);
+      const calls=ms.flatMap((m,i)=>m.tool_calls?.map(t=>[t,ms[i+1]])||[]);
+      check(calls.length>=2 && calls.every(([call,response])=>response?.role==='tool' && response.tool_call_id===call.id) &&
+        init?.content.includes(mode==='后改'?'站台设定乙':'站台设定甲') && tail?.tool_call_id==='call_sync_final',
+        label+' 初始资料和最终同步齐全，每个工具调用与回执配对');
+      const sync=tail?.tool_call_id==='call_sync_final' ? JSON.parse(tail.content) : null;
+      const past=calls.filter(([call])=>call.function.name==='soliumbra_reply')
+        .map(([call,reply])=>[JSON.parse(call.function.arguments).game_content,JSON.parse(reply.content).user_input]);
+      check(sync && (opening||prefill ? !Object.hasOwn(sync,'user_input') : sync.user_input===ctx.chat[1].mes) &&
+        JSON.stringify(past)===JSON.stringify([[ctx.chat[0].mes,prefill?ctx.chat[1].mes:''],...(prefill?[[ctx.chat[2].mes,'']]:[])]),
+        label+' 逐条还原历史，末尾没有玩家发言时不冒用旧输入');
+      check(JSON.stringify([ctx.chat,request.chat,foreign])===before,label+' 原聊天、提示来源和插件定义不变');
+    }
+    for (const type of ['quiet','impersonate']) {
+      reset();
+      const data=prepare([src('custom_last','合成后台任务')],{type,params:{...pg,stream:false,tools:[foreign]}}).send();
+      const actual=send ? await send(data) : data;
+      check(!api.snapshot().records.length && actual.tools.length===1 && actual.tools[0].function.name==='weather' &&
+        !actual.tool_choice && actual.messages[0].content==='合成后台任务',where+' '+type+' 与主对话隔离');
+    }
+  } finally {
+    reset();
+    for (const [obj,key,old] of props) if (old) Object.defineProperty(obj,key,old); else delete obj[key];
   }
 }

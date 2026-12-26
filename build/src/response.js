@@ -426,6 +426,33 @@ const HeminiResponse = (() => {
       possibleRefusal: notice || apologyOnly || explanationOnly || possibleRefusal };
   }
 
+  // 失败提示只参与当前楼的显示和诊断。不能因为太短、截断或疑似拒答丢掉真实剧情。
+  function serviceOnly(raw, input, pg=true) {
+    if (typeof raw!=='string' || raw.length>4096 || typeof input!=='string') return false;
+    const body=unframe(raw).replace(/<StatusPlaceHolderImpl\s*\/>$/i,'').trim();
+    if (!body || /<(?!\/?(?:clock|game|story_body|options)\b)[^>]+>|!\[|```/i.test(body)) return false;
+    if (!/^(?:<|【|[*_#]|blockReason:|抱歉|很抱歉|我|对不起|无法|sorry|i[ '’])/i.test(body) && !mayRefuse(body)) return false;
+    const result=inspect(raw,{pg});
+    if (result.bodyPresent || result.malformed.length || result.variableBlock ||
+        !(result.apologyOnly || result.pgNotice || result.explanationOnly)) return false;
+    // “抱歉，我不能继续。”也可能是角色台词。仅移走整段的服务答复。
+    if (!result.pgNotice && !result.apologyOnly && !/(请求|内容|文本|生成|创作|撰写|写作|续写|描写|政策|提示词|语言模型|人工智能|\b(?:request|content|prompt|write|generate|comply|assist|guidelines|polic(?:y|ies)|role.?play|story|scene)\b)/i.test(body)) return false;
+    return !quoted(input,raw) && !quoted(input,body.replace(/<[^>]*>/g,'').trim());
+  }
+  function protectedReply(m) {
+    const x=m?.extra;
+    return !!(m?.tool_calls || m?.tool_call_id || m?.function_call || m?.signature || m?.thoughtSignature ||
+      m?.thought_signature || m?.extra_content || m?.reasoning_details || m?.images || m?.attachments ||
+      x?.tool_calls || x?.tool_invocations?.length || x?.media?.length || x?.files?.length ||
+      (x && (Object.getOwnPropertyDescriptor(x,'image')?.value || Object.getOwnPropertyDescriptor(x,'file')?.value)) ||
+      x?.signature || x?.thoughtSignature || x?.thought_signature);
+  }
+  function failedHistory(chat,i) {
+    const m=chat[i], prev=chat[i-1];
+    return !!(m && !m.is_user && !m.is_system && prev?.is_user && !protectedReply(m) &&
+      serviceOnly(m.mes,prev.mes));
+  }
+
   function read(o, message, expected, rendered = false) {
     if (typeof message?.mes !== 'string' || message.is_user) return;
     Object.assign(o, inspect(message.mes, expected), { received: true, storedChars: message.mes.length });
@@ -490,5 +517,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, finishReason, mayRefuse, inspect, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
+  return { labels, outcome, evidence, finishReason, mayRefuse, inspect, serviceOnly, protectedReply, failedHistory, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
 })();

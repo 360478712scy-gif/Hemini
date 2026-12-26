@@ -6,7 +6,7 @@ const boxOf = keys => () => { const r = keys.map(itemAt).filter(Boolean).map(x =
 const optBox = () => detailEl.querySelector('.opts');
 // 选项连同底下的样稿一起圈进来，换了哪一种一眼就能看到
 const bothBox = () => { const a = optBox()?.getBoundingClientRect(), b = sideEl.getBoundingClientRect(); return a && b.width ? { left: a.left - 8, top: a.top, right: a.right + 8, bottom: b.bottom - 14 } : null; };
-const linkedUp = () => /已接上/.test(rowBox.get('semantic')?.html || '');
+const linkedUp = () => !!externalProtocol?.retrievalState?.().embed;
 // want：看到哪个动作算做完；done：不看动作，看现在的状态
 const TOUR = [
   { id: 'hello' },
@@ -39,6 +39,7 @@ function goStep(i, dir = 1) {
   if (tour.i >= 0 && tour.i !== i) heminiSound.play('page');
   tour.i = i; tour.copied = false; ui.step = i; tourSave(i === TOUR.length - 1 ? 99 : i); if (s.room) { ui.find = false; ui.tab = s.room; const g = s.key && rowsOf(PAGES[s.room](isLocked())).find(x => x.keys.includes(s.key)); if (g?.fold) ui.folds.add(g.fold); if (s.key) ui.at[s.room] = s.key; } else if (s.id !== 'find') ui.find = false;
   tour.was = !!s.done?.(); tour.done = tour.was; ui.side = narrowNow() && !!s.sheet; render(); const seen = s.at?.(); if (s.at && !(seen && (seen.getBoundingClientRect ? seen.getBoundingClientRect().width : seen.right - seen.left))) return goStep(i + dir, dir); { const e = s.at?.(); if (e?.scrollIntoView) e.scrollIntoView({ block: W.innerHeight <= 480 && e.offsetHeight < 90 ? 'center' : 'nearest' }); } renderTour(true); trackTour();
+  if (s.id === 'vector') heminiVectorOffer.mark();
   if (s.keys) itemAt(s.key)?.querySelector('.item-b')?.focus({ preventScroll: true }); else footEl.querySelector('.b-go')?.focus({ preventScroll: true });
 }
 function stopTour(keep = true) { const s = stepNow(); ui.side = false; if (!keep || s?.id === 'bye') tourSave(99); tour.i = -1; ui.step = -1; ui.find = false; if (tour.raf) W.cancelAnimationFrame(tour.raf); tour.raf = 0; tour.box = null; spotEl.hidden = ringEl.hidden = tapEl.hidden = true; leadEl.removeAttribute('data-on'); footEl.hidden = true; footEl.innerHTML = ''; render(); }

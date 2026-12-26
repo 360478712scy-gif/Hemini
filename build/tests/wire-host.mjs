@@ -84,6 +84,12 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       await page.waitForTimeout(230);
       const m=await snapshot(), r=(await inspect()).records[0];
       assert.equal(packets.length,n+1);
+      if (kind==='full') {
+        const pkt=packets[n].body;
+        assert.equal(pkt.tool_choice,'required');
+        assert.deepEqual(pkt.tools.map(t=>t.function.name),['soliumbra_reply','context']);
+        assert.equal(pkt.toolConfig,undefined);
+      }
       if (kind!=='error') assert.equal(m.mes,body,kind);
       if (['full','filter','syntax'].includes(kind)) {
         assert.equal(await next.count(),0);

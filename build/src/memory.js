@@ -4,6 +4,7 @@ const HeminiMemory = (() => {
   const { cost } = AstraContext;
   const index = new WeakMap();
   const text = v => typeof v.summary === 'string' ? v.summary.trim() : '';
+  const documentText = v => v.events?.length ? HeminiFacts.describe(v) : text(v);
   const line = v => '[第 ' + v.from + '～' + v.to + ' 楼] ' + text(v);
   const limits = {
     auto: { share: 0.14, core: 3072, recall: 2560, recent: 8, step: 12 },
@@ -30,8 +31,9 @@ const HeminiMemory = (() => {
   }
   function indexed(v) {
     let doc = index.get(v);
-    if (!doc || doc.source !== v.summary) {
-      doc = { source: v.summary, terms: terms(text(v).slice(0, 8000)) };
+    const source = documentText(v);
+    if (!doc || doc.source !== source) {
+      doc = { source, terms: terms(source.slice(0, 12000)) };
       index.set(v, doc);
     }
     return doc.terms;
@@ -120,17 +122,19 @@ const HeminiMemory = (() => {
     const budget = Math.max(0, Math.min(available, limits.recall));
     const stats = { total: plan.count, resident: plan.kept.length, pinned: plan.pinned || 0,
       recalled: [], overflow: !!plan.overflow, budget, used: 0, matches: 0 };
-    if (!plan.pool.length || !budget) return { stats };
-    const sorted = search(plan.pool, queryFor(input, recent));
+    if (!budget || !plan.pool.length && !plan.evidence) return { stats };
+    const query = queryFor(input,recent);
+    const sorted = search(plan.pool, query);
     if (ranked?.size) {
       const byNumber = new Map(sorted.map(row => [row.number, row]));
       for (const item of plan.pool) {
         const pick = ranked.get('v/' + item.number);
-        if (!pick || pick.stamp !== heminiStamp(text(item.vol).slice(0, 1400))) continue;
+        if (!pick || pick.stamp !== heminiStamp(documentText(item.vol).slice(0, 1400))) continue;
         const hit = byNumber.get(item.number);
         if (hit?.explicit) continue;
-        if (hit) { hit.score += pick.bonus; hit.reason = pick.reason; }
-        else sorted.push({ ...item, score: pick.bonus, reason: pick.reason });
+        const attrs = { reason:pick.reason,semantic:true,locations:pick.locations };
+        if (hit) Object.assign(hit,attrs,{score:hit.score+pick.bonus});
+        else sorted.push({ ...item, score: pick.bonus,...attrs });
       }
       sorted.sort((a,b) => b.score - a.score || b.number - a.number);
     }
@@ -138,6 +142,14 @@ const HeminiMemory = (() => {
     const head = '<archived_volumes>\n', foot = '\n</archived_volumes>';
     let remaining = budget - cost(head + foot);
     stats.matches = sorted.length;
+    // 原句与分卷合用原有配额。达到额度时给玩家点名的卷留位置。
+    const first = sorted[0], reserve = first?.explicit && first.size <= remaining ? first.size : 0;
+    const evidence = plan.evidence?.(query,String(input || '').slice(-512),sorted,
+      Math.min(800,Math.floor(budget * (sorted.length ? .5 : .8)),remaining-reserve),plan.xml || '',existing);
+    if (evidence) {
+      stats.floors = evidence.floors;
+      remaining -= cost(evidence.text) + 1;
+    }
     for (const item of sorted) {
       if (selected.length === 8) break;
       const content = text(item.vol);
@@ -145,12 +157,15 @@ const HeminiMemory = (() => {
       selected.push(item);
       seen.add(content); remaining -= item.size;
     }
-    if (!selected.length) return { stats };
+    if (!selected.length && !evidence) return { stats };
     selected.sort((a, b) => a.number - b.number);
-    const content = head + selected.map(row => line(row.vol)).join('\n') + foot;
+    const body = selected.map(row => line(row.vol));
+    if (evidence) body.push(evidence.text);
+    const content = head + body.join('\n') + foot;
+    if (cost(content) > budget) return { stats };
     stats.used = cost(content);
     stats.recalled = selected.map(({ number, vol, reason }) => ({ number, from: vol.from, to: vol.to, reason }));
     return { content, stats };
   }
-  return { stage, recall, search, line, limitsFor, queryFor };
+  return { stage, recall, search, documentText, line, limitsFor, queryFor };
 })();
