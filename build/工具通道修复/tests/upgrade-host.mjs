@@ -16,6 +16,8 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   const initial = read(file);
   const from = process.env.HEMINI_UPGRADE_FROM;
   assert.deepEqual(await state(), [from,false,false,false]);
+  assert.equal(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.temp_openai),
+    initial.temperature, '升级前酒馆实时温度应和用例中写入的预设温度一致');
   assert.deepEqual(seen, [], '升级前不应提前查询清单或下载预设');
   const updated = await page.evaluate(async () => {
     const updater = window.__heminiPanelRuntime.getUpdater();

@@ -34,6 +34,7 @@ if (process.env.HEMINI_CARD_TEST) {
 }
 settings.username = '小舟';
 settings.oai_settings = { ...settings.oai_settings, ...preset,
+  temp_openai: preset.temperature, top_p_openai: preset.top_p,
   preset_settings_openai: 'Hemini-Test', chat_completion_source: 'openai', openai_model: 'gpt-4o-mini',
   stream_openai: false, openai_max_context: 64000, openai_max_tokens: 4096 };
 fs.writeFileSync(path.join(data, 'settings.json'), JSON.stringify(settings));

@@ -14,13 +14,13 @@ dialog.mall.day {
   --wall: linear-gradient(180deg, #fffaf0 0, #eef3f6 30%, #dfe8ee 100%); --side: linear-gradient(180deg, #f2f5f7, #d3dee6); --board: linear-gradient(0deg, #ffffff 0, #e4ecf1 70%, #d8e3ea);
 }
 dialog.mall::after { display: none; } dialog.mall[open] { animation: none; } dialog.mall::backdrop { background: none; }
-/* 触屏用同色底层承接合成帧，减少动态效果时不加动画。 */
+/* 用同色底层承接合成帧，减少动态效果时不加动画。 */
 dialog.mall[data-fade] { will-change: opacity; }
 dialog.mall[data-fade]::backdrop { background: #12181b; animation: ml-floor .26s ease-out both; }
 dialog.mall.day[data-fade]::backdrop { background: #dfe8ee; }
 dialog.mall[data-fade][data-shut]::backdrop { animation: ml-floor-out .22s ease-in both; }
 @keyframes ml-floor { from { opacity: 0; } }
-@keyframes ml-floor-out { to { opacity: 0; } }
+@keyframes ml-floor-out { from { opacity: var(--ml-floor-start, 1); } to { opacity: 0; } }
 .mall .glyph { width: 1.1em; height: 1.1em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; } .mall img { display: block; width: 100%; height: 100%; object-fit: cover; user-select: none; -webkit-user-drag: none; } .mall ol, .mall ul { margin: 0; padding: 0; list-style: none; background: none; }
 :where(.mall) h5 { margin: 0; } .mall .dim { font-size: 14px; line-height: 1.7; color: var(--ink3); }
 .street { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0; } .street[data-on] { opacity: 1; }

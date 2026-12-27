@@ -52,7 +52,6 @@ const heminiShop = (() => {
     data = restore(); readChoice(); readSavedTheme(); const back = seatNow(), host = D.createElement('div'); host.id = 'hemini-shop-host'; const root = dressUp(host), day = host.classList.contains('light-ink');
     const dlg = D.createElement('dialog'); dlg.className = 'mall' + (day ? ' day' : ''); dlg.setAttribute('aria-label', '创意工坊'); dlg.tabIndex = -1; dlg.innerHTML = FRAME();
     const ask = D.createElement('dialog'); ask.className = 'confirm-dlg'; ask.setAttribute('aria-label', '确认操作'); const note = D.createElement('div'); note.className = 'hm-toast'; note.setAttribute('role', 'status'); note.hidden = true; try { note.setAttribute('popover', 'manual'); } catch { }
-    const finger = !!W.matchMedia?.('(pointer: coarse)')?.matches;
     const viewer = gallery.viewer(dlg), file = D.createElement('input'); file.type = 'file'; file.hidden = true; root.append(dlg, ask, note, file); heminiLayer().append(host);
     const $ = s => dlg.querySelector(s), page = $('.page'), homeBox = $('[data-home]'), restBox = $('[data-rest]'), rail = $('.rail'), seek = $('.seek-in'), hint = $('.hint'), calm = () => heminiFx.calm(), hover = W.matchMedia?.('(hover: hover)').matches;
     ui = { v: Object.hasOwn(PAGE, to.v || '') && to.v !== 'write' && to.v !== 'work' ? to.v : 'home', root: to.root || 'home', cat: 0, kind: '', order: 'votes', term: '', id: '', maker: '', side: 'after', draft: null, slide: {}, spin: 0, trail: [], many: BATCH, open: new Map(), folds: new Set(), host };
@@ -549,20 +548,20 @@ const heminiShop = (() => {
       catch (e) { if (first) console.warn('[Hemini 工坊] 无法读取本机作品：' + (e.message || e)); first = false; } finally { if (!gone) watching = setTimeout(peek, 4000); }
     }
 
-    // ── 开和关 ── 从你点的那颗按钮张开一个圆，圆里就是这家店；关掉时原路收回去
-    let from = null; const span = p => Math.hypot(Math.max(p.x, W.innerWidth - p.x), Math.max(p.y, W.innerHeight - p.y)) + 20, hole = (r, p) => ({ clipPath: 'circle(' + r + 'px at ' + p.x + 'px ' + p.y + 'px)' });
+    // 窗口和同色底层一起淡入淡出。只给独立光圈做缩放，避免整窗逐帧裁切时闪回聊天页。
+    const tap = tapNow(), from = tap ? { x: tap.x, y: tap.y } : null;
     function close(e) {
       if (gone) return; keepDraft(); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, r = [...body.querySelectorAll('.good .box,.hold .box,.aisle,.board,.sheet,.buy,.spin .box,.pod .box')].map(b => b.getBoundingClientRect()).filter(q => q.width > 20 && q.top < W.innerHeight - 10 && q.bottom > 80 && q.left < W.innerWidth && q.right > 0).slice(0, 26); heminiSound.play('close'); heminiFx.shatter(r, host, e?.clientX || e?.clientY ? { x: e.clientX, y: e.clientY } : p); gone = true; unhook(); if (calm()) return end();
-      // 圆一开始收，后面的聊天就亮回来，键盘也交还：先改名，浮城主题看见就动手
+      // 淡入期间立刻关窗，底层也从当前亮度开始退出。
+      const opacity = W.getComputedStyle(dlg).opacity;
+      dlg.style.setProperty('--ml-floor-start', W.getComputedStyle(dlg, '::backdrop').opacity || opacity);
       releaseFlight(); ui.leaving = true; host.id = 'hemini-shop-host-out'; free(); street.leave(); dlg.style.pointerEvents = 'none'; dlg.setAttribute('data-shut', '');
-      const exit = finger
-        ? dlg.animate([{ opacity: W.getComputedStyle(dlg).opacity }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'both' })
-        : dlg.animate([hole(span(p), p), hole(0, p)], { duration: 420, easing: 'cubic-bezier(.5,0,.3,1)', fill: 'both' });
+      const exit = dlg.animate([{ opacity }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'both' });
       exit.finished.then(end, end);
     }
     let freed = false, ended = false; function free() { if (freed) return; freed = true; lower(); sitBack(back); }
     function end() { if (ended) return; ended = gone = true; releaseFlight(); free(); unhook(); clearTimeout(timer); clearTimeout(at); clearTimeout(watching); size.disconnect(); far.disconnect(); viewer.stop(); coach?.stop(); ring?.stop(); turn?.stop(); street.end(); heminiForm.stop(); try { ask.open && ask.close(); dlg.open && dlg.close(); } catch { } host.remove(); ui = null; }
-    ui.end = end; const tap = tapNow(); from = tap ? { x: tap.x, y: tap.y } : null; if (!calm()) { dlg.setAttribute('data-open', ''); if (finger) dlg.setAttribute('data-fade', ''); } if (lite) ease(); draw();
+    ui.end = end; if (!calm()) { dlg.setAttribute('data-open', ''); dlg.setAttribute('data-fade', ''); } if (lite) ease(); draw();
     // 只让进门时就摆好的展台和货架依次亮起。网络清单稍后才到时，作品直接接替加载画面。
     if (ring && dlg.hasAttribute('data-open')) dlg.setAttribute('data-staged', '');
     const lower = heminiForm.raise(dlg); dlg.focus({ preventScroll: true }); street.size(); gaze(true); measure();
@@ -587,12 +586,9 @@ const heminiShop = (() => {
     else if (!data.adultAsked) wait(visibilityChoice, calm() ? 50 : 760);
     else invite();
     stockUp(); peek(); heminiSound.play('open'); if (calm()) return;
-    street.enter(); ring?.unfold(); wait(() => pulse(1100), 120); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, R = span(p), o = { duration: 760, easing: 'cubic-bezier(.45,0,.12,1)' };
-    if (finger) dlg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
-    else dlg.animate([hole(0, p), hole(R, p)], o);
-    // 圆边的光：小小一张放大了用，省显存。裁切是逐帧算的，所以光圈也带一个不能提前算好的属性，两边才会一帧不差
-    const gate = D.createElement('i'); gate.className = 'gate'; gate.style.cssText = 'left:' + (p.x - 320) + 'px;top:' + (p.y - 320) + 'px'; dlg.append(gate); const shut = () => gate.remove(); const halo = [{ transform: 'scale(0)', opacity: 1 }, { transform: 'scale(' + (R / 320).toFixed(4) + ')', opacity: finger ? 0 : .55 }];
-    if (!finger) { halo[0].outlineOffset = '0px'; halo[1].outlineOffset = '1px'; }
+    street.enter(); ring?.unfold(); wait(() => pulse(1100), 120); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, R = Math.hypot(Math.max(p.x, W.innerWidth - p.x), Math.max(p.y, W.innerHeight - p.y)) + 20, o = { duration: 760, easing: 'cubic-bezier(.45,0,.12,1)' };
+    dlg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
+    const gate = D.createElement('i'); gate.className = 'gate'; gate.style.cssText = 'left:' + (p.x - 320) + 'px;top:' + (p.y - 320) + 'px'; dlg.append(gate); const shut = () => gate.remove(); const halo = [{ transform: 'scale(0)', opacity: 1 }, { transform: 'scale(' + (R / 320).toFixed(4) + ')', opacity: 0 }];
     gate.animate(halo, { ...o, fill: 'both' }).finished.then(shut, shut); wait(() => { dlg.removeAttribute('data-open'); dlg.removeAttribute('data-staged'); }, 1500);
     // 下面的内容等开门的动画走完、浏览器闲下来再摆；玩家先往下滚了就马上摆
     const more = () => { if (gone || !part) return; part = false; page.removeEventListener('scroll', more); if (ui.v === 'home') draw(); }; page.addEventListener('scroll', more, { passive: true, once: true }); wait(() => { W.requestIdleCallback ? W.requestIdleCallback(more, { timeout: 600 }) : more(); }, 1000);

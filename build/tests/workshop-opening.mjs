@@ -4,7 +4,20 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
+// 只看标题和货架的透明度，无法发现整个窗口被裁掉、同色底层缺失。
+export function verifyCover(samples) {
+  let last = 0;
+  for (const {ms, clip, panel, background} of samples) {
+    assert.equal(clip, 'none', ms + 'ms 出现整窗裁切');
+    assert(background && !['transparent','rgba(0, 0, 0, 0)'].includes(background), ms + 'ms 工坊底层透明');
+    assert(panel >= last - .01, ms + 'ms 窗口淡入中途反向');
+    last = panel;
+  }
+  assert(last >= .99 && samples.at(-1).floor >= .99, '工坊及其底层未完全显示');
+}
+
 export function verifyOpening(samples) {
+  verifyCover(samples);
   for (const [key, label] of [['title','作品标题'],['all','分类栏'],['card','作品封面'],['lamp','货架灯']]) {
     let peak = 0;
     for (const row of samples) {
@@ -23,6 +36,7 @@ export async function checkOpening(page) {
     const start = performance.now(), frames = [];
     document.querySelector('#hemini-nav-shop').click();
     const root = document.querySelector('#hemini-shop-host').shadowRoot;
+    const dialog = root.querySelector('dialog.mall');
     const opacity = selector => {
       const el = root.querySelector(selector);
       return el && [selector, Math.round(100 * Number(getComputedStyle(el).opacity))];
@@ -30,7 +44,10 @@ export async function checkOpening(page) {
     return new Promise(resolve => {
       function frame() {
         const ms = Math.round(performance.now() - start);
-        frames.push({ ms, title: opacity('.h-say h2'), all: opacity('.aisle'), card: opacity('.g-box'), lamp: opacity('.case .c-b') });
+        const panel = getComputedStyle(dialog), floor = getComputedStyle(dialog, '::backdrop');
+        frames.push({ ms, clip: panel.clipPath, panel: Number(panel.opacity),
+          floor: Number(floor.opacity), background: floor.backgroundColor,
+          title: opacity('.h-say h2'), all: opacity('.aisle'), card: opacity('.g-box'), lamp: opacity('.case .c-b') });
         if (ms < 2000) requestAnimationFrame(frame);
         else resolve(frames);
       }
