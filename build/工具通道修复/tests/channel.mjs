@@ -434,6 +434,17 @@ assert.equal(partial.last.text,'截断');assert(partial.turn.result.failed);
   const part=reply.slice(0,-2);
   assert.equal((await run([frame([call(part)],duplicate),frame([call(reply)],duplicate)],opts)).last.text,duplicate+'</think>\n'+expected);
   assert((await run([frame([call(part)],duplicate)],opts)).last.text.includes(duplicate));
+  const plan='<think>1. 核对 scene_brief 和 reply_text。</think>';
+  assert.equal((await run([frame([call(reply)],plan)],opts)).last.text,plan+'\n'+expected);
+  for (const block of ['<think>scene_brief 里引用 \x60<think>\x60 标签。</think>',
+    '<think>\n1. 核对\n2. '+ '资料'.repeat(160)+'</think>']) {
+    assert.equal((await run([frame([call(reply)],block)],opts)).last.text,block+'\n'+expected);
+  }
+  const demo='<think>reply_text 格式：<gal_inface>示例</gal_inface></think>';
+  const live='<gal_inface>列车到站。</gal_inface>';
+  const visible=(await run([frame([call(JSON.stringify({reply_text:live}))],demo)],opts)).last.text;
+  assert.equal(visible.match(/<gal_inface>(.*?)<\/gal_inface>/g).join(''),live);
+  assert.ok(visible.includes('示例'));
   for (const prefix of ['序言','<think>成对</think>','<UpdateVariable>变量</UpdateVariable>','<clock>晨</clock>','<div>卡片</div>']) {
     assert.equal((await run([frame([call(reply)],prefix)],opts)).last.text,prefix+'\n'+story);
   }

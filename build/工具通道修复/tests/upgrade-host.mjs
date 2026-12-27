@@ -59,7 +59,18 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   assert(gone(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)), '当前设置里还有撤掉的规则');
   for (const rules of [saved.extensions.regex_scripts,await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)]) {
     assert.equal(rules.filter(r=>r.id.endsWith('01a5b7d2e028')).length,1,'升级后重复格式清理必须生效且只有一份');
-    assert.deepEqual(rules.slice(0, 2).map(r => r.id.slice(-3)), ['029', '028'], '场记隐藏、格式清理应先于思考和状态栏美化');
+    // 场记、五栏和重复格式清理都要先于思考与状态栏美化，GAL 行也要赶在美化前处理。
+    const expectedOrder = ['029','035','036','028','001','030','031','032','033','034','013'];
+    assert.deepEqual(rules.slice(0, expectedOrder.length).map(r => r.id.slice(-3)), expectedOrder, '升级后前置规则的执行顺序不正确');
+    const bundled = new Set(target.extensions.regex_scripts.map(r => r.id));
+    assert.deepEqual(rules.filter(r => bundled.has(r.id)).map(r => r.id), [...bundled], '升级应完整保留正式包的内置规则和顺序');
+    for (const tag of ['029','035','036','030','031','032','033','034']) {
+      const rule = rules.find(r => r.id.endsWith('01a5b7d2e' + tag));
+      const shipped = target.extensions.regex_scripts.find(r => r.id === rule?.id);
+      assert(rule && shipped && rule.markdownOnly && !rule.promptOnly && !rule.disabled, tag + ' 应只处理界面显示');
+      assert.equal(rule.findRegex, shipped.findRegex, tag + ' 仍使用旧版匹配规则');
+      assert.equal(rule.replaceString, shipped.replaceString, tag + ' 仍使用旧版替换规则');
+    }
     const notes = rules.filter(r => r.id.endsWith('01a5b7d2e029'));
     assert.equal(notes.length, 1, '升级后场记显示规则应只有一份');
     assert(!notes[0].disabled && notes[0].markdownOnly && !notes[0].promptOnly, '默认只在显示时隐藏场记');

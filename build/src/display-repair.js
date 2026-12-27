@@ -74,6 +74,43 @@ const HeminiDisplay = (() => {
   const planPattern = new RegExp(String.raw`${planSample}${planText}{0,8192}?${planEnd}\s*(?=<think(?:ing)?>\s*【局势】)`, 'i');
   // 流式还没写到第二段时，仅暂缓显示已确认的引号示例。首个真实闭合之后的正文照常显示。
   const planPartial = new RegExp(String.raw`${planSample}${planText}{0,8192}?(?:${planEnd}\s*(?:<t?h?i?n?k?>?\s*【?局?势?)?)?$`, 'i');
+  // 仅处理回复开头的格式清单。五个栏名连写是格式样例，不能当作五行数据。
+  // 正文必须另有边界。遇到正常五栏、卡片页面、嵌套思考或已截断的正文，不跨过去。
+  const beforeEnd = String.raw`(?:(?!<\/?think(?:ing)?\b|<(?:script|style|pre|code|template|details|iframe|html|textarea)\b|\x60{3})[\s\S])`;
+  const slateLegend = String.raw`【局势】[ \t、,，]*【因果】[ \t、,，]*【黑箱】[ \t、,，]*【活人】[ \t、,，]*【镜头】`;
+  const planLead = String.raw`^\s*(?:【reply】\s*)?<think(?:ing)?>`;
+  const planList = String.raw`(?:\r?\n[ \t]*(?:1[.、)]|\*\*1[.、)])|<UpdateVariable\s*>|\x60(?:reply_text|hemini_reply)\x60)`;
+  const bodyStart = String.raw`(?=<(?:game|content|maintext|story_body|now_plot|clock|gal_inface|say)\b[^>]*>\s*\S)`;
+  // 模型有时在工具前另发一个完整思考块。只在下一块是独立、完整的公开五栏时合并显示。
+  const slateNames = ['局势','因果','黑箱','活人','镜头'];
+  const rowPrefix = String.raw`[ \t]*(?:[-+*][ \t]+)?(?:\*\*)?`;
+  const fiveRows = slateNames.map(k => rowPrefix + '【'+k+'】' +
+    String.raw`(?:\*\*)?[ \t]*([^<>\r\n \t][^<>\r\n]*)`).join(String.raw`\r?\n`);
+  const nextRows = String.raw`(?=<think(?:ing)?>\s*` + fiveRows + String.raw`\s*` + planEnd + ')';
+  // 两块严格相连且第二块完整时，第一块可能引用代码围栏。不得越过任何思考边界。
+  const standalone = String.raw`(?:\x60<\/?think(?:ing)?>\x60|(?!<\/?think(?:ing)?\b|\x60<\/?think(?:ing)?>\x60)[\s\S])`;
+  // 同楼续写只在四项场记和完整点评后识别紧贴的第二份五栏。保留后续正文与角色卡变量。
+  // 只跳过结构完整的变量块或纯选项组。捕获原文供两端显示规则原样放回。
+  const sceneGap = String.raw`((?:\s*(?:<UpdateVariable\s*>(?:(?!<\/?UpdateVariable\b)[\s\S])*<\/UpdateVariable\s*>|<options\s*>(?:\s*<option\s*>[^<>]*<\/option\s*>)+\s*<\/options\s*>))+)?`;
+  const continuation = new RegExp('^'+sceneGap+String.raw`\s*(?:<think(?:ing)?>`+standalone+'*?'+planEnd+
+    String.raw`\s*)?<think(?:ing)?>\s*`+fiveRows+String.raw`\s*`+planEnd+String.raw`\s*`+bodyStart, 'i');
+  // 个别接口把无标签的格式检查和正文工具一起返回。限定在楼首两项清单、三类行内示例和紧随的五栏。
+  // 独立代码块、真正的正文与卡片标签不越过。只影响聊天显示，原文仍可编辑。
+  const bareCheck = String.raw`^(?=[^<\x60\r\n]{1,64}\r?\n1[.、)])` +
+    String.raw`(?=[\s\S]{1,4096}?\n2[.、)])(?=[\s\S]{1,4096}?\x60<game>)(?=[\s\S]{1,4096}?\x60<UpdateVariable>)(?=[\s\S]{1,4096}?\x60<comment>)` +
+    String.raw`(?:[^\x60<]|\x60[^\r\n\x60]+\x60|<(?:clock|options)>(?![^<]*<\/(?:clock|options)>))*?` + nextRows;
+  const planOnly = new RegExp(bareCheck + '|' + planLead + '(?:' + standalone + '*?' + planEnd + String.raw`\s*` + nextRows +
+    '|(?=' + beforeEnd + '*?' + planList + ')' +
+    '(?!' + beforeEnd + String.raw`*?\n` + rowPrefix + String.raw`【局势】(?:\*\*)?[ \t]*(?![ \t、,，]|【因果】)\S)` +
+    beforeEnd + '*?' + slateLegend + beforeEnd + '*?' + planEnd + String.raw`\s*` + bodyStart + ')', 'i');
+  // 旧楼可能在清单中间用 Markdown 列出五条。只取连续五个有值的栏位，绝不越过思考块。
+  const rowBlock = new RegExp(planLead + '(?:' + beforeEnd + String.raw`*?\r?\n)?` + fiveRows +
+    '(?:' + String.raw`\r?\n` + beforeEnd + '*?)?' + planEnd + String.raw`(?=\s*<(?:(?:game|clock|content|story_body|maintext|now_plot|gal_inface|say)\b))`, 'i');
+  const rowView = '<think>\n'+slateNames.map((k,i)=>'【'+k+'】$'+(i+1)).join('\n')+'\n</think>';
+  function displaySlate(text) {
+    if (!text.includes('【局势】')) return text;
+    return text.replace(planOnly,'').replace(rowBlock,rowView);
+  }
   const owned = new WeakSet();
   const clock = /^<clock>[ \t]*[^|｜<>\n]{1,128}(?:[|｜][^|｜<>\n]{1,128}){3}[ \t]*$/i;
   const head = /^(\s*(?:【reply】\s*)?)<(think|thinking)>/i;
@@ -434,7 +471,7 @@ const HeminiDisplay = (() => {
     const token = /\x60{3}[\s\S]*?(?:\x60{3}|$)|~{3}[\s\S]*?(?:~{3}|$)|\x60[^\x60\r\n]*\x60|<!--[\s\S]*?(?:-->|$)|<(details|pre|code|script|style|textarea|iframe|template|html)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|(<summary\s*>|(?:^|(?<=\n))[-*+#\d.)、> \t]*【(?:时空|高密度))/gi;
     const row = /[-*+#\d.)、>\s]*【(高密度剧本场记状态卡|时空与在场|本轮事件链|当前状态快照|定格与伏笔)】[^\r\n<]*/y;
     const block = /[^<]*<\/summary\s*>/iy;
-    const comment = /\s*<comment\s*>/iy;
+    const comment = new RegExp(sceneGap + String.raw`\s*<comment\s*>`, 'iy');
     let out = '', from = 0, m;
     while ((m = token.exec(text))) {
       if (!m[2]) continue;
@@ -470,13 +507,22 @@ const HeminiDisplay = (() => {
         }
       }
       comment.lastIndex = p;
-      if (comment.test(text)) {
+      const note = comment.exec(text);
+      let keep = note?.[1] || '';
+      if (note) {
         const tail = text.slice(comment.lastIndex);
-        const pair = /^[^<]*<\/comment\s*>/i.exec(tail);
-        if (!pair && streaming && /^[^<]*(?:<\/?[a-z_]*)?$/i.test(tail)) return out + text.slice(from,m.index);
+        const pair = /^(?:[^<\x60]|\x60[^\x60\r\n]*\x60)*<\/comment\s*>/i.exec(tail);
+        if (!pair && streaming && /^(?:[^<\x60]|\x60[^\x60\r\n]*\x60)*(?:\x60[^\x60\r\n]*|<\/?[a-z_]*)?$/i.test(tail)) return out + text.slice(from,m.index) + keep;
         p = comment.lastIndex + (pair ? pair[0].length : /^(?:[ \t]*\r?\n)?[^\r\n<]*/.exec(tail)[0].length);
+        if (pair) {
+          const repeated = continuation.exec(text.slice(p));
+          if (repeated) {
+            keep += repeated[1] || '';
+            p += repeated[0].length;
+          }
+        }
       }
-      out += text.slice(from, m.index);
+      out += text.slice(from, m.index) + keep;
       from = token.lastIndex = p;
     }
     return from ? out + text.slice(from) : text;
@@ -494,7 +540,14 @@ const HeminiDisplay = (() => {
       W[key] = slot = bridge;
     }
     function display(raw, meta = {}) {
-      const text = repairDisplay(raw, meta);
+      let text = raw;
+      if (!runtimeDisposed && !meta.isUser && !meta.isSystem && !meta.isReasoning &&
+          typeof raw==='string' && raw.includes('【局势】') && (head.test(raw) || raw.includes('\x60<game>'))) {
+        const live=adapter.getST(), msg=live?.chat?.[Number(meta.messageId)];
+        if (msg && !msg.is_user && !msg.is_system && msg.extra?.type!=='narrator' &&
+            !ownTags(live)('think')) text=displaySlate(raw);
+      }
+      text = repairDisplay(text, meta);
       if (runtimeDisposed || meta.isUser || meta.isSystem || meta.isReasoning ||
           typeof text !== 'string' || !text.includes('【')) return text;
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id];
@@ -586,5 +639,5 @@ const HeminiDisplay = (() => {
   }
   // 选项面板读的是原文，也要照同样的写法认
   const view = raw => { try { return tidy(raw, ownTags(adapter.getST())); } catch { return raw; } };
-  return { repair, boundaries, install, tidy, view, planPattern, slateBlock };
+  return { repair, boundaries, install, tidy, view, planPattern, planOnly, rowBlock, rowView, slateBlock, continuation, sceneGap };
 })();

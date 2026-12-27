@@ -15,7 +15,7 @@ const heminiChatCss = (() => {
   const compact = /* @compact-choice */"", choices = new Set(['003', '018'].map(rxOf));
   const YIELD = [
     ['options?', ['003', '018']], ['say', ['025', '026']], ['clock', ['016']],
-    ['mind(?:_log|_veil)?', ['009', '010', '011', '017']], ['think(?:ing)?', ['005', '006', '015']],
+    ['mind(?:_log|_veil)?', ['009', '010', '011', '017']], ['think(?:ing)?', ['005', '006', '015', '035', '036']],
     ['lang_draft', ['021', '022', '023', '024']],
   ].map(([tag, ids]) => ({
     tag: tag.split('(')[0], re: new RegExp('<[^>]{0,12}\\b' + tag + '(?![\\w-])', 'i'), rx: ids.map(rxOf),

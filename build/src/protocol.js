@@ -1112,6 +1112,7 @@ const protocolEngine = (() => {
   function onMessage(id, type, rendered) {
     const t = active();
     if (!t || !Number.isInteger(id) || id <= t.floor || (type && kind(type) !== t.type &&
+        !(type === 'appendFinal' && t.report.channel?.restored) &&
         !(t.type === 'continue' && ['append', 'appendFinal'].includes(type)) && !(type === 'normal' && ['swipe', 'regenerate'].includes(t.type)))) return;
     const ctx = ctxNow(), chat = ctx.chat, m = chat[id];
     // 酒馆助手重绘变量面板时只传楼号，不能把原楼的重绘认作新的收件。
@@ -1147,6 +1148,17 @@ const protocolEngine = (() => {
     t.result.ended = true;
     if (t.ticket === tick) stream.observe(t, ctxNow());
     if (!t.result.stopped) HeminiToolBody?.missed?.(t);
+    const channel=t.report.channel;
+    // 1.19 在通知收件前就会发生成结束事件。外部处理器接手插件续轮时，
+    // 只以已结束的本轮流及其实际新建的助手楼为依据，不把未观察到分片当作断流。
+    if (channel.path==='pending' && channel.sent && channel.stream && !channel.frames && t.pluginFollowup &&
+        !t.result.stopped && !t.result.failed && !['error','disconnect','blocked','length'].includes(t.result.upstream)) {
+      const processor=ctxNow()?.streamingProcessor, chat=t.scope.chat, last=chat.at(-1);
+      if (processor?.isFinished && !processor.isStopped && !processor.abortController?.signal?.aborted &&
+          processor.messageId===chat.length-1 && chat.length===t.chatLen+1 && last && !last.is_user && !last.is_system &&
+          !last.extra?.tool_invocations?.length && last.mes && last.mes!=='...' && response.inspect(last.mes,t.expected).bodyPresent)
+        channel.path='external';
+    }
     if (t.report.channel.path === 'pending') {
       t.report.channel.path = t.result.stopped ? 'stopped' : 'error';
       if (!t.result.stopped) t.report.channel.incomplete = t.result.failed = true;

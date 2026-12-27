@@ -11,6 +11,79 @@ export async function testFormatV2({ preset, check }) {
   const scripts = preset.extensions.regex_scripts;
   const rxId = (n) => `8c14a9f0-31b2-4e7a-9c11-01a5b7d2e${String(n).padStart(3, '0')}`;
 
+  // 显示与再次发送分开核对。真实场景中卡片的变量栏会夹在场记和点评之间。
+  {
+    const summary = '<summary>\n' + ['时空与在场','本轮事件链','当前状态快照','定格与伏笔']
+      .map((name, i) => '- 【' + name + '】：SCENE_' + i).join('\n') + '\n</summary>';
+    const update = '<UpdateVariable>\n<Analysis>STATION</Analysis>\n<JSONPatch>[{"value":"$1"}]</JSONPatch>\n</UpdateVariable>';
+    const comment = '<comment>ADVICE_TEXT\nEND_MARK</comment>';
+    const story = '站牌亮了。', suffix = '<StatusPlaceHolderImpl/>';
+    const note = scripts.find(s => s.id === rxId(29));
+    const plan = scripts.find(s => s.id === rxId(35));
+    check([note, plan].every(x => x.markdownOnly && !x.promptOnly && x.placement.join() === '2'), '场记、清单过滤只在助手消息的显示副本运行');
+    for (const [i,gap] of ['',update,update+'\r\n'+update].entries()) {
+      const prefix = story+'\n'+summary, raw = prefix+gap+comment+suffix;
+      const display = runDisplayRegex([note],raw);
+      check(display === story+'\n'+gap+suffix,'隐藏点评，全量保留中间变量块 '+i);
+      check(runDisplayRegex([note],display) === display,'多次渲染不改变量和正文 '+i);
+      check(runPromptRegex(scripts,raw).includes('SCENE_0') && runPromptRegex(scripts,raw).includes('ADVICE_TEXT'),'下一轮保留场记和点评 '+i);
+    }
+    for (const [i,raw] of [comment,update+comment,'<details>'+summary+comment+'</details>',
+      '<pre>'+summary+update+comment+'</pre>', '<summary>角色卡面板</summary>'+update+comment,
+      '<script>'+summary+comment+'</script>', '~~~\n'+summary+update+comment+'\n~~~'].entries()) {
+      check(runDisplayRegex([note],raw) === raw, '保留卡片、页面和示例 '+i);
+    }
+    check(runDisplayRegex([note],summary+story+comment) === story+comment, '不跨正文删除卡片评论');
+    const broken = '<UpdateVariable>未结束\n'+comment;
+    check(runDisplayRegex([note],summary+broken) === broken, '变量没闭合时不改动其中内容');
+    const labels = ['局势','因果','黑箱','活人','镜头'].map(k=>'【'+k+'】');
+    const sample = '<think>格式说明\n1. 参考 '+labels.join('')+'\n</think>';
+    const actual = '<think>\n'+labels.map((k,i)=>k+'内容'+i).join('\n')+'\n</think>';
+    const body = '<game>'+story+'</game>'+update;
+    const quoted = '<comment>\n建议使用 §<game>§、§<comment>§ 和 §<options>§。\n</comment>'.replaceAll('§',String.fromCharCode(96));
+    check(runDisplayRegex([note],story+summary+update+quoted+suffix)===story+update+suffix,
+      '点评引用标签示例时不漏出后文，保留变量和卡片状态');
+    const rowRule=scripts.find(s=>s.id===rxId(36));
+    const list='<think>本轮清单\n'+labels.map((k,i)=>'   - '+k+'内容'+i).join('\n')+'\n要保留选项。\n</think>';
+    const expected=actual+body;
+    const choices='<options>\n<option>等车</option>\n<option>换乘 $1</option>\n</options>';
+    for (const between of [choices,choices+update,update+'\n'+choices,choices+update+update]) {
+      const source=actual+story+summary+between+comment;
+      check(runDisplayRegex([note],source)===actual+story+between,'选项和变量原样保留，点评不外露');
+      check(runDisplayRegex([note],source+choices+actual+body)===actual+story+between+choices+body,
+        '续写前有选项也只显示一组五栏，选项和变量保留');
+      const prompt=runPromptRegex(scripts,source);
+      check(prompt.includes('ADVICE_TEXT') && prompt.includes('SCENE_1'),'隐藏只作用于显示层');
+    }
+    for (const foreign of ['<options><option>选择</option>', '<options><div>卡片</div></options>',
+      choices+story, choices+'<game>故事</game>', '<options>不属于选项组</options>']) {
+      check(runDisplayRegex([note],summary+foreign+comment)===foreign+comment,'不跨越角色卡或普通正文');
+    }
+    const preface='准备开始\n1. 检查格式\n - \x60<game>\x60\n - \x60<UpdateVariable>\x60\n - \x60<comment>\x60\n2. 场景\n';
+    check(runDisplayRegex([plan,rowRule],preface+expected)===expected,'无标签格式检查后只显示真实五栏和正文');
+    for (const keep of [preface+body,preface+body+expected,preface+update+expected,preface+comment+expected]) {
+      check(runDisplayRegex([plan,rowRule],keep)===keep,'清单不跨角色卡正文、变量或点评');
+    }
+    check(runDisplayRegex([plan,rowRule],'<think>提到 \x60<think>\x60 标签。</think>'+expected)===expected,'行内代码引用不阻断真实五栏');
+    for (const again of [actual, '<think>续写清单</think>'+actual]) {
+      check(runDisplayRegex([note],actual+story+summary+update+comment+again+body)===actual+story+update+body,
+        '同楼续写保留全部正文和两份变量，只展示一次五栏');
+      check(runDisplayRegex([note],story+comment+again+body)===story+comment+again+body,'无四项场记时保留卡片自身内容');
+    }
+    check(runDisplayRegex([plan,rowRule],list+body)===expected,'清单内的五条项目还原为五栏');
+    check(runDisplayRegex([plan,rowRule],list+'\n'+expected)===expected,'模型前言与正文工具同时发来五栏时只显示工具给的五栏');
+    const fencedPlan='<think>\n'+String.fromCharCode(96).repeat(3)+'\n格式示例\n'+String.fromCharCode(96).repeat(3)+'\n</think>';
+    check(runDisplayRegex([plan,rowRule],fencedPlan+'\n'+expected)===expected,'前置清单带代码围栏，仍只展示完整五栏');
+    check(runDisplayRegex([plan,rowRule],fencedPlan+body)===fencedPlan+body,'没有独立五栏时保留不明代码块');
+    check(runDisplayRegex([plan,rowRule],list+story+expected)===list+story+expected,'不跨正文合并两段思考');
+    check(runDisplayRegex([plan,rowRule],actual+body)===expected,'规范五栏不变');
+    check(runDisplayRegex([plan],sample+body) === body,'无有效五栏时不把格式示例显示为五栏');
+    for (const [i,raw] of [actual+body,sample,sample+story,'<think>卡片思考</think>'+body,
+      '<code>'+sample+body+'</code>',sample.replace('</think>','')+body].entries()) {
+      check(runDisplayRegex([plan],raw)===raw,'保留五栏、卡片与边界不明的内容 '+i);
+    }
+  }
+
   // 1 & 2. 013/014 在普通正文开头加样式，给角色卡的开头留位，不破坏结尾 $ 卡片正则与 1.19 chat-css cook()
   {
     const rx14 = scripts.find(s => s.id === rxId(14));

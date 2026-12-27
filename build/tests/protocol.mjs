@@ -61,7 +61,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     };
   }
   panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
-  panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view, planPattern, slateBlock };', 'observeRepair(repair); $&');
+  panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view,', 'observeRepair(repair); $&');
   const observeRepair = fn => { repair = fn; };
   const startup = (legacy = false) => {
     // 旧宿主只有安装了发包包装才补认重建请求。保留原绑定器和旧接口，用独立实例测这条旧契约。

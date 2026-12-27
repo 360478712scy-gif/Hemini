@@ -7,9 +7,9 @@ const anchor = '  const compat = (() => {';
 const i = src.indexOf(anchor), j = src.indexOf('    let pending;', i);
 assert(i >= 0 && j > i);
 const {buildRequest, TOOL_DEFS, SLATE_START, definitions} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS,SLATE_START,definitions};})()');
-// 盲测工具实际提取的区域。发包策略和诊断改动不得无意改变模型看到的内容。
+// 开场资料与本轮输入分离，历史只交付一次。下方逐项验证消息顺序。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'61daed8cc57348cb32563754a9cc517cd47a03850ad980dd1b739d6493fe650e');
+assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'f864969823914ed95d27dd79c4e3a2c23021c076f921c0750c54014d0a96824f');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});

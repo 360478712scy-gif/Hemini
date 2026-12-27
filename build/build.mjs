@@ -200,8 +200,18 @@ const outsideScript = String.raw`(?!(?:[^<]|<(?!script\b))*?<\/script\s*>)`;
 // 单行紧凑选项也可能是角色卡分支数据。纯正则看不到卡片规则，保留这种原始标签。
 // 有排版钩子时，只有确实启用卡片选项规则的楼层才需要让出。
 const compactChoice = String.raw`(?!<options>(?:<option>[^<>{}\r\n]*<\/option>)+<\/options>)`;
+// GAL 前端会从原楼层取出 gal_inface 里面的行，再独立跑一次显示正则。
+// 此时外层标签已经不在，行内的第一个 | 必须是姓名分隔符，不能是动作参数。
+// 只在闭合的场景或末尾有原生选择行的脚本里识别。不得越过其他场景、模板或代码块。
+const galEnd = String.raw`(?:<\/gal_inface\s*>|^[ \t　]*\[choice\|[^\r\n\]|]+\|[^\r\n\]]+\]\s*(?![\s\S]))`;
+const galAhead = String.raw`(?=(?:(?!<\/?(?:gal_inface|script|pre|code|template|textarea|style|html)\b|\x60{3})[\s\S])*?` + galEnd + ')';
+const galName = String.raw`[^\r\n<>"'&=\[\]|｜/]{1,32}?`;
+const galSay = String.raw`^[ \t　]*<say[ \t　]+(` + galName + String.raw`)(?:[ \t　|｜,，、:：]+(?:男性?|女性?|其他|未知|不明|无))?[ \t　]*\/?>[ \t　]*(?:\r?\n[ \t　]*)?`;
+const galNative = String.raw`[^\s<>\[\]|｜][^\r\n<>\[\]|｜]{0,31}\|`;
+// 直接交给卡片的脚本不需要整页样式，普通聊天仍按原样排版。
+const galStyle = String.raw`(?!\s*(?:\[(?:bgm?|show|move|alter|cg|action|leave|choice)\||(?:旁白|[^\r\n<>\[\]|]{1,32})\||<say[ \t　])(?=[\s\S]*?(?:^|[\r\n])[ \t　]*\[choice\|[^\r\n\]|]+\|[^\r\n\]]+\]\s*$))`;
 // 开头为卡片自定义标签时，不能用预设样式抢占 ^ 锚点。
-const styleStart = String.raw`^${compactChoice}(?!\s*<(?!div hidden><style>|(?:clock|thinking|think|mind|mind_veil|mind_log|options|lang_draft|say)(?=[\s>]))[!\w\u3400-\u9fff])`;
+const styleStart = String.raw`^${compactChoice}${galStyle}(?!\s*<(?!div hidden><style>|(?:clock|thinking|think|mind|mind_veil|mind_log|options|lang_draft|say)(?=[\s>]))[!\w\u3400-\u9fff])`;
 const FENCE_OPEN = '(?:```[a-zA-Z]*\\s*)?';
 const FENCE_CLOSE = '(?:\\s*```(?![\\w`]|\\s*<(?:!doctype\\s+html|html)\\b))?';
 // 选项两边可能紧挨独立的状态栏。只移除成对包住选项的围栏，不能单吃下一块的开头。
@@ -253,11 +263,30 @@ const timeEdge = String.raw`<(clock|scene_time)>[^|｜<>\r\n]+(?:[|｜][^|｜<>\
 const seenRow = (k) => String.raw`(?=(?:(?:(?!<\/think)[\s\S])*?【[ \t　]*(${k})[ \t　]*】)?)`;
 const storyEdge = String.raw`<(?:game|story_body|content|maintext|StatusBar|UpdateVariable)\b[^>]*>|\[(?:场景|对白)[|｜]|<now_plot>(?=[\s\S]+?<\/now_plot>\s*(?:$|<(?:action|options|mind(?:_veil|_log)?|UpdateVariable|StatusPlaceHolderImpl|StatusBar|lust_panel|events|update|summary|status)(?=[\s/>])))`;
 const planPattern = vm.runInNewContext(read('src/display-repair.js') + '\nHeminiDisplay.planPattern.source');
+const { planOnly, rowBlock, rowView, continuation, sceneGap } = vm.runInNewContext(read('src/display-repair.js') + '\nHeminiDisplay');
 const scripts = [
+  display({ id: id(35), scriptName: 'Hemini · 五栏格式清单仅在聊天中隐藏',
+    findRegex: '/'+planOnly.source+'/i', replaceString: '' }),
+  display({ id: id(36), scriptName: 'Hemini · 整理公开五栏',
+    findRegex: '/'+rowBlock.source+'/i', replaceString: rowView }),
   display({ id: id(28), scriptName: 'Hemini · 清理重复格式说明', promptOnly: true,
     findRegex: `/${planPattern}/i`, replaceString: '' }),
   promptSide({ id: id(1), scriptName: 'Hemini · 历史思考对AI隐藏',
     findRegex: `/${FENCE_OPEN}<(?:think|thinking)\\b${outsideScript}[^>]*>[\\s\\S]*?<\\/(?:think|thinking)\\s*>${FENCE_CLOSE}/gi`, replaceString: '' }),
+  // 先还原卡片行，再画普通头像。只作用于显示副本，头像开和关都需要姓名。
+  display({ id: id(30), scriptName: 'Hemini · GAL 保留原生姓名',
+    findRegex: '/' + galSay + '(?=' + galNative + ')' + galAhead + '/gim', replaceString: '' }),
+  display({ id: id(31), scriptName: 'Hemini · GAL 对白',
+    findRegex: '/' + galSay + String.raw`(?=[^\s<>\[])` + galAhead + '/gim', replaceString: '$1|' }),
+  display({ id: id(32), scriptName: 'Hemini · GAL 动作对白',
+    findRegex: String.raw`/^([ \t　]*[“「『"][^\r\n<>\[\]|｜]*?[”」』"][ \t　]*)(?=\[action\|(` + galName +
+      String.raw`)\|[a-z0-9_-]+\])` + galAhead + '/gim', replaceString: '$2|$1' }),
+  // 卡片没有折叠框。独立的遮盖心声不能当姓名或台词显示，编辑时仍保留原文。
+  display({ id: id(33), scriptName: 'Hemini · GAL 遮盖心声',
+    findRegex: String.raw`/^[ \t　]*<mind_veil>[ \t　]*[^<>|\r\n｜]{1,64}[|｜][^<>\r\n]*<\/mind_veil>[ \t　]*$` + galAhead + '/gim', replaceString: '' }),
+  display({ id: id(34), scriptName: 'Hemini · GAL 公开心声',
+    findRegex: String.raw`/^[ \t　]*<mind>[ \t　]*(` + galName +
+      String.raw`)[ \t　]*[|｜][ \t　]*([^<>\r\n]+)<\/mind>[ \t　]*$` + galAhead + '/gim', replaceString: '$1（心声）|$2' }),
   display({ id: id(13), scriptName: 'Hemini · 界面样式表（时间栏/思维链/心声用）',
     findRegex: '/' + styleStart + '(?=[\\s\\S]*?<(?:clock|think|thinking|mind|mind_veil|mind_log|options|lang_draft|say)\\b' + outsideScript + ')/i',
     replaceString: `<div hidden><style>${componentsCss}</style></div>\n` }),
@@ -1455,6 +1484,13 @@ if (problems.length) {
 
 // 只供酒馆渲染，先于面板脚本加载，也不进入历史整理或角色卡请求。
 const sceneDisplay = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/scene-notes.regex.json'), 'utf8'));
+// 冷启动时沿用消息渲染钩子的续写边界，只允许在已识别的完整点评之后匹配。
+// $4 保留场记和点评之间的内容，$5 保留点评后到续写五栏之前的内容。
+if (!sceneDisplay.findRegex.includes(sceneGap)) throw new Error('场记间隔规则不一致');
+sceneDisplay.replaceString += '$5';
+const noteEnd = String.raw`<\/comment\s*>`;
+if (!sceneDisplay.findRegex.includes(noteEnd)) throw new Error('场记边界丢失');
+sceneDisplay.findRegex = sceneDisplay.findRegex.replace(noteEnd, () => noteEnd + '(?:' + continuation.source.slice(1) + ')?');
 preset.extensions.regex_scripts.unshift(sceneDisplay);
 scripts.unshift(sceneDisplay);
 

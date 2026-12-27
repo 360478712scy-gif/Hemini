@@ -13,7 +13,23 @@ let owner;
 const wire = {ready:true, hook:{take:(_url,_init,_send,t)=>{owner=t;}},  endpoint:'/api/backends/chat-completions/generate'};
 const files = ['src/advanced.js','src/context.js','src/response.js','工具通道修复/channel.js',
   '工具通道修复/turn-history.js','工具通道修复/form-history.js','工具通道修复/session.js'];
-// 从第 1 种布局连续走到第 36 种，再回到第 1 种。
+// 1.2.14 同步回执有 3 个空白位置，原回执的 4 个位置已不适用。仍跑 36 次，并且校验每一份内容。
+function expectedLayouts(original) {
+  const parts = original.split(/(，| )/);
+  assert.equal(parts.length, 7);
+  const set = new Set();
+  for (const a of [0,1,2,3]) for (const b of [0,1,2,3]) for (const c of [0,1,2,3]) {
+    const slots = [a,b,c], count = slots.filter(Boolean).length;
+    if (!count || count > 2 || (slots.includes(3) && count !== 1)) continue;
+    set.add(parts.map((v,i) => {
+      if (!(i%2)) return v;
+      const n = slots[(i-1)/2];
+      return n === 3 ? v.trim()+'\n' : v+' '.repeat(n);
+    }).join(''));
+  }
+  assert.equal(set.size,21);
+  return set;
+}
 let draw = 0;
 const math = Object.assign(Object.create(Math), {random() {
   const target = draw++ % 36;
@@ -98,10 +114,10 @@ async function send({stream=false,post='',prefix='',type='normal',lightRoute,rou
 // 先核对原始字节，再规范化自带引导句和状态说明的空白，核对其余字段。
 function compare(on,off,changedHead,changedTail) {
   const [header, intro] = on.messages, tail = on.messages.at(-1);
-  // 锁定已发布的 1.2.10 完整首条消息，所有线路只发送一份创作协议。
+  // 锁定已发布的 1.2.14 完整首条消息，所有线路只发送一份创作协议。
   assert.deepEqual(header,{role:'system',content:header.content});
-  assert.equal(createHash('sha256').update(header.content).digest('hex'),'4890efec8fac57aa0ca66c50737806eba8c4002249f1e00dd2189e74ff83e4a0');
-  const protocol = header.content.slice(header.content.indexOf('\n\n') + 2);
+  assert.equal(createHash('sha256').update(header.content).digest('hex'),'bb4905c7d52a45888b9489036105806a98fc7a3d13fc4274e94f6940206a989e');
+  const protocol = header.content.split('\n\n').at(-1);
   assert(protocol.length && !on.messages.slice(1).some(m => m.content?.includes(protocol)));
   assert.equal(off.messages[1].content,'从 `hemini_scene` 取得初始资料，按设定接续当前场景。');
   assert.equal(intro.content !== off.messages[1].content,changedHead);
@@ -119,15 +135,17 @@ for (const prefix of ['','假流式-','抗截断-']) for (const type of ['normal
   const settings = {stream,post,prefix,type};
   const off = await send({...settings,lightRoute:false});
   assert.deepEqual(await send(settings),off);
-  const forms = new Set();
+  const forms = new Set(), statusForms = new Set();
   for (let i=0;i<36;i++) {
     const on = await send({...settings,lightRoute:true});
     const obj = JSON.parse(on.messages.at(-1).content);
+    statusForms.add(obj.status);
     forms.add(JSON.stringify(obj,Object.keys(obj).sort()));
     compare(on,off,false,true);
     total++;
   }
-  assert.equal(forms.size,36);
+  assert.deepEqual(statusForms,expectedLayouts(JSON.parse(off.messages.at(-1).content).status));
+  assert.equal(forms.size,statusForms.size);
   const layouts = new Set();
   for (let routeLayout=1;routeLayout<=7;routeLayout++) {
     const manual = await send({...settings,routeLayout});

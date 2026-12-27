@@ -16,7 +16,9 @@ const heminiWire = (() => {
       ' let owner; try { if (init && hook.identify) owner = hook.identify(input, init); } catch (e) { }' +
       ' const send = (a, b) => { const p = b === undefined ? original.call(self, a) : original.call(self, a, b);' +
       ' try { if (hook.see && b) hook.see(a, b, p, owner); } catch (e) { } return p; };' +
-      ' let taken; try { taken = hook.take && init && hook.take(input, init, send); } catch (e) { }' +
+      ' let taken; try { if (hook.request && input?.method === "POST" && init?.body == null)' +
+      ' taken = hook.request(input, init, send);' +
+      ' else if (hook.take && init) taken = hook.take(input, init, send); } catch (e) { }' +
       ' return taken || send(input, init); };')(original, link);
     W.fetch = shell;
     if (W.fetch !== shell) return false;
@@ -27,7 +29,7 @@ const heminiWire = (() => {
   let ready = false;
   try { ready = !!adapter.getST?.() && start(); } catch { ready = false; }
   if (ready) cleanupFns.push(() => {
-    hook.see = hook.take = hook.identify = active.link.hook = null;
+    hook.see = hook.take = hook.request = hook.identify = active.link.hook = null;
     if (W.fetch === active.shell) W.fetch = active.original;
   });
   // TT 可能在初始化完成时再次安装自己的请求分发器。仅识别 TT 原生分发器，不按机型或模型名猜。

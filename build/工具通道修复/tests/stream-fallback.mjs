@@ -241,6 +241,12 @@ console.log('空回修复：思考后末包、重复前缀、旧函数、分段�
    assert.equal(await readText([oai({content:'前言'},'stop')]),'前言');
  }
  assert.equal(show((await readBrief([oai({tool_calls:[fn(full,true)]}),'[DONE]'])).items),tag+'\n甲乙');
+ for (const size of [1,23,8192]) {
+   const text=async content=>show((await readBrief([oai({content}),oai({tool_calls:[fn(full,true)]}),'[DONE]'],'custom',size)).items);
+   assert.equal(await text('<think>scene_brief 格式检查</think>'),'<think>scene_brief 格式检查</think>'+tag+'\n甲乙');
+   assert.equal(await text('<think>卡片自己的提示</think>'),'<think>卡片自己的提示</think>甲乙');
+   assert.equal(await text('<think>scene_brief 格式检查</think>已有正文'),'<think>scene_brief 格式检查</think>已有正文甲乙');
+ }
  for(const [s,body] of [['不完整','甲'],[note,''],[note,tag+'\n正文']]) {
    const {items}=await readBrief([oai({tool_calls:[fn(JSON.stringify({scene_brief:s,reply_text:body}),true)]}),'[DONE]']);
    assert.equal(show(items),body);
