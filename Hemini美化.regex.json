@@ -1,5 +1,22 @@
 [
   {
+    "id": "8c14a9f0-31b2-4e7a-9c11-01a5b7d2e029",
+    "scriptName": "Hemini · 场记与点评仅在聊天中隐藏",
+    "findRegex": "/(?:<summary\\s*>(?:[ \\t]*\\r?\\n)*|^|(?<=\\n))(?:[-*+#\\d.)、> \\t]*【高密度剧本场记状态卡】[^\\r\\n<]*\\r?\\n(?:[ \\t]*\\r?\\n)*)?[-*+#\\d.)、> \\t]*【时空与在场】(?<!<(?:details|pre|code|script|style|template|textarea|iframe|html)\\b(?:(?!<\\/(?:details|pre|code|script|style|template|textarea|iframe|html)\\s*>)[\\s\\S])*)(?<!<!--(?:(?!-->)[\\s\\S])*)(?<!^(?:[^\\x60]*\\x60[^\\x60]*\\x60)*[^\\x60]*\\x60[^\\x60]*)(?<!^(?:[^~]*~{3}[^~]*~{3})*[^~]*~{3}[^~]*)(?:(?=([^<]*?【本轮事件链】))\\1(?=([^<]*?【当前状态快照】))\\2(?=([^<]*?【定格与伏笔】))\\3[^<]*<\\/summary\\s*>|[^\\r\\n<]*\\r?\\n(?:[ \\t]*\\r?\\n)*[-*+#\\d.)、> \\t]*【本轮事件链】[^\\r\\n<]*\\r?\\n(?:[ \\t]*\\r?\\n)*[-*+#\\d.)、> \\t]*【当前状态快照】[^\\r\\n<]*\\r?\\n(?:[ \\t]*\\r?\\n)*[-*+#\\d.)、> \\t]*【定格与伏笔】[^\\r\\n<]*)(?:\\s*<comment\\s*>(?:[^<]*<\\/comment\\s*>|(?:[ \\t]*\\r?\\n)?[^\\r\\n<]*))?/gi",
+    "replaceString": "",
+    "trimStrings": [],
+    "placement": [
+      2
+    ],
+    "disabled": false,
+    "markdownOnly": true,
+    "promptOnly": false,
+    "runOnEdit": true,
+    "substituteRegex": 0,
+    "minDepth": null,
+    "maxDepth": null
+  },
+  {
     "trimStrings": [],
     "placement": [
       2

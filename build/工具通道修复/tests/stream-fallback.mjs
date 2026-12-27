@@ -234,8 +234,8 @@ console.log('空回修复：思考后末包、重复前缀、旧函数、分段�
  for (const size of [1,35,8192]) {
    const lead=[oai({content:'格式<thi'}),oai({content:'nk>残留'})];
    const readText=async frames=>show((await readBrief([...frames,'[DONE]'],'custom',size)).items);
-   assert.equal(await readText([...lead,first,final]),tag+'\n甲乙');
-   assert.equal(await readText([...lead,first]),'格式<think>残留甲');
+   assert.equal(await readText([...lead,first,final]),'格式<think>残留</think>\n甲乙\n'+tag);
+   assert.equal(await readText([...lead,first]),'格式<think>残留</think>\n甲');
    assert.equal(await readText(lead),'格式<think>残留');
    assert.equal(await readText([oai({content:'前言'}),first,final]),'前言甲乙');
    assert.equal(await readText([oai({content:'前言'},'stop')]),'前言');

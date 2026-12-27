@@ -1453,6 +1453,11 @@ if (problems.length) {
   process.exit(1);
 }
 
+// 只供酒馆渲染，先于面板脚本加载，也不进入历史整理或角色卡请求。
+const sceneDisplay = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/scene-notes.regex.json'), 'utf8'));
+preset.extensions.regex_scripts.unshift(sceneDisplay);
+scripts.unshift(sceneDisplay);
+
 const json = JSON.stringify(preset, null, 4);
 JSON.parse(json);
 if (json.includes('场记单')) { console.error('构建中止：预设里还有“场记单”字样'); process.exit(1); }

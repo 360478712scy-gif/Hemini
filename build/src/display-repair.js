@@ -151,12 +151,24 @@ const HeminiDisplay = (() => {
     const re = /^[ \t　]*(?:[-*>#]+[ \t]*|\d[.、)）][ \t]*)*(?:\*\*)?[\[［(（「〔]?(局势|因果|黑箱|活人|镜头)[\]］)）」〕]?(?:\*\*)?[ \t]*(?:[:：][ \t]*(?:\*\*)?|$|(?<=[\]］)）」〕*]))/gm;
     return [...s.matchAll(re)].map(m => m[1]).join() === ROWS.join() ? s.replace(re, '【$1】') : s;
   }
-  // 五栏写了，外面的标签却漏了：从开头包到最后一栏那一段为止
-  function wrapBare(text) {
-    if (!BARE.test(text) || /<\/?think(?:ing)?>/i.test(text)) return text;
-    const rows = [...text.matchAll(/^[ \t　]*(?:\*\*)?【\s*(局势|因果|黑箱|活人|镜头)\s*】/gm)]; if (rows.map(m => m[1]).join() !== ROWS.join()) return text;
-    const from = rows[4].index + rows[4][0].length, stop = /\n[ \t　]*(?:\n|(?=<[a-z_\u4e00-\u9fff]|\[[^[\]\n|｜]{1,12}[|｜]))/i.exec(text.slice(from)); if (!stop || !text.slice(from, from + stop.index).trim()) return text;
-    return '<think>\n' + text.slice(0, from + stop.index).replace(/^\s*(?:【reply】\s*)?/, '') + '\n</think>\n\n' + text.slice(from + stop.index).trimStart();
+  // 只认按顺序独占一行的五栏。最后一栏的换行即为正文边界。
+  function slateBlock(text) {
+    if (typeof text!=='string' || !(BARE.test(text) || head.test(text)) || /<\/think(?:ing)?\s*>/i.test(text)) return null;
+    const start=head.exec(text), first=start ? text.slice(start[0].length).trimStart() : text.replace(/^\s*(?:【reply】\s*)?/i,'');
+    let at=0;
+    for (const label of ROWS) {
+      const stop=first.indexOf('\n',at);
+      if (stop<0) return null;
+      const line=first.slice(at,stop).trim();
+      const row=/^(?:\*\*)?【[ \t　]*([^】]+?)[ \t　]*】(?:\*\*)?([^<>\x60]+)$/.exec(line);
+      if (!row || row[1]!==label || !row[2].trim()) return null;
+      at=stop+1;
+      while (first[at]==='\r' || first[at]==='\n') at++;
+    }
+    const rest=first.slice(at);
+    if (!rest.trim() || /<think(?:ing)?>/i.test(rest)) return null;
+    const tag=start?.[2] || 'think';
+    return { rest, full:(start?.[0] || '<think>\n')+first.slice(0,at).trimEnd()+'\n</'+tag+'>\n\n'+rest };
   }
   function tidy(raw, skip = () => false) {
     if (typeof raw !== 'string' || !raw || raw.length > 96000 || !LOOSE.test(raw)) return raw;
@@ -187,11 +199,13 @@ const HeminiDisplay = (() => {
       return name.startsWith('mind') ? m : '<' + name + '>';
     })).join('');
 
-    // 思维链：只剩结尾的补上开头；里面提到的标签去掉尖括号，不然后面的时间栏、对白、选项会跟着一起乱掉
-    let head = '', body = text; const shut = /<\/think(?:ing)?>/.exec(text), start = /<think(?:ing)?>/.exec(text);
-    if (shut && (!start || start.index > shut.index)) {
-      const was = text.slice(0, shut.index), rest = text.slice(shut.index + shut[0].length);
-      if (!was.trim()) text = rest; else if (was.length < 24000 && (/【(?:局势|因果|黑箱|活人|镜头)】/.test(was) || rest.trim().length > 120 && !/<(?:clock|say|options)\b/.test(was))) text = '<think>\n' + text;
+    // 孤立闭标签不代表它前面的段落都是思考。
+    let head = '', body = text;
+    const lone=/^([\s\S]*?)<\/think(?:ing)?>/i.exec(text);
+    if (lone && !/<think(?:ing)?>/i.test(lone[1])) {
+      if (!lone[1].trim()) text=text.slice(lone[0].length);
+      else if (/^(?:[ \t　]*【(?:局势|因果|黑箱|活人|镜头)】[^<>\r\n]+[\r\n]+)+$/.test(lone[1]))
+        text='<think>\n'+text;
     }
     const o = /<think(?:ing)?>/.exec(text), z = o && /<\/think(?:ing)?>/.exec(text.slice(o.index + o[0].length));
     if (z) {
@@ -359,38 +373,22 @@ const HeminiDisplay = (() => {
     return prefix+story+tail;
   }
 
-  // 没有明确分隔时不推测哪一段是正文。只有原本整段被折叠时才给出手动查看入口。
+  // 仅对缺尾且仍折叠的内心块保留原文入口。
   function offerOriginal(id, msg, text, enabled, tail) {
     queueMicrotask(()=>{
       const same = () => !runtimeDisposed && enabled() && adapter.getST()?.chat?.[id]===msg && msg.mes===text;
       if (!same()) return;
       const root = D.querySelector('#chat .mes[mesid="'+id+'"] .mes_text');
-      const box = tail ? root : root?.querySelector('.custom-hm-slate-live');
-      if (!box || root.querySelector('[data-hm-original]') || root.querySelector('.edit_textarea')) return;
+      if (!root || root.querySelector('[data-hm-original]') || root.querySelector('.edit_textarea')) return;
       const fold = D.createElement('details'), label = D.createElement('summary'), body = D.createElement('div');
       owned.add(fold);
       fold.dataset.hmOriginal='1';
-      label.textContent=tail ? '末尾标签未闭合 · 查看原文' : '正文边界不明 · 展开核对原文';
+      label.textContent='末尾标签未闭合 · 查看原文';
       body.style.whiteSpace='pre-wrap';
       fold.append(label,body);
       fold.addEventListener('toggle',()=>{ body.textContent=fold.open && same() ? tail || text : ''; });
-      if (tail) root.appendChild(fold);
-      else box.after(fold);
+      root.appendChild(fold);
     });
-  }
-
-  // 思维链忘了收尾：五栏写到最后一栏之后，遇到卡片自己的成对标签、[对白|…] 这样的行，或者空一行又起的正文，就在那里收住。
-  // 只在写完以后、画出来时补这一下。认不准的不补，仍旧留给「展开核对原文」
-  function closeThink(text) {
-    const open = head.exec(text); if (!open || /<\/think(?:ing)?>/i.test(text)) return text;
-    const rest = text.slice(open[0].length), rows = [...rest.matchAll(/【\s*(局势|因果|黑箱|活人|镜头)\s*】/g)]; if (new Set(rows.map(m => m[1])).size < 3) return text;
-    const last = rows.at(-1), from = last.index + last[0].length, tail = rest.slice(from), full = last[1] === '镜头'; if (rest.slice(0, from).includes('\x60\x60\x60')) return text;
-    for (const m of tail.matchAll(/\n([ \t]*\n\s*)?(?=[ \t]*(\S[^\n]*))/g)) {
-      const line = m[2].trim(), tag = /^<([a-z_\u4e00-\u9fff][\w\u4e00-\u9fff-]{0,40})(?:\s[^<>]*)?>/i.exec(line)?.[1], at = from + m.index;
-      if (!tail.slice(0, m.index).trim()) continue;
-      if (tag && tail.slice(m.index).toLowerCase().includes('</' + tag.toLowerCase() + '>') || /^\[[^[\]|｜]{1,12}[|｜]/.test(line) || full && m[1] && tail.slice(m.index).trim().length >= 20) return open[0] + rest.slice(0, at) + '\n</' + open[2] + '>\n' + rest.slice(at).replace(/^\n+/, '');
-    }
-    return text;
   }
 
   // 角色卡将标签替换成整页 HTML 时，代码围栏有时紧贴前后的正文。
@@ -428,6 +426,62 @@ const HeminiDisplay = (() => {
     return pos ? result + text.slice(pos) : text;
   }
 
+  // 只整理助手消息的显示副本，编辑和下一轮继续使用原文。流式时不等四项全部到齐再隐藏。
+  const sceneFields = ['时空与在场', '本轮事件链', '当前状态快照', '定格与伏笔'];
+  function hideSceneNotes(text, streaming) {
+    if (!text.includes('【时空') && !text.includes('【高密度')) return text;
+    // 跳过代码、卡片页面和原生折叠块，普通 summary 和单独的 comment 不处理。
+    const token = /\x60{3}[\s\S]*?(?:\x60{3}|$)|~{3}[\s\S]*?(?:~{3}|$)|\x60[^\x60\r\n]*\x60|<!--[\s\S]*?(?:-->|$)|<(details|pre|code|script|style|textarea|iframe|template|html)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|(<summary\s*>|(?:^|(?<=\n))[-*+#\d.)、> \t]*【(?:时空|高密度))/gi;
+    const row = /[-*+#\d.)、>\s]*【(高密度剧本场记状态卡|时空与在场|本轮事件链|当前状态快照|定格与伏笔)】[^\r\n<]*/y;
+    const block = /[^<]*<\/summary\s*>/iy;
+    const comment = /\s*<comment\s*>/iy;
+    let out = '', from = 0, m;
+    while ((m = token.exec(text))) {
+      if (!m[2]) continue;
+      const tagged = m[2].startsWith('<');
+      const start = tagged ? token.lastIndex : m.index;
+      if (tagged && !/^[-*+#\d.)、>\s]*【(?:时空|高密度)/.test(text.slice(start))) continue;
+      let p = start, count = 0;
+      // 带完整边界时允许字段内部换行。没有边界只取连续的四行，防止吞掉接下来的正文。
+      block.lastIndex = start;
+      const full = tagged && block.exec(text);
+      let offset = 0;
+      if (full && sceneFields.every(field => {
+        const found = full[0].indexOf('【' + field + '】', offset);
+        offset = found + field.length + 2;
+        return found >= 0;
+      })) {
+        p = block.lastIndex;
+      } else {
+        for (let i = 0; i <= sceneFields.length; i++) {
+          row.lastIndex = p;
+          const line = row.exec(text);
+          if (!line) break;
+          if (line[1] === sceneFields[count]) count++;
+          else if (i || line[1] !== '高密度剧本场记状态卡') break;
+          p = row.lastIndex;
+          if (count === sceneFields.length) break;
+        }
+        const rest = text.slice(p);
+        if (streaming && tagged && !full && count < sceneFields.length && /^[^<]*(?:<\/?[a-z_]*)?$/i.test(rest)) return out + text.slice(from,m.index);
+        if (count !== sceneFields.length) {
+          if (streaming && /^[-*+#\d.)、>\s]*(?:【[^】\r\n<]*)?$/.test(rest)) return out + text.slice(from,m.index);
+          continue;
+        }
+      }
+      comment.lastIndex = p;
+      if (comment.test(text)) {
+        const tail = text.slice(comment.lastIndex);
+        const pair = /^[^<]*<\/comment\s*>/i.exec(tail);
+        if (!pair && streaming && /^[^<]*(?:<\/?[a-z_]*)?$/i.test(tail)) return out + text.slice(from,m.index);
+        p = comment.lastIndex + (pair ? pair[0].length : /^(?:[ \t]*\r?\n)?[^\r\n<]*/.exec(tail)[0].length);
+      }
+      out += text.slice(from, m.index);
+      from = token.lastIndex = p;
+    }
+    return from ? out + text.slice(from) : text;
+  }
+
   function install(ctx, enabled) {
     const fmt = ctx?.messageFormatter, stage = fmt?.stage?.BEFORE_REGEX;
     if (!stage || typeof fmt.addHook !== 'function') return false;
@@ -440,6 +494,15 @@ const HeminiDisplay = (() => {
       W[key] = slot = bridge;
     }
     function display(raw, meta = {}) {
+      const text = repairDisplay(raw, meta);
+      if (runtimeDisposed || meta.isUser || meta.isSystem || meta.isReasoning ||
+          typeof text !== 'string' || !text.includes('【')) return text;
+      const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id];
+      if (!msg || msg.is_user || msg.is_system || msg.extra?.type === 'narrator') return text;
+      const sp = live.streamingProcessor;
+      return hideSceneNotes(text, sp && !sp.isFinished && (sp.messageId === id || sp.messageId === -1));
+    }
+    function repairDisplay(raw, meta = {}) {
       let text = raw;
       if (!enabled() || runtimeDisposed || meta.isReasoning || meta.isSystem || meta.isUser ||
           typeof text !== 'string' || text.length>96000 ||
@@ -458,26 +521,33 @@ const HeminiDisplay = (() => {
         text = heminiChecklistCopy(text, live.chatCompletionSettings);
       if (streaming) return text;
       try { text = tidy(text, ownTags(live)); } catch (err) { console.warn('Hemini 显示整理', err); text = raw; }
-      text = closeThink(wrapBare(text));
+      text = slateBlock(text)?.full ?? text;
       if (msg.mes !== raw || msg.extra?.display_text || msg.extra?.tool_invocations || msg.extra?.media?.length || !marker.test(text)) return text;
       const scripts = ext.character_allowed_regex?.includes(card?.avatar) && card?.data?.extensions?.regex_scripts;
       const wrap = Array.isArray(scripts) && scripts.some(r=>r?.markdownOnly && !r.disabled && r.enabled!==false &&
         Array.isArray(r.placement) && r.placement.includes(2) && typeof r.findRegex==='string' && r.findRegex.includes('<now_plot>'));
       const result = repair(text, wrap);
-      if (!unsafe.test(text)) {
-        const last = [...text.matchAll(/<(\/?)(options|mind_log|think|thinking)>/gi)].at(-1);
-        if (last && !last[1] && /^(options|mind_log)$/i.test(last[2]) &&
-            !/<\/(?:options|mind_log)>/i.test(result.slice(last.index))) {
-          const suffix = text.slice(last.index + last[0].length).trim();
-          if (suffix && !/<(?!\/?option>)/i.test(suffix)) offerOriginal(id,msg,raw,enabled,suffix);
+      // 结束后不让仍在生成时的隐藏规则接管示例和残缺选项。仅在显示正则运行期间遮住标签名。
+      let final=result;
+      if (!unsafe.test(final) && !/<\/think(?:ing)?\s*>/i.test(final))
+        final=final.replace(/(^|\n)[ \t]*<(think(?:ing)?)>[^<>\r\n]+(?=\r?\n|$)/i,
+          (all,sep,tag)=>all+'</'+tag+'>');
+      if (fmt.stage.AFTER_REGEX) {
+        if (final.includes('\x60') && !/<(?:script|style|textarea|iframe|html)\b/i.test(final))
+          final=final.replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\r\n]*\x60/g,block=>
+            block.replace(/<(\/?(?:think(?:ing)?|options))>/gi,'<\uE000hm-literal-$1>'));
+        const at=final.lastIndexOf('<options>');
+        if (at>=0 && !unsafe.test(final) && !/<\/options\s*>/i.test(final.slice(at)) && !ownTags(live)('options'))
+          final=final.slice(0,at)+final.slice(at+9);
+      }
+      if (!unsafe.test(final)) {
+        const last=[...final.matchAll(/<(\/?)mind_log>/gi)].at(-1);
+        if (last && !last[1]) {
+          const suffix=final.slice(last.index+last[0].length).trim();
+          if (suffix && !suffix.includes('<')) offerOriginal(id,msg,raw,enabled,suffix);
         }
       }
-      if (result===text && head.test(text) && !/<\/think(?:ing)?>/i.test(text) && !unsafe.test(text)) {
-        // 把首个换行只找一次，避免连续空行时反复扫描剩余全文。
-        const line = text.indexOf('\n');
-        if (line>=0 && /\S/.test(text.slice(line+1))) offerOriginal(id,msg,raw,enabled);
-      }
-      return result;
+      return final;
     }
     if (fmt.stage.AFTER_REGEX && !slot.afterInstalled) {
       const bridge = slot;
@@ -485,6 +555,8 @@ const HeminiDisplay = (() => {
       slot.afterInstalled = true;
     }
     function after(text, meta) {
+      if (typeof text==='string' && text.includes('\uE000hm-literal-'))
+        text=text.replace(/<\uE000hm-literal-(\/?(?:think(?:ing)?|options))>/gi,'<$1>');
       if (runtimeDisposed || !enabled() || typeof text !== 'string' || !text.includes('\x60\x60\x60')) return text;
       return alignCardPages(text, meta, adapter.getST());
     }
@@ -498,8 +570,10 @@ const HeminiDisplay = (() => {
     return true;
   }
   // 发包副本仅接受已有边界的缺尾，不解开代码围栏、不调整排版、不凭空补出正文。
-  function boundaries(raw) {
+  function boundaries(raw, includeSlate=true) {
     if (typeof raw!=='string' || raw.length>96000) return raw;
+    const slate=includeSlate && slateBlock(raw);
+    if (slate) return slate.full;
     const thought=head.test(raw) && !/<\/think(?:ing)?>/i.test(raw);
     const options=/<\/option>\s*$/i.test(raw) && /<options>/i.test(raw);
     if ((!thought && !options) || unsafe.test(raw)) return raw;
@@ -512,5 +586,5 @@ const HeminiDisplay = (() => {
   }
   // 选项面板读的是原文，也要照同样的写法认
   const view = raw => { try { return tidy(raw, ownTags(adapter.getST())); } catch { return raw; } };
-  return { repair, boundaries, install, tidy, view, planPattern };
+  return { repair, boundaries, install, tidy, view, planPattern, slateBlock };
 })();

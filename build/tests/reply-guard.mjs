@@ -271,7 +271,7 @@ test('请求正文工具后正常文字不重发，空回补一次，迟到的�
       for (const chunk of [1,377,100000]) {
         const clean=await run([()=>stream(say(bad,null,38)+tool(body),{chunk})]);
         same(clean.records,[false],'混合回复不重发');
-        same(text(clean.raw),text(tool(body)),'损坏的前导不提前显示，工具参数不改');
+        same(text(clean.raw),bad+text(tool(body)),'重试模块完整转交两路原文，由工具收包模块合并');
         same((clean.raw.match(/\[DONE\]/g)||[]).length,1,'保留完整的终止帧');
       }
       const sameFrame=sse({choices:[{index:0,delta:{content:bad,tool_calls:[
@@ -279,7 +279,7 @@ test('请求正文工具后正常文字不重发，空回补一次，迟到的�
         usage:{completion_tokens:789}},'[DONE]');
       const x=await run([()=>stream(sameFrame)]);
       const kept=JSON.parse(x.raw.split('\n')[0].slice(6));
-      same([kept.usage.completion_tokens,kept.choices[0].delta.content,kept.choices[0].finish_reason],[789,'','tool_calls'],'同帧用量和收尾正常');
+      same([kept.usage.completion_tokens,kept.choices[0].delta.content,kept.choices[0].finish_reason],[789,bad,'tool_calls'],'同帧用量和收尾正常');
       same(JSON.parse(kept.choices[0].delta.tool_calls[0].function.arguments).reply_text,body,'同帧工具正文正常');
       const cut=sse({choices:[{index:0,delta:{tool_calls:[
         {index:0,function:{name:'hemini_reply',arguments:'{"reply_text":"未收完'}}]},finish_reason:'length'}]},'[DONE]');

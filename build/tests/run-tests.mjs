@@ -185,7 +185,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 {
   const ids = scripts.map((s) => s.id);
   check(new Set(ids).size === ids.length, '预设：正则 id 重复');
-  check(scripts.length === 26, `预设：正则应为 26 条，实际 ${scripts.length}`);
+  check(scripts.length === 27, `预设：正则应为 27 条，实际 ${scripts.length}`);
   const clockPrompt = preset.prompts.find((x) => x.identifier === 'addon_scene_clock');
   check(!!clockPrompt && clockPrompt.content.includes('<clock>'), '预设：缺时间栏提示词');
   for (const po of preset.prompt_order) {

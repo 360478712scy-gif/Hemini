@@ -426,12 +426,13 @@ assert.equal(partial.last.text,'截断');assert(partial.turn.result.failed);
   for (const tag of ['think','THINKING','reasoning','lang_draft']) {
     const extra=duplicate.replace('<think>','<'+tag+'>');
     const result=await run([...start,frame([call(reply)],extra)],opts);
-    assert.equal(result.last.text,expected);
+    const lead=tag==='reasoning' ? duplicate : extra;
+    assert.equal(result.last.text,lead+'</'+(tag==='reasoning'?'think':tag.toLowerCase())+'>\n'+expected);
     assert.equal(result.turn.report.channel.path,'tool');
     assert(!result.turn.result.failed);
   }
   const part=reply.slice(0,-2);
-  assert.equal((await run([frame([call(part)],duplicate),frame([call(reply)],duplicate)],opts)).last.text,expected);
+  assert.equal((await run([frame([call(part)],duplicate),frame([call(reply)],duplicate)],opts)).last.text,duplicate+'</think>\n'+expected);
   assert((await run([frame([call(part)],duplicate)],opts)).last.text.includes(duplicate));
   for (const prefix of ['序言','<think>成对</think>','<UpdateVariable>变量</UpdateVariable>','<clock>晨</clock>','<div>卡片</div>']) {
     assert.equal((await run([frame([call(reply)],prefix)],opts)).last.text,prefix+'\n'+story);

@@ -63,7 +63,16 @@ const heminiGuard = (() => {
   function pick(j, state) {
     if (!j || typeof j !== 'object') return false;
     if (j.error || j.detail || Array.isArray(j.choices) && j.choices.length > 1 || Array.isArray(j.candidates) && j.candidates.length > 1) return false;
-    const c = j.choices?.[0];
+    let c = j.choices?.[0];
+    // 有些中转只在外层 message 里交付工具，choices 里仍是空文字。补发前先检查实际参数。
+    const rootCalls=j.message?.tool_calls;
+    if ((Array.isArray(rootCalls) && rootCalls.length) || rootCalls?.function) {
+      if (c?.delta || c?.message?.content || c?.message?.tool_calls?.length || c?.message?.function_call) {
+        state.tool=true;
+        return false;
+      }
+      c={...c,message:j.message,finish_reason:c?.finish_reason || j.finish_reason};
+    }
     const google = j.candidates?.[0];
     if (j.promptFeedback?.blockReason || google?.index > 0) return false;
     if (google || (c && (c.delta || c.message || c.finish_reason))) state.choice = true;
@@ -72,7 +81,8 @@ const heminiGuard = (() => {
       state.native = c?.native_finish_reason || j.candidates?.[0]?.finishReason || j.stop_reason;
     const part = c?.delta || c?.message;
     state.thinking = !!(part?.reasoning_content || part?.reasoning || j.delta?.thinking || j.candidates?.[0]?.content?.parts?.some(p => p?.thought));
-    const legacy = !part?.tool_calls?.length && part?.function_call?.name==='hemini_reply';
+    const calls=Array.isArray(part?.tool_calls) ? part.tool_calls : part?.tool_calls?.function ? [part.tool_calls] : [];
+    const legacy = !calls.length && part?.function_call?.name==='hemini_reply';
     if (c?.index > 0 || part?.images?.length || part?.refusal || (part?.function_call && !legacy) || part?.audio) return false;
     // 酒馆的 Google 非流式响应只保留 responseContent 与文字副本，流式则把结束码单独放在候选里。
     const native = j.responseContent?.parts ?? google?.content?.parts;
@@ -84,7 +94,7 @@ const heminiGuard = (() => {
     }
     if (typeof part?.content === 'string') state.text += part.content;
     else if (Array.isArray(part?.content)) for (const x of part.content) { if (typeof x?.text === 'string') state.text += x.text; else if (x?.type !== 'thinking') return false; }
-    for (const call of legacy ? [{function:part.function_call}] : part?.tool_calls || []) {
+    for (const call of legacy ? [{function:part.function_call}] : calls) {
       if (state.scene && call.function?.name===state.scene) continue;
       state.tool = true;
       if (call.index > 0 || call.function?.name && call.function.name !== 'hemini_reply') return false;
@@ -118,7 +128,7 @@ const heminiGuard = (() => {
     if (final && state.empty(body) && HeminiToolBody.decodeReplies)
       body = HeminiToolBody.decodeReplies([state.args]).body;
     // 普通文字的末栏和工具正文之间有独立边界，避免把工具里的短台词算进最后一栏。
-    return state.text && body ? state.text+'\n'+body : state.text || body;
+    return state.text && body ? HeminiToolBody.joinReply(state.text,body) : state.text || body;
   }
   // 开头还可能是拒答就先扣着。预设自带的时间栏和正文标签先略过，工具正文连同思考块一起等。
   function undecided(value, wait) {
@@ -340,27 +350,6 @@ const heminiGuard = (() => {
     }
     return [list, buf.slice(from)];
   }
-  // 主生成在工具到达前已暂存普通文字。只在工具正文确认完整时移除这些帧里的残损前导，
-  // 以免它先闪到页面上。保留同帧的工具、用量、结束码和其他字段，原始日志不改。
-  function cleanLead(held, seen, decoder) {
-    if (!seen.mixed) return held;
-    const reply=HeminiToolBody.decodeReplies([seen.args]);
-    if (!reply.complete || !HeminiToolBody.usableReply(reply.body)) return held;
-    const encoder=new TextEncoder();
-    let removed='';
-    const cleaned=held.map(frame=>{
-      const raw=decoder.decode(frame), lines=raw.match(/^data:[^\r\n]*/gm);
-      if (lines?.length!==1) return frame;
-      let j;
-      try { j=JSON.parse(lines[0].slice(5)); } catch { return frame; }
-      const d=j?.choices?.[0]?.delta;
-      if (typeof d?.content!=='string' || !d.content) return frame;
-      removed+=d.content;
-      d.content='';
-      return encoder.encode(raw.replace(lines[0],()=> 'data: '+JSON.stringify(j)));
-    });
-    return removed===seen.text ? cleaned : held;
-  }
   async function pump(state, first, writable) {
     const { t } = state.job, decoder = new TextDecoder();
     const writer = writable.getWriter();
@@ -415,14 +404,9 @@ const heminiGuard = (() => {
             // 交给原流之后，迟到的工具仍由通道解析，不增加请求或等待计时器。
             const plainReady=!go && state.toolActive && !seen.tool && !seen.done && !seen.finish && seen.text &&
               (seen.text.length>=512 || /[。！？.!?\n]/.test(seen.text)) && !/<\/?[a-z_]{0,16}$/i.test(seen.text);
-            if (!go && state.toolActive && (seen.named || plainReady) && seen.text && seen.checkedLead!==seen.text) {
-              seen.checkedLead=seen.text;
-              seen.mixed=HeminiToolBody.brokenLead(seen.text);
-            }
             if (!go && (seen.tool || plainReady || (seen.text && !state.toolActive))) {
               const body = story(seen);
-              go = (!seen.mixed || seen.reader?.complete()) &&
-                !(state.toolActive && seen.empty(body,true)) &&
+              go = !(state.toolActive && seen.empty(body,true)) &&
                 (state.job.toolsOnly || !undecided(body, t.report.channel?.path === 'pending'));
             }
             // 只有真正的 SSE 结束事件才是终点。中间的 stop 后面还可能有续传、用量或正文。
@@ -431,8 +415,7 @@ const heminiGuard = (() => {
               break;
             }
             if (go) {
-              if (plainReady && !seen.mixed) t.report.notes.push('服务返回普通文字，已开始流式接收。');
-              held=cleanLead(held,seen,decoder);
+              if (plainReady) t.report.notes.push('服务返回普通文字，已开始流式接收。');
               const pipe = pass();
               if (state.n) received(state, usage, seen.finish, pipe);
               return;
@@ -444,7 +427,6 @@ const heminiGuard = (() => {
         const reason = broke ? 'connection' : checkResult(state, seen) ||
           (state.n && seen.empty(story(seen,true)) ? 'empty' : '');
         if (!reason) {
-          held=cleanLead(held,seen,decoder);
           if (state.n) received(state, usage, seen.finish);
           break;
         }

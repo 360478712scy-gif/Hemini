@@ -211,7 +211,8 @@ const HeminiHistory = (() => {
     const history = verify ? verifiedHistory(rows,verify,draft,settings) :
       rows.filter(r => HeminiDiagnostics.isHistory(r) && r.msg.role === 'assistant');
     // 仅核对实际聊过的助手消息。不要因检测到清单就允许旧网页精简触及另一条注入。
-    const check = s => typeof s==='string' && s.includes('弱副词拐杖') && s.includes('高频生理零件');
+    const check = s => typeof s==='string' && (s.includes('弱副词拐杖') && s.includes('高频生理零件') ||
+      enabled.has('001') && !!HeminiDisplay.slateBlock(s));
     const protectedMessage = m => m.tool_calls || m.tool_call_id || m.signature || m.thoughtSignature ||
       m.thought_signature || m.reasoning || m.extra || m.function_call;
     const copies = new Map();
@@ -220,7 +221,8 @@ const HeminiHistory = (() => {
       if (ctx?.chat) for (const r of verifiedHistory(rows,ctx,draft,settings,check)) {
         const m = r.msg;
         if (protectedMessage(m) || !HeminiDiagnostics.isHistory(r)) continue;
-        const copy = heminiChecklistCopy(m.content,settings);
+        const checked = heminiChecklistCopy(m.content,settings);
+        const copy = enabled.has('001') ? HeminiDisplay.slateBlock(checked)?.rest ?? checked : checked;
         if (copy !== m.content) copies.set(r,copy);
       }
     }

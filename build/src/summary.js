@@ -282,7 +282,7 @@ const summaryEngine = (() => {
     const repair = externalProtocol?.getConfig?.().formatRepair;
     const copy = !user && repair && original.includes('弱副词拐杖') ? heminiChecklistCopy(original,getCtx()?.chatCompletionSettings) : original;
     const text = user || typeof HeminiHistory==='undefined' ? original : HeminiHistory.panels(copy);
-    const src = repair ? HeminiDisplay.boundaries(text) : text;
+    const src = repair ? HeminiDisplay.boundaries(text,!user) : text;
     const re = /<(\/?)(think(?:ing)?|reasoning|lang_draft|options|mind(?:_log|_veil)?|clock|UpdateVariable|StatusPlaceHolderImpl)(?=[\s>]|\/\s*>)[^<>]*>/gi;
     let last = 0, open, depth = 0;
     const pieces = [];
