@@ -33,6 +33,7 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       packets.push({body,tag:req.headers['x-archive-test']});
       const answer=typeof response==='function'?response(body):response;
       res.writeHead(200,{'Content-Type':body.stream?'text/event-stream':'application/json'});
+      if (body.stream && typeof answer==='function') return await answer(res);
       res.end(body.stream ? answer : JSON.stringify(answer));
     } catch(e) { errors.push(e.name); res.destroy(); }
   });
@@ -49,6 +50,10 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
   };
   await page.route(routeUrl,redirect);
   try {
+    if (process.env.HEMINI_COMPAT_TEST==='thought-only') {
+      const {checkThoughtOnly}=await import('./thought-only-host.mjs');
+      return await checkThoughtOnly({page,generate,endpoint,packets,errors,respond:fn=>{response=fn;}});
+    }
     if (process.env.HEMINI_COMPAT_TEST) {
       const {checkCompat}=await import('./compat-host.mjs');
       return await checkCompat({page,generate,endpoint,packets,errors,respond:fn=>{response=fn;}});

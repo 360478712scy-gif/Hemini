@@ -104,7 +104,7 @@ const end=oai({tool_calls:[fn('好🌸！"}')]});
 console.log('SSE fallback synthetic 17/17');
 
 // 流式请求只收到一次性回包时，正文、工具、来源、用量均要保留。
-const repair=Function('W','REPLY',part('function streamEnvelope(', 'async function finish(')+';return streamEnvelope;')(globalThis,name);
+const repair=Function('W','REPLY','HeminiResponse',part('function streamEnvelope(', 'async function finish(')+';return streamEnvelope;')(globalThis,name,responseChecks);
 const whole={model:'demo',provider:'fixture',usage:{total_tokens:83},choices:[{message:{content:null,
  tool_calls:[fn('{"reply_text":"到站🌸"}',true),{...fn('{}',true,1),function:{name:'weather',arguments:'{}'}}]},finish_reason:'tool_calls'}]};
 const normalized={...whole,choices:[{index:0,delta:whole.choices[0].message,finish_reason:'tool_calls'}]};
@@ -154,6 +154,17 @@ for (const size of [1,7,50000]){
    assert.equal(calls.map(c=>c.function?.arguments).join(''),expectedArg);
    assert.equal(events.at(-1).choices[0].finish_reason,'tool_calls');
  }
+ const mid=oai({reasoning_content:'模拟'},'stop');
+ const deltaNote={content:'<think>测试</think>'};
+ for(const frames of [[mid,messageEnd],[{choices:[{...messageEnd.choices[0],delta:deltaNote}]}]]){
+   const events=await envelopeEvents(frames,size);
+   assert.equal(events.at(-1).choices[0].delta.tool_calls[0].function.arguments,expectedArg);
+   if (frames.length===1) assert.equal(events[0].choices[0].delta.content,deltaNote.content);
+ }
+ const foreignLast={choices:[{index:0,message:{tool_calls:[single('weather')]},finish_reason:'tool_calls'}]};
+ assert.deepEqual(await envelopeEvents([mid,foreignLast],size),[mid,foreignLast]);
+ const blocked=oai({},'content_filter');
+ assert.deepEqual(await envelopeEvents([blocked,messageEnd],size),[blocked,messageEnd]);
  const other=oai({tool_calls:[single('weather')]},'tool_calls');
  const foreign=oai({tool_calls:[single('hemi')]});
  const mixed=[foreign,oai({tool_calls:[{index:0,function:{name:'_weather',arguments:'{}'}}]},'tool_calls')];

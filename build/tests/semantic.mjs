@@ -37,6 +37,15 @@ export async function testSemantic(check) {
     {input, ranked:picked, available, existing:new Set(), cfg:{mode:'full',memory:'auto'}});
   verify(await search() === null && !calls.length && !model.state().embed,'未连接时无请求');
   verify(!recall().content,'无相同词的样例不靠字面命中');
+  {
+    const custom={embed:endpoint('qwen4-max','/v1')};
+    verify(await model.test(custom,'embed')===2 && calls.at(-1).body.model==='qwen4-max' &&
+      calls.at(-1).url==='https://test.invalid/v1/embeddings','按自定义模型名原样请求向量接口');
+    respond=()=>({choices:[{message:{content:'测试'}}]});
+    verify(await invalid(()=>model.test(custom,'embed')),'同一模型名只返回聊天消息时不能当作向量');
+    respond=stub;
+    calls.length=0;
+  }
   for (const url of ['http://untrusted.test','javascript:alert(1)','https://x.test?key=dummy',
     'https://username:password@x.test','https://x.test#secret','https://x.test/old?token=x']) {
     verify(await invalid(() => model.configure({ embed:{...embed,url} })), '拒绝不合适的地址 ' + url);

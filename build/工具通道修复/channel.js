@@ -1792,11 +1792,12 @@ const HeminiToolBody = (() => {
 
     // 部分中转把正文放在最后一包 message，前面只有思考、用量、工具头或一段参数。
     // 普通帧直接交付；只有同一工具、同一前缀的整包才补交尚未收到的部分。
-    function streamEnvelope(res, status, stripScene) {
+    function streamEnvelope(res, status, stripScene, expected) {
       if (!res.body || !W.TransformStream) return res;
       const dec=new TextDecoder(), enc=new TextEncoder();
+      const empty=text=>HeminiResponse.emptyBody(text,false,expected?.cardLead,expected?.slate);
       let probing=true, started=false, json=false, separator=0, pieces=[];
-      let prior=null, plain='', legacy=false, pending=null;
+      let prior=null, plain='', legacy=false, pending=null, late=false;
       // Vertex 的一次调用分成具名首帧、无名字段片段和空收尾。转成酒馆原生支持的同一工具增量。
       // 只转当前请求选定的正文工具，保留候选、结束码和用量。不在连接中断时伪造收尾。
       let active=null, nextIndex=0;
@@ -1843,10 +1844,23 @@ const HeminiToolBody = (() => {
         if (!x) return false;
         let d=x.delta, changed=false;
         const m=x.message;
+        // 结束提示后只补读本轮文字和正文工具，不把迟到的插件调用变成可执行的增量。
+        const own=m?.tool_calls?.length===1 && m.tool_calls[0]?.function?.name===REPLY;
+        if (late && ((m?.function_call && m.function_call.name!==REPLY) || (m?.tool_calls?.length && !own))) {
+          probing=false; return false;
+        }
         const emptyDelta=d?.content==null || (typeof d.content==='string' && !d.content.trim()) ||
           (Array.isArray(d.content) && !d.content.length);
-        if (m && typeof m==='object' && !d?.tool_calls?.length && !d?.function_call && emptyDelta) {
-          d=x.delta={...d,...m};
+        // 同一帧可能把前言放进 delta，把完整正文工具放进 message。两个来源都要交给原合并逻辑。
+        const together=!emptyDelta && m && typeof d.content==='string' && !d.refusal && !m.refusal &&
+          ((own && (!m.content || m.content===d.content)) ||
+           (!m.tool_calls?.length && !m.function_call && typeof m.content==='string' && !empty(m.content) && empty(plain+d.content)));
+        if (m && typeof m==='object' && !d?.tool_calls?.length && !d?.function_call && (emptyDelta || together)) {
+          if (together) {
+            const head=plain+d.content;
+            const content=own ? d.content : m.content.startsWith(head) ? m.content.slice(plain.length) : d.content+'\n'+m.content;
+            d=x.delta={...d,...m,content};
+          } else d=x.delta={...d,...m};
           delete x.message;
           x.index??=0;
           changed=true;
@@ -1859,7 +1873,7 @@ const HeminiToolBody = (() => {
               delete f.name; delete t.id; delete t.type;
             } else if (prior.args) delete d.tool_calls;
           }
-          if (plain && typeof d.content==='string' && d.content.startsWith(plain)) d.content=d.content.slice(plain.length);
+          if (!together && plain && typeof d.content==='string' && d.content.startsWith(plain)) d.content=d.content.slice(plain.length);
           status.envelope=json ? 'json' : 'message';
         }
         if (d?.function_call && !d.tool_calls?.length &&
@@ -1871,7 +1885,6 @@ const HeminiToolBody = (() => {
         }
         if (legacy && x.finish_reason==='function_call') { x.finish_reason='tool_calls'; changed=true; }
         if (stripScene?.(d)) changed=true;
-        if (x.finish_reason || m) probing=false;
         if (d?.tool_calls?.length) {
           const t=d.tool_calls[0], f=t?.function;
           if (d.tool_calls.length>1 || !f || (f.name && f.name!==REPLY) ||
@@ -1883,6 +1896,12 @@ const HeminiToolBody = (() => {
           }
         }
         if (typeof d?.content==='string') plain+=d.content;
+        // 部分中转在思考结束时先发 stop，真实 message 仍在同一条流内。只继续读取已在传输的帧。
+        if (x.finish_reason || m) {
+          if ((x.finish_reason && !/^(stop|end_turn|tool_calls|function_call)$/i.test(x.finish_reason)) ||
+              prior?.args || !empty(plain)) probing=false;
+          else late=true;
+        }
         if (d?.function_call || d?.refusal || d?.audio || d?.images?.length) probing=false;
         return changed;
       }
@@ -2084,7 +2103,8 @@ const HeminiToolBody = (() => {
             actual={...opts,body:JSON.stringify(body)};
           }
           const res=await send(url,actual,job.main ? job.turn : undefined);
-          if (res.ok && payload.stream && !opts.signal?.aborted) return streamEnvelope(res,job.turn.report.channel,replyParts(job.turn.sceneTool));
+          if (res.ok && payload.stream && !opts.signal?.aborted)
+            return streamEnvelope(res,job.turn.report.channel,replyParts(job.turn.sceneTool),job.turn.expected);
           if (repair || ![400,422].includes(res.status) || opts.signal?.aborted || !current(job.turn)) return res;
           let details;
           try { details=errorFields(await res.clone().text()); } catch { return res; }

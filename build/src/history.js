@@ -153,8 +153,8 @@ const HeminiHistory = (() => {
 
   // 插件、深度助手注入或系统合并会丢失来源标记。只认得与本聊天旧回复逐字对上的内容。
   // 对比时允许酒馆先去掉开头的思考和单独的选项，实际修改仍作用于最终请求副本。
-  function verifiedHistory(rows,ctx,draft,settings) {
-    const candidate=s=>typeof s==='string' && /<(?:html|style|script|UpdateVariable)\b/i.test(s);
+  function verifiedHistory(rows,ctx,draft,settings,checklist) {
+    const candidate=checklist || (s=>typeof s==='string' && /<(?:html|style|script|UpdateVariable)\b/i.test(s));
     const key=s=>s.replace(HeminiDisplay.planPattern,'')
       .replace(/^\s*<think(?:ing)?>[\s\S]*?<\/think(?:ing)?\s*>/i,'')
       .replace(/<options>[\s\S]*?<\/options\s*>/gi,'').replace(/\r?\n(?:[ \t]*\r?\n)+/g,'\n').trim();
@@ -173,9 +173,10 @@ const HeminiHistory = (() => {
     }
     if (!pool.size) return [];
     const verified=new Set(), chat=ctx.chat || [];
-    for (let i=chat.length-1;i>=0 && pool.size;i--) {
+    for (let i=chat.length-1;i>=(checklist ? 1 : 0) && pool.size;i--) {
       const m=chat[i];
       if (!m || m.is_user || m.is_system || !m.mes || m.mes==='...') continue;
+      if (checklist && (m.extra?.display_text || m.extra?.type==='narrator')) continue;
       if (candidate(m.mes)) {
         const k=key(m.mes), matches=pool.get(k);
         if (matches?.length) {
@@ -209,11 +210,25 @@ const HeminiHistory = (() => {
     if (verify && !standard) return;
     const history = verify ? verifiedHistory(rows,verify,draft,settings) :
       rows.filter(r => HeminiDiagnostics.isHistory(r) && r.msg.role === 'assistant');
+    // 仅核对实际聊过的助手消息。不要因检测到清单就允许旧网页精简触及另一条注入。
+    const check = s => typeof s==='string' && s.includes('弱副词拐杖') && s.includes('高频生理零件');
+    const protectedMessage = m => m.tool_calls || m.tool_call_id || m.signature || m.thoughtSignature ||
+      m.thought_signature || m.reasoning || m.extra || m.function_call;
+    const copies = new Map();
+    if (cfg.formatRepair && rows.some(r => r.msg.role==='assistant' && check(r.msg.content))) {
+      const ctx = verify || adapter.getST();
+      if (ctx?.chat) for (const r of verifiedHistory(rows,ctx,draft,settings,check)) {
+        const m = r.msg;
+        if (protectedMessage(m) || !HeminiDiagnostics.isHistory(r)) continue;
+        const copy = heminiChecklistCopy(m.content,settings);
+        if (copy !== m.content) copies.set(r,copy);
+      }
+    }
     const snapshot=standard && hasSnapshot(rows,verify);
     let hasClock = false;
     for (let i = history.length - 1; i >= 0; --i) {
       const r = history[i], m = r.msg;
-      if (m.tool_calls || m.tool_call_id || m.signature || m.thoughtSignature || m.thought_signature || m.reasoning || m.extra || m.function_call) continue;
+      if (protectedMessage(m)) continue;
       const hasCurrent = textParts(m).some(s => typeof s === 'string' && clocks.test(s));
       const oldClock = hasClock;
       if (hasCurrent) hasClock = true;
@@ -234,17 +249,21 @@ const HeminiHistory = (() => {
         const text = clean(p.text);
         saved += p.text.length - text.length;
         return text === p.text ? p : { ...p, text };
-      }) : clean(m.content);
+      }) : clean(copies.get(r) ?? m.content);
       if (!parts && typeof content === 'string') saved = m.content.length - content.length;
-      if (saved > 0 || repaired) {
-        r.msg = { ...m, content };
-        // 给本次清理产生的历史副本单独留来源。插件之后再改过的副本不能沿用。
-        const pin = draft?.pins?.get(m);
-        if (!parts && pin && pin.id === r.id && pin.role === m.role && pin.text === m.content) {
-          (draft.cleaned ??= new WeakMap()).set(r.msg, { id:r.id, role:m.role, text:content });
-        }
-        report.saved += Math.max(0,saved); report.cleaned++;
+      if (saved > 0 || repaired) record(r,content,saved);
+      copies.delete(r);
+    }
+    for (const [r,content] of copies) record(r,content,r.msg.content.length-content.length);
+    function record(r,content,saved) {
+      const m=r.msg;
+      r.msg = { ...m, content };
+      // 给本次清理产生的历史副本单独留来源。插件之后再改过的副本不能沿用。
+      const pin = draft?.pins?.get(m);
+      if (!Array.isArray(content) && pin && pin.id === r.id && pin.role === m.role && pin.text === m.content) {
+        (draft.cleaned ??= new WeakMap()).set(r.msg, { id:r.id, role:m.role, text:content });
       }
+      report.saved += Math.max(0,saved); report.cleaned++;
     }
     return !verify;
   }

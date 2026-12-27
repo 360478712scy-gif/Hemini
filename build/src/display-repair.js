@@ -1,3 +1,69 @@
+// 只处理排版、历史与归档副本。逐行核对 Hemini 写作条目，绝不按“从检查到正文”跨段截取。
+function heminiChecklistCopy(raw, settings) {
+  if (typeof raw !== 'string' || !raw.includes('弱副词拐杖') || !raw.includes('高频生理零件')) return raw;
+  const id = 'craft_anti_cliche_kinematics', orders = settings?.prompt_order;
+  const active = Array.isArray(orders) && (orders.find(o => String(o?.character_id)==='100001') || orders[0])?.order;
+  if (!Array.isArray(active) || !active.some(p => p?.identifier===id && p.enabled)) return raw;
+  const rule = settings.prompts?.find?.(p => p?.identifier===id)?.content;
+  if (typeof rule !== 'string') return raw;
+
+  // 标点与加粗可以不同。例词允许节选、换序，但每一项都得能在对应的原规则中找到。
+  const lines = raw.split(/(?<=\n)/), rules = rule.split('\n');
+  const norm = s => s.replace(/[\s*]/g,'').replace(/（/g,'(').replace(/）/g,')').replace(/[。.!！]+$/,'');
+  const bullet = s => /^[ \t　]*(?:[-+*•○◦]|\d{1,2}[.、)）])[ \t　]+(\S.*)(?:\r?\n)?$/.exec(s)?.[1];
+  const start = lines.findIndex(l => l.includes('长破折号') && l.includes('绝对禁止') && bullet(l));
+  if (start<0) return raw;
+  const before = lines.slice(0,start).join('');
+  const header = before.trimEnd().split('\n').at(-1);
+  // 独立代码缩进、HTML、引文或其他卡片结构内部的列表不属于这段前言。
+  if (/^(?: {4}| {0,3}\t)/.test(lines[start]) && !/^4[.、)）]/.test(norm(header))) return raw;
+  if (/[<>{}\[\]\x60~|「」“”]/.test(before)) return raw;
+  let at = start;
+  function take(test, ban=true) {
+    let i=at;
+    while (i < lines.length && !lines[i].trim()) i++;
+    const line=norm(bullet(lines[i] || '') || '');
+    if (ban && !/^绝对禁止[:：]/.test(line)) return false;
+    if (!test(ban ? line.slice(5) : line)) return false;
+    at=i+1;
+    return true;
+  }
+  function examples(label, n, min) {
+    const source = rules.find(l => l.startsWith(n+'. '));
+    return line => {
+      const match = label.exec(line);
+      if (!source || !match) return false;
+      const words = match[1].replace('勾起弧度','勾起/弧度').split(/[、，,\/]/);
+      return new Set(words).size>=min && words.every(w => w.length>=2 && source.includes(w));
+    };
+  }
+  if (!take(s => /^长破折号(?:\([—-]+\))?[、，,或及]?其他横线替代$/.test(s)) ||
+      !take(examples(/^对称否定(?:套)?句\(([^()]+)\)$/,1,4)) ||
+      !take(s => /^(?:声音、嗓音、语气、口吻|语气、口吻、声音、嗓音)、声线、语调(?:\(不能出现这[六6]个词[!！]?\))?$/.test(s)) ||
+      !take(examples(/^弱副词拐杖\(([^()]+)\)$/,3,6)) ||
+      !take(examples(/^高频生理零件(?:和|与)?比喻\(([^()]+)\)$/,4,8))) return raw;
+  take(s => /^结尾句禁止问号(?:\([?？/]+\))?或催答句$/.test(s),false);
+  take(s => /^严禁替User编造未输入的台词或额外动作(?:[!！][\u3400-\u9fffA-Za-z]{1,12}的台词只严格限于输入里的两段话)?$/i.test(s),false);
+
+  // 仅限独立开头，或编号自检的第四节。正文、引文、代码与卡片标签中的同名列表保留。
+  const title = /^(?:#{1,6})?(?:\d{1,2}[.、)）])?(?:(?:检查|核对|自检)?(?:写作|文风|文笔|去八股|自然文笔与去八股)(?:检查|自检|清单|要求|规则|禁令|红线){1,2}|检查去八股|自然文笔与去八股)[：:]?$/;
+  const nextTitle = /^5[.、)）]检查文末附加块[:：]?$/;
+  const rest=lines.slice(at).join('');
+  if (!rest.trim() || nextTitle.test(norm(rest))) return raw;
+  let keep = before;
+  if (before.trim() && before.trim()!=='【reply】') {
+    const known=title.test(norm(header));
+    const above=before.slice(0,before.lastIndexOf(header));
+    if (above.trim() || !known) {
+      if (!/^\s*1[.、)）]/.test(before) || !/^4[.、)）]/.test(norm(header)) ||
+          !nextTitle.test(norm(rest.trimStart().split('\n',1)[0]))) return raw;
+    }
+    if (known) keep=above;
+  }
+  // 没有独立正文时保留原回包，避免用一条空楼替换仅有的内容。
+  return HeminiResponse.inspect(rest).bodyPresent ? keep+rest : raw;
+}
+
 // 显示使用完整修复，其他模块只复用确定的缺尾边界。没有写入、生成或网络接口，原消息和候选均不动。
 const HeminiDisplay = (() => {
   // 有的工具回复会在正式五栏前复述一遍格式。示例里的结束标签不能先触发折叠和卡片替换。
@@ -376,17 +442,22 @@ const HeminiDisplay = (() => {
     function display(raw, meta = {}) {
       let text = raw;
       if (!enabled() || runtimeDisposed || meta.isReasoning || meta.isSystem || meta.isUser ||
-          typeof text !== 'string' || text.length>96000 || !marker.test(text) && !LOOSE.test(text) && !BARE.test(text)) return text;
+          typeof text !== 'string' || text.length>96000 ||
+          !marker.test(text) && !LOOSE.test(text) && !BARE.test(text) && !text.includes('弱副词拐杖')) return text;
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id], sp = live?.streamingProcessor;
       if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system || live?.mainApi!=='openai') return text;
-      if (sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished)
-        return planPartial.test(text) ? '<think>' : text;
+      const streaming = sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished;
+      if (streaming && planPartial.test(text)) return '<think>';
+      if (streaming && !text.includes('弱副词拐杖')) return text;
       const prompts = live.chatCompletionSettings?.prompts;
       if (!Array.isArray(prompts) || !CORE_SIGNATURE_IDS.every(k=>prompts.some(p=>p?.identifier===k))) return text;
       const card = live.characters?.[live.characterId], ext = live.extensionSettings;
       if (ext?.disabledExtensions?.includes('regex') ||
           !ext?.preset_allowed_regex?.openai?.includes(live.chatCompletionSettings.preset_settings_openai)) return text;
-      try { text = tidy(raw, ownTags(live)); } catch (err) { console.warn('Hemini 显示整理', err); text = raw; }
+      if (msg.mes === raw && !msg.extra?.display_text && msg.extra?.type !== 'narrator')
+        text = heminiChecklistCopy(text, live.chatCompletionSettings);
+      if (streaming) return text;
+      try { text = tidy(text, ownTags(live)); } catch (err) { console.warn('Hemini 显示整理', err); text = raw; }
       text = closeThink(wrapBare(text));
       if (msg.mes !== raw || msg.extra?.display_text || msg.extra?.tool_invocations || msg.extra?.media?.length || !marker.test(text)) return text;
       const scripts = ext.character_allowed_regex?.includes(card?.avatar) && card?.data?.extensions?.regex_scripts;

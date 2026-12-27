@@ -69,7 +69,7 @@ try {
       assert(panel.includes(emitted), '构建产物与源码不一致 ' + name);
       fs.writeFileSync(path.join(temp,'src',name),module);
     }
-    for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt','sample-text.json','compat.js','cast.js']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
+    for (const name of ['tour-copy.json','guide-copy.json','interface.json','writing-modes.json','say-prompt.txt','sample-text.json','compat.js','cast.js','response.js','history.js']) fs.copyFileSync(local('../src',name),path.join(temp,'src',name));
     await import('./channel.mjs');
     await import('./tail-directives.mjs');
     await import('./light-route.mjs');

@@ -384,8 +384,21 @@ const HeminiResponse = (() => {
         return m[1].slice(3,-1).split('|').map(k=>'<'+k+'>');
     }
   }
+  const slateRows = ['【局势】','【因果】','【黑箱】','【活人】','【镜头】'];
+  // 有时提要被写进正文栏且漏掉外层标签。仅认预设开启的、顺序完整且一项一行的五栏。
+  // 部分帧只用于等待下一个字符。结束时出现额外一行、对白或卡片组件都不补发。
+  function slateOnly(text, partial) {
+    if (!text.startsWith('【') || text.length>1024 || /[<>{}\[\]\x60「」“”]/.test(text)) return false;
+    const rows=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    if (rows.length>slateRows.length || (!partial && rows.length!==slateRows.length)) return false;
+    return rows.every((row,i)=>{
+      const head=slateRows[i];
+      if (partial && i===rows.length-1 && head.startsWith(row)) return true;
+      return row.startsWith(head) && row.length>head.length && !/[【】]/.test(row.slice(head.length));
+    });
+  }
   // 只检查有没有正文。不会改写返回值，也不把选项、变量、图片或卡片组件按空回处理。
-  function emptyBody(value, partial = false, leads) {
+  function emptyBody(value, partial = false, leads, slate = false) {
     let s = value.trim().replace(/^【reply】\s*/i,'');
     while (s.startsWith('<')) {
       const block = s.match(/^<(think|thinking|reasoning|lang_draft)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/i)
@@ -405,7 +418,7 @@ const HeminiResponse = (() => {
       }
       s = s.slice(block[0].length).trimStart().replace(/^【reply】\s*/i,'');
     }
-    if (!s) return true;
+    if (!s || (slate && slateOnly(s,partial))) return true;
     if (!partial) return false;
     // 流式只等到第一个正文字符。原生 reasoning 帧不经过这里。
     return '【reply】'.startsWith(s.toLowerCase()) || /^<clock>[^<>]{0,240}(?:<\/?[a-z]*)?$/i.test(s) ||
@@ -441,7 +454,7 @@ const HeminiResponse = (() => {
         }
         if (expected.slate && !stack.length && (tag === 'think' || tag === 'thinking')) {
           const value = original.slice(start, match.index);
-          if (['【局势】','【因果】','【黑箱】','【活人】','【镜头】'].every(s => value.includes(s))) found.add('slate');
+          if (slateRows.every(s => value.includes(s))) found.add('slate');
         }
         found.add(tag);
       } else mark(tag);
@@ -513,7 +526,7 @@ const HeminiResponse = (() => {
   function read(o, message, expected, rendered = false) {
     if (typeof message?.mes !== 'string' || message.is_user) return;
     Object.assign(o, inspect(message.mes, expected), { received: true, storedChars: message.mes.length });
-    if (expected?.cardLead && o.bodyPresent && emptyBody(message.mes,false,expected.cardLead)) o.bodyPresent=false;
+    if ((expected?.cardLead || expected?.slate) && o.bodyPresent && emptyBody(message.mes,false,expected.cardLead,expected.slate)) o.bodyPresent=false;
     // 原始缺尾仍需报告。只有已确认的独立正文才能纠正“空回复”，不改变重试授权。
     if (expected?.formatRepair && !o.bodyPresent && o.malformed.some(k=>/^think/.test(k))) {
       const fixed = HeminiDisplay.boundaries(message.mes);

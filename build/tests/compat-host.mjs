@@ -81,6 +81,10 @@ export async function checkCompat({page, generate, endpoint, packets, errors, re
       }
     });
   },{endpoint,model});
+  if (process.env.HEMINI_COMPAT_TEST === 'checklist') {
+    const {hostCases}=await import('./checklist.mjs');
+    return hostCases({page,generate,respond,answer,fn,own,packets});
+  }
   const check=async(k,stream,post='',share=false)=>{
     await page.evaluate(({k,post,share})=>{
       window.fixtureCase=k;

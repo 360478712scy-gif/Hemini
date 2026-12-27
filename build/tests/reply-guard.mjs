@@ -75,11 +75,11 @@ test('请求正文工具后正常文字不重发，空回补一次，迟到的�
       Response.json({choices:[{message:{content,...other},finish_reason:end}]});
     const packet=()=>streaming ? stream(tool('车站回包')) : Response.json({choices:[
       {message:{tool_calls:[{function:{name:'hemini_reply',arguments:'{"reply_text":"车站回包"}'}}]},finish_reason:'tool_calls'}]});
-    const run=async (queue, active=()=>true, useGuard=true, cardLead, pluginFollowup=false) => {
+    const run=async (queue, active=()=>true, useGuard=true, cardLead, pluginFollowup=false, slate=false) => {
       const w=world([],{clock:quick}), t=w.turn('normal','pending'), records=[];
       t.mainTools=true;
       t.pluginFollowup=pluginFollowup;
-      if (cardLead) t.expected={cardLead};
+      if (cardLead || slate) t.expected={cardLead,slate};
       if (!useGuard) {
         t.type='regenerate';
         const alt={...t};
@@ -120,6 +120,31 @@ test('请求正文工具后正常文字不重发，空回补一次，迟到的�
       stream(sse({candidates:[{content:{parts:[{thought:true,text:'测试'}]}}]},{candidates:[{content:{parts},finishReason}]}),{chunk:4}) :
       Response.json({choices:[{message:{content:''}}],responseContent:{parts}});
     const callBody=reply_text=>({functionCall:{name:'hemini_reply',args:{reply_text}}});
+    const rows='【局势】晨\n【因果】晚点\n【黑箱】站台\n【活人】乘客\n【镜头】车窗';
+    const rrSlate=world([]).api.HeminiResponse;
+    for(let i=1;i<=rows.length;i++)
+      ok(rrSlate.emptyBody(rows.slice(0,i),true,null,true),'裸提要跨帧时继续等正文');
+    for(const enabled of [false,true]){
+      const runSlate=(first,second=packet)=>run([first,second],()=>true,enabled,null,false,true);
+      for(const first of [replyTool({reply_text:rows}),()=>reply(rows),google([callBody(rows)]),
+          replyTool({reply_text:rows.replaceAll('\n','\r\n\r\n')}),()=>streaming?stream(tool(rows),{chunk:1}):reply(rows)]){
+        const r=await runSlate(first);
+        same(r.records,[false,true],'正常结束只收到完整的裸五栏，补一次');
+        same(r.report.attempts.map(v=>v.reason),['empty','received'],'提要不计为正文');
+      }
+      for(const text of [rows+'\n嗯',rows+'\n<options>下车</options>',rows+'\n<UpdateVariable>保留</UpdateVariable>',
+        rows+'\n<StatusBar>保留</StatusBar>',rows+'\n<say 甲 女/>「好。」',rows+'「好。」',rows+'\n<canvas></canvas>',
+        rows.replace('【活人】','【任务】'),rows.replace('【黑箱】',''),'<details>'+rows+'</details>',rows+'\n[对白|旅客]走[/对白]']){
+        same((await runSlate(replyTool({reply_text:text}))).records,[false],'不因提要后有正文或卡片组件而补发');
+      }
+      same((await run([replyTool({reply_text:rows})],()=>true,enabled)).records,[false],'关闭五栏时保留原有的列表');
+      same((await runSlate(replyTool({reply_text:rows}),replyTool({reply_text:rows}))).records,[false,true],'两次都只有五栏，不继续请求');
+      for(const end of ['length','content_filter']) same((await runSlate(replyTool({reply_text:rows},end))).records,[false],'截断或过滤不因提要重试');
+      if(streaming) {
+        const both=await runSlate(()=>stream(say(rows,null,1)+tool('好'),{chunk:5}));
+        same(both.records,[false],'普通提要和单字工具正文各自保留');
+      }
+    }
 
     // 卡片自己的正则会把这类前导块从页面和下轮提示中移走。只发前导块的情况必须能恢复。
     const prefix='<进场记录>已到站</进场记录>';
@@ -265,6 +290,25 @@ test('请求正文工具后正常文字不重发，空回补一次，迟到的�
         same((await run([()=>reply(story,'stop',extra)])).records,[false],'原生插件、旧函数和明确拒绝不重复发包');
     }
   }
+});
+
+test('分层请求返回普通正文，结束前已放行，断流错误原样保留', async () => {
+  const first=say('检票员盖好了章。','',100);
+  const tail=say('收好车票。','',100)+sse({error:{type:'api_error',message:'fixture aborted'}},'[DONE]');
+  const w=world([],{clock:quick}),t=w.turn('normal','pending');t.mainTools=true;
+  let feed,requests=0;
+  const res=await w.api.beforeChannel(URL_GEN,{body:w.body({tools:[{function:{name:'hemini_reply'}}]})},async()=>{
+    requests++;
+    return new Response(new ReadableStream({start(c){feed=c;c.enqueue(enc.encode(first));}}));
+  },t,()=>true);
+  const reader=res.body.getReader();
+  const head=await Promise.race([reader.read(),wait(1000).then(()=>null)]);
+  feed.enqueue(enc.encode(tail));feed.close();
+  ok(head && !head.done,'结束前已收到普通文字');
+  let raw=new TextDecoder().decode(head.value);
+  same(raw,first,'首句先行显示');
+  for(;;){ const chunk=await reader.read(); if(chunk.done)break;raw+=new TextDecoder().decode(chunk.value); }
+  same([raw,requests],[first+tail,1],'后续内容和报错不丢失不重发');
 });
 
 test('两个同类型请求交错发出，各自收到本轮的状态', async () => {

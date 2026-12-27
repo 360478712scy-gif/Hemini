@@ -1,6 +1,6 @@
 // 静默重试。正文请求的回包先在这里过一眼，整条是道歉或拒答就用同一份内容重发，酒馆只会收到最后那次。
 // 还没有任何字进入聊天，所以不影响变量、候选和存档，也不挑模型、卡片和生成方式。
-// 正常工具流仍按增量放行。已要求正文工具却只收到文字时，等结束码确认后再决定是否补发。
+// 工具和普通正文均可增量放行。仅有提要时等到结束码再判断空回。
 const heminiWire = (() => {
   // 外壳属于酒馆页面，换预设后清空入口，只剩原样转交。
   const hook = { see: null, take: null, identify: null };
@@ -54,6 +54,11 @@ const heminiGuard = (() => {
   const live = new Set();
   let waiting = null, byTurn = new WeakMap();
 
+  function observe(state) {
+    const t=state.job.t, expected=t.expected;
+    return { text:'', args:'', tool:false, required:!!state.toolActive, scene:t.sceneTool,
+      empty:(value,partial=false)=>HeminiResponse.emptyBody(value,partial,expected?.cardLead,expected?.slate) };
+  }
   // 只取能看见的正文。别的工具、图片、报错和多候选一律放行。
   function pick(j, state) {
     if (!j || typeof j !== 'object') return false;
@@ -94,7 +99,7 @@ const heminiGuard = (() => {
         const fn = p.functionCall;
         // 原生工具调用是完整参数。不重放已有内容的工具，也不干预插件调用。
         if (fn.name !== 'hemini_reply' || !state.required || !HeminiToolBody ||
-            !HeminiResponse.emptyBody(HeminiToolBody.reader().read(fn.args),false,state.leads)) return false;
+            !state.empty(HeminiToolBody.reader().read(fn.args))) return false;
         state.named = true;
       } else if (typeof p?.text === 'string') {
         if (!p.thought && !(state.wholeGoogle && part?.content)) state.text += p.text;
@@ -109,10 +114,11 @@ const heminiGuard = (() => {
     // 工具参数里可能先来别的字段，也可能嵌着同名字段。和正文通道共用一个读取器，边收边读。
     if (!state.args || !HeminiToolBody) return state.text;
     state.reader ||= HeminiToolBody.reader();
-    const body = state.reader.read(state.args) || '';
-    if (final && HeminiResponse.emptyBody(body) && HeminiToolBody.decodeReplies)
-      return state.text + HeminiToolBody.decodeReplies([state.args]).body;
-    return state.text + body;
+    let body = state.reader.read(state.args) || '';
+    if (final && state.empty(body) && HeminiToolBody.decodeReplies)
+      body = HeminiToolBody.decodeReplies([state.args]).body;
+    // 普通文字的末栏和工具正文之间有独立边界，避免把工具里的短台词算进最后一栏。
+    return state.text && body ? state.text+'\n'+body : state.text || body;
   }
   // 开头还可能是拒答就先扣着。预设自带的时间栏和正文标签先略过，工具正文连同思考块一起等。
   function undecided(value, wait) {
@@ -234,7 +240,7 @@ const heminiGuard = (() => {
     if (!state.toolActive || (!seen.choice && !seen.done)) return '';
     // 只在本轮正常结束后补一次。停止、截断、过滤和插件工具仍按原流程处理。
     if (!(/^(stop|end_turn|tool_calls|function_call)$/i.test(end) || (!end && (seen.done || seen.whole)))) {
-      if (state.repairing && HeminiResponse.emptyBody(story(seen,true),false,seen.leads)) {
+      if (state.repairing && seen.empty(story(seen,true))) {
         const result={upstream:'unknown'};
         HeminiResponse.evidence(result,{reason:end});
         return result.upstream==='length' ? 'length' : result.upstream==='blocked' ? 'filter' : 'empty';
@@ -242,7 +248,7 @@ const heminiGuard = (() => {
       return '';
     }
     if (seen.tool && !seen.named) return '';
-    if (HeminiResponse.emptyBody(story(seen,true),false,seen.leads)) return 'empty';
+    if (seen.empty(story(seen,true))) return 'empty';
     // 工具选择约束发出的请求。服务已交付文字时，不再因返回形式不同而重做这一轮。
     if (!seen.tool && seen.text.trim()) {
       state.job.t.report.notes.push(state.job.t.pluginFollowup
@@ -296,7 +302,7 @@ const heminiGuard = (() => {
     live.add(entry);
     try {
       for (;;) {
-        const seen = { text: '', args: '', tool: false, required:!!state.toolActive, scene:state.job.t.sceneTool, leads:state.job.t.expected?.cardLead };
+        const seen = observe(state);
         let j = null, reason = '';
         try { j = JSON.parse(await res.clone().text()); } catch { if (res === first) return res; reason = 'connection'; }
         if (j && pick(j, seen)) {
@@ -375,7 +381,7 @@ const heminiGuard = (() => {
     live.add(entry);
     try {
       for (;;) {
-        const seen = { text: '', args: '', tool: false, required:!!state.toolActive, leads:t.expected?.cardLead };
+        const seen = observe(state);
         let usage = null, broke = null;
         held = []; rest = new Uint8Array(0);
         reader = res.body.getReader();
@@ -405,15 +411,18 @@ const heminiGuard = (() => {
               if (go || seen.text || seen.tool || (state.toolActive && (seen.finish || seen.native || seen.done || held.length))) held.push(frame);
               else if (!state.n || seen.thinking) put(frame);
             }
-            if (!go && state.toolActive && seen.named && seen.text && seen.checkedLead!==seen.text) {
+            // 普通文字也可以先显示。等第一句或一段连续文字，避开只写了半个标签的前导。
+            // 交给原流之后，迟到的工具仍由通道解析，不增加请求或等待计时器。
+            const plainReady=!go && state.toolActive && !seen.tool && !seen.done && !seen.finish && seen.text &&
+              (seen.text.length>=512 || /[。！？.!?\n]/.test(seen.text)) && !/<\/?[a-z_]{0,16}$/i.test(seen.text);
+            if (!go && state.toolActive && (seen.named || plainReady) && seen.text && seen.checkedLead!==seen.text) {
               seen.checkedLead=seen.text;
               seen.mixed=HeminiToolBody.brokenLead(seen.text);
             }
-            // 普通前导后面仍可能跟工具正文，沿用混合回包的处理顺序。
-            if (!go && (seen.tool || (seen.text && !state.toolActive))) {
+            if (!go && (seen.tool || plainReady || (seen.text && !state.toolActive))) {
               const body = story(seen);
               go = (!seen.mixed || seen.reader?.complete()) &&
-                !(state.toolActive && HeminiResponse.emptyBody(body, true,seen.leads)) &&
+                !(state.toolActive && seen.empty(body,true)) &&
                 (state.job.toolsOnly || !undecided(body, t.report.channel?.path === 'pending'));
             }
             // 只有真正的 SSE 结束事件才是终点。中间的 stop 后面还可能有续传、用量或正文。
@@ -422,6 +431,7 @@ const heminiGuard = (() => {
               break;
             }
             if (go) {
+              if (plainReady && !seen.mixed) t.report.notes.push('服务返回普通文字，已开始流式接收。');
               held=cleanLead(held,seen,decoder);
               const pipe = pass();
               if (state.n) received(state, usage, seen.finish, pipe);
@@ -432,7 +442,7 @@ const heminiGuard = (() => {
         if (state.host?.aborted) { finish(state, 'interrupted'); throw broke || new W.DOMException('Aborted', 'AbortError'); }
         if (broke && !state.n) { for (const x of held) put(x); throw broke; }
         const reason = broke ? 'connection' : checkResult(state, seen) ||
-          (state.n && HeminiResponse.emptyBody(story(seen,true),false,seen.leads) ? 'empty' : '');
+          (state.n && seen.empty(story(seen,true)) ? 'empty' : '');
         if (!reason) {
           held=cleanLead(held,seen,decoder);
           if (state.n) received(state, usage, seen.finish);

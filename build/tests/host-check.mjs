@@ -164,7 +164,11 @@ try {
     const inside = calls.length > before + 1 ? (await inspect()).records[0] : null;
     if (inside?.background) {
       assert(inside.retryAttempt>=1 && inside.retryAttempt<=5 && calls.length===before+1+inside.retryAttempt);
-      assert(calls.slice(before+1).every(d=>JSON.stringify({...d,type:''})===JSON.stringify({...calls[before],type:''})),'每次重试的内容应与首次相同');
+      const expected={...calls[before],type:''};
+      // PG 空正文补发会把必选工具收窄到原请求已有的正文工具，只允许这一处差异。
+      if (process.env.HEMINI_COMPAT_TEST==='thought-only' && expected.tool_choice==='required' && inside.retryAttempt===1)
+        expected.tool_choice={type:'function',function:{name:'hemini_reply'}};
+      assert(calls.slice(before+1).every(d=>JSON.stringify({...d,type:''})===JSON.stringify(expected)),'每次重试的内容应与首次相同');
     } else assert.equal(calls.length, before + 1, '本轮没有恰好发出一次请求 ' + JSON.stringify([type, state]));
     await page.waitForTimeout(220);
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];

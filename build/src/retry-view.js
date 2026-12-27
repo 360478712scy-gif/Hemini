@@ -94,7 +94,7 @@ function createRetryView(ctxNow) {
       // 仅给本轮确实没收到正文的助手楼加提示，不替换原消息，不隐藏卡片自己的组件。
       if (t?.mainTools && r.channel?.sent && o.ended && o.rendered && !o.stopped && !o.tool && !o.recoveredChars &&
           typeof t.reply?.mes==='string') {
-        if (HeminiResponse.emptyBody(t.reply.mes,false,t.expected?.cardLead)) { show(t,false,false,'empty'); return; }
+        if (HeminiResponse.emptyBody(t.reply.mes,false,t.expected?.cardLead,t.expected?.slate)) { show(t,false,false,'empty'); return; }
         if (o.bodyPresent && o.suspectedLoss) { show(t,false,false,'saved'); return; }
       }
       if (!t || o.stopped || t.originalShown || r.retrySkip || o.bodyPresent || o.recoveredChars ||
