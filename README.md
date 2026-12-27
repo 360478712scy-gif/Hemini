@@ -2,13 +2,13 @@
 
 任意尺度 · Gemini 全系列通用 SillyTavern OpenAI 预设（Pro / Flash / Thinking 均可，其他模型自行尝试）。
 
-- **当前版本** `v1.2.11`（设置面板 `v2.0`）
+- **当前版本** `v1.2.12`（设置面板 `v2.0`）
 - **前置依赖**：[酒馆助手（Tavern Helper / JS-Slash-Runner）](https://github.com/N0VI028/JS-Slash-Runner)
 
 ## 安装
 
-1. 下载预设文件 [`Hemini-1.2.11.json`](./Hemini-1.2.11.json)（点进文件后点右上角 **Download raw file**）。
-2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.11.json` 并启用。
+1. 下载预设文件 [`Hemini-1.2.12.json`](./Hemini-1.2.12.json)（点进文件后点右上角 **Download raw file**）。
+2. 打开 SillyTavern，在 OpenAI 对话补全预设栏导入 `Hemini-1.2.12.json` 并启用。
 3. 按酒馆提示启用预设脚本和正则。第一次打开可以直接选主题和入口。魔法棒、底栏齿轮、悬浮按钮和输入框上方横条可以多选。也可以在输入框发送 `/hemini` 打开面板。
 
 ### 从旧版升级
@@ -77,6 +77,11 @@ node 工具通道修复/tests/check.mjs
 完整的隔离酒馆测试可运行 `HEMINI_TEST_TIMEOUT=1 node 工具通道修复/tests/check.mjs --all`。需要安装 Git、rsync、Chrome、Playwright、酒馆助手和 SPreset。升级测试会从本地完整 Git 历史读取旧版原件。若临时测试目录无法解析 Playwright 包，可通过 `PLAYWRIGHT_PATH` 指定其绝对路径。测试使用临时配置和模拟回复。
 
 ## 更新日志
+### v1.2.12（2026-12-27）
+
+- 已请求正文工具时，若服务商直接返回正常文字，保留原文，不再因缺少工具调用而重发。
+- 首次请求仍使用原来的工具设置。空回补发和按设置开启的拒答重试保留。
+
 ### v1.2.11（2026-12-27）
 
 - 插件执行后的续轮已有正常回复时，不再额外补发。空回仍可补发。

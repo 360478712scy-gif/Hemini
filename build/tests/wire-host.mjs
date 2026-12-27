@@ -122,11 +122,10 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
           const after=await snapshot();
           assert.equal(after.len,m.len);
           assert(after.mes.includes(body) && after.mes.endsWith('风吹进了站台。'));
-          // 续写只给普通文字时也会补发一次。第二次仍给文字，第一份正文只能拼接一次。
-          assert.equal(packets.length,n+3);
-          assert.deepEqual(packets[n+1].body.messages,packets[n+2].body.messages);
-          assert.deepEqual(packets[n+1].body.tools,packets[n+2].body.tools);
-          assert.equal(packets[n+2].body.tool_choice.function.name,'hemini_reply');
+          // 玩家手动续写只生成一次，首请求仍带工具定义和必选要求。
+          assert.equal(packets.length,n+2);
+          assert.deepEqual(packets[n+1].body.tools,packets[n].body.tools);
+          assert.equal(packets[n+1].body.tool_choice,'required');
           assert.equal(after.mes.split('风吹进了站台。').length,2);
           assert.equal(await next.count(),0);
         }
@@ -164,6 +163,7 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       assert(!m.result.malformed?.length);
       const n=packets.length;
       const original='车门打开，旅客已经下车。';
+      await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings,{custom_model:'pg-gemini-4-hydrogen'}));
       response=d=>{
         const second=packets.length===n+2;
         const value={content:second?'片段未完':original},reason=second?'content_filter':'stop';
@@ -177,16 +177,18 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
         await ctx.generate('normal');
       },live);
       await page.waitForTimeout(300);
-      assert.equal(packets.length,n+2);
+      assert.equal(packets.length,n+1);
+      assert.equal(packets[n].body.model,'pg-gemini-4-hydrogen');
       assert.equal(packets[n].body.tool_choice,'required');
-      assert.deepEqual(packets[n+1].body.tool_choice,{type:'function',function:{name:'hemini_reply'}});
+      assert.deepEqual(packets[n].body.tools.map(t=>t.function.name),['hemini_reply','hemini_scene']);
       assert.equal((await snapshot()).mes,original);
       assert((await text.innerText()).includes(original));
       const r=(await inspect()).records[0];
-      assert(r.channel.keptOriginal && r.retryCause==='filter');
+      assert(r.channel.sent && r.channel.compat && r.channel.path==='text');
+      assert(!r.retry && !r.retryAttempt && !r.attempts?.length);
       assert.equal(r.result.upstream,'stop');
     }
-    console.log('混合回复和补发失败保留原稿通过，流式和非流式均核对了工具选择与实际楼层。');
+    console.log('混合回包、普通回复与续写通过，流式和非流式均确认首次请求带工具，正文未被重复生成。');
     await page.evaluate(()=>{
       const c=SillyTavern.getContext();
       c.chat.splice(1);

@@ -69,7 +69,7 @@ const quick = (fn, ms, ...a) => setTimeout(fn, ms / 1000, ...a);
 const jobs = [];
 const test = (name, fn) => jobs.push([name, fn]);
 
-test('强制正文工具只补一次，分片、整包与迟到的工具调用分别判断', async () => {
+test('请求正文工具后正常文字不重发，空回补一次，迟到的工具仍能接收', async () => {
   for (const streaming of [true,false]) {
     const reply=(content,end='stop',other={})=>streaming ? stream(say(content,end,11),{chunk:7}) :
       Response.json({choices:[{message:{content,...other},finish_reason:end}]});
@@ -90,7 +90,7 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
         const body=w.body({type:turn.type,stream:streaming,tool_choice:'required',tools:[{type:'function',function:{name:'hemini_reply'}}]});
         w.api.heminiWire.hook.see=null;
         const res=await w.api.beforeChannel(URL_GEN,{body},async (url,init)=>{
-          records.push(!!init.hemini?.missingTool);
+          records.push(!!init.hemini?.emptyRepair);
           const step=queue.shift();
           if (!step) throw Error('意外多次请求');
           return step();
@@ -101,9 +101,10 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
     };
     for (const useGuard of [true,false]) {
       const res=await run([()=>reply(story),packet],()=>true,useGuard);
-      same(res.records,[false,true],'漏调只补一次');
-      ok(!res.raw.includes('推开门') && res.raw.includes('hemini_reply'),'只交付新的工具结果');
-      same(res.report.attempts[0].reason,'missingTool','单独记录漏调');
+      same(res.records,[false],'服务正常返回普通文字只请求一次');
+      same(streaming?text(res.raw):JSON.parse(res.raw).choices[0].message.content,story,'保留第一份正常回复');
+      ok(!res.report.retry && !res.report.attempts && !res.report.background,'未补发不显示重试记录');
+      ok(res.report.notes.some(x=>x.includes('服务返回普通文字')),'普通文字与没发送过工具分开记录');
     }
     const note='<think>【局势】测试记录</think>';
     const none=(delta={},end='stop',native)=>{
@@ -179,7 +180,7 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
           ok(fixed.raw.indexOf('[DONE]')>fixed.raw.indexOf('hemini_reply'),'补发前不会提前关闭酒馆读取器');
         }
         const saved=await run([()=>reply('车站原稿'),first],()=>true,useGuard);
-        same(saved.records,[false,true],'有原稿时补发次数不变');
+        same(saved.records,[false],'已有正常原稿不再请求第二份');
         same(streaming?text(saved.raw):JSON.parse(saved.raw).choices[0].message.content,'车站原稿','空的补发不会覆盖普通文字');
       }
       for(const [last,why] of [[none(),'empty'],[none({},'content_filter'),'filter'],[none({},'stop','MAX_TOKENS'),'length']]){
@@ -188,6 +189,8 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       }
       const backup=await run([none(),()=>reply('找回的文字')],()=>true,useGuard);
       same(streaming?text(backup.raw):JSON.parse(backup.raw).choices[0].message.content,'找回的文字','只有补发有文字时保住它');
+      same(backup.records,[false,true],'空回后收到正常文字立即结束');
+      same(backup.report.attempts.map(x=>x.reason),['empty','received'],'普通文字也计为补发成功');
       for(const step of [none({},'length'),none({},'content_filter'),none({},'stop','MAX_TOKENS'),none({},'tool_calls','SAFETY'),
           replyTool({reply_text:'嗯'}),replyTool({reply_text:'<UpdateVariable>合成状态</UpdateVariable>'}),
           google([callBody('文字')]),google([{functionCall:{name:'foreign',args:{}}}]),
@@ -206,38 +209,29 @@ test('强制正文工具只补一次，分片、整包与迟到的工具调用�
       const stopped=await run([none(),packet],()=>false);
       same(stopped.records,[false],'切换聊天后不补空包');
     }
-    const repeat=await run([()=>reply('普通文字甲'),()=>reply('普通文字乙')]);
-    same(repeat.records,[false,true],'第二次未调用不能循环补发');
-    same(repeat.report.retry,'failed','二次漏调不得误报成功');
-    same(streaming?text(repeat.raw):JSON.parse(repeat.raw).choices[0].message.content,'普通文字甲','保住第一条');
-    const firstText='首份正常回复'.padEnd(11556,'甲'),secondText='失败的片段'.padEnd(2116,'乙');
+    // 即使服务没有执行指定工具，已有内容就不再触发另一次生成。
     for(const useGuard of [true,false]){
-      for(const [retry,why] of [
-        [none({content:secondText},'content_filter'),'filter'],
-        [none({content:secondText},'stop','SAFETY'),'filter'],
-        [none({content:secondText},'length'),'length'],
-        [none({content:secondText},'stop','MAX_TOKENS'),'length'],
-        [none({refusal:'测试'},'stop'),'filter'],
-        [replyTool(JSON.stringify({reply_text:secondText}),'content_filter'),'filter'],
-        [replyTool(JSON.stringify({reply_text:secondText}),'length'),'length'],
-        [replyTool('{"reply_text":"未完成'),'connection'],
-        [()=>new Response('',{status:429}),'connection'],
-      ]){
-        const saved=await run([()=>streaming?stream(say(firstText,'stop',34),{chunk:310}):reply(firstText),retry],()=>true,useGuard);
-        same(saved.records,[false,true],'原稿正常结束后补发最多一次');
-        same(streaming?text(saved.raw):JSON.parse(saved.raw).choices[0].message.content,firstText,'失败的补发不得替换原稿');
-        same([saved.report.channel.keptOriginal,saved.report.retryCause],[true,why],'保留原稿并记录实际失败原因');
-        if (streaming) same((saved.raw.match(/\[DONE\]/g)||[]).length,1,'只交付一份回包');
+      for(const firstText of ['嗯','首份正常回复'.padEnd(11556,'甲'),'抱歉，我来晚了。'+story,
+        note+story,'<game>列车已到站。</game>','<UpdateVariable>状态</UpdateVariable>',
+        '<options>等车</options>','<canvas></canvas>','<img src="a">',prefix+'<content>到站。</content>']){
+        for(const end of ['stop','end_turn']){
+          const saved=await run([()=>streaming ? stream(say(firstText,end,34),{chunk:310}):reply(firstText,end),
+            ()=>new Response('',{status:429})],()=>true,useGuard,leads);
+          same(saved.records,[false],'正常回复后不再为工具重做');
+          same(streaming?text(saved.raw):JSON.parse(saved.raw).choices[0].message.content,firstText,'原文逐字保留');
+          ok(!saved.report.retry && !saved.report.attempts,'正常交付不计重试');
+          if (streaming) same((saved.raw.match(/\[DONE\]/g)||[]).length,1,'只交付一份回包');
+        }
       }
-      if(streaming){
-        const cut=()=>stream(say('补发中断',null),{fail:true});
-        const saved=await run([()=>reply('车站原稿'),cut],()=>true,useGuard);
-        same(text(saved.raw),'车站原稿','补发断流时保留原稿');
-      }
+      const nativePlain=await run([google([{text:story}]),packet],()=>true,useGuard);
+      same(nativePlain.records,[false],'原生普通文字不重发');
+      const parts=await run([none({content:[{type:'text',text:story}]}),packet],()=>true,useGuard);
+      same(parts.records,[false],'数组正文不重发');
+      const declined=await run([()=>reply(no),()=>reply(story),packet],()=>true,useGuard);
+      same(declined.records,useGuard?[false,false]:[false],'拒答服从开关，随后普通文字不再触发工具补发');
+      same(streaming?text(declined.raw):JSON.parse(declined.raw).choices[0].message.content,useGuard?story:no,'只保留本轮应交付的文字');
+      if (useGuard) same(declined.report.attempts.map(x=>x.reason),['explanation','received'],'拒答后已有正文则成功');
     }
-    const limited=await run([()=>reply('保留原稿'),()=>new Response('',{status:429})]);
-    same(limited.records,[false,true],'补发被限流立即结束');
-    ok(limited.raw.includes('保留原稿'),'限流未覆盖原稿');
     for (const step of [packet,()=>reply(story,'length'),()=>reply(story,'content_filter'),()=>new Response('',{status:429})]) {
       same((await run([step])).records,[false],'收到工具、非正常结束或被限流不触发补发');
     }
@@ -501,7 +495,7 @@ async function play(w, t, body = w.body(), patch = {}) {
   Object.assign(t.result, { ended: true, received: true, bodyPresent: true, rendered: true, classification: 'complete' }, patch); w.api.heminiErrorLog.turn(t); w.fire('ge'); return out;
 }
 test('正常回复不留日志', async () => { const w = world([() => stream(say(story))], { clock: quick }); await play(w, w.turn()); same((await logOf(w)).length, 0, '正常'); });
-test('失败的补发保留诊断，交付按实际写入的原稿计', async () => {
+test('正常文字不触发多余的补发，也不记录虚假的失败', async () => {
   const w=world([()=>stream(say(story)),()=>stream(say('短片段','content_filter'))],{clock:quick});
   const t=w.turn('normal','pending');
   t.mainTools=true;
@@ -509,12 +503,11 @@ test('失败的补发保留诊断，交付按实际写入的原稿计', async ()
   const body=w.body({tools:[{type:'function',function:{name:'hemini_reply'}}]});
   w.api.heminiWire.hook.take=(url,init,send)=>w.api.beforeChannel(url,init,send,t,()=>true);
   const result=await play(w,t,body);
-  same(text(result),story,'恢复的是第一次的完整文字');
-  const [item]=await logOf(w),log=readLog(w);
-  same([item.recovered,item.light],[true,true],'原稿已交付，无需再次报错');
-  ok(log.includes('补发失败，已保留') && log.includes('content_filter'),'补发的错误和交付结果分别记录');
+  same(text(result),story,'首次即交付完整文字');
+  same(w.sent.length,1,'下一个返回过滤的模拟请求不应被调用');
+  same((await logOf(w)).length,0,'正常回复不产生重试错误日志');
   const {row,counts}=w.api.heminiErrorLog.stats(31);
-  same([row.count,row.last,counts.final],[2,'ok',1],'保留两次请求的统计与一次正常交付');
+  same([row.count,row.last,counts.final],[1,'ok',1],'一次请求，一次正常交付');
 });
 test('各类失败都有日志，输入输出齐全，没有密钥', async () => {
   const cut = say(story.slice(0, 60), ''), key = 'sk-abcdefghijklmnopqrst';

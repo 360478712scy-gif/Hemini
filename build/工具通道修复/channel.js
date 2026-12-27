@@ -2073,12 +2073,12 @@ const HeminiToolBody = (() => {
       const forward=async (url,opts) => {
         for (;;) {
           let actual=opts;
-          const repair=opts.hemini?.missingTool;
+          const repair=opts.hemini?.emptyRepair;
           if (merge || choice || repair) {
             const body=JSON.parse(opts.body);
             if (merge) body.messages=combined(body.messages);
             if (choice) body.tool_choice=choice;
-            // 仅在整轮正常结束却没有任何工具调用时补发一次。保留插件选择空间。
+            // 只在正常结束却没有正文时补发一次。保留插件选择空间。
             if (repair && !choice && !job.shared && body.tool_choice==='required')
               body.tool_choice={type:'function',function:{name:REPLY}};
             actual={...opts,body:JSON.stringify(body)};
