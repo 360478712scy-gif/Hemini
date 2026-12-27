@@ -59,7 +59,11 @@ export async function testUpgrade({page, data, root, seen, calls, generate, ver}
   assert(gone(await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)), '当前设置里还有撤掉的规则');
   for (const rules of [saved.extensions.regex_scripts,await page.evaluate(() => SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts)]) {
     assert.equal(rules.filter(r=>r.id.endsWith('01a5b7d2e028')).length,1,'升级后重复格式清理必须生效且只有一份');
-    assert.equal(rules[0].id.slice(-3),'028','格式清理应先于思考和状态栏美化');
+    assert.deepEqual(rules.slice(0, 2).map(r => r.id.slice(-3)), ['029', '028'], '场记隐藏、格式清理应先于思考和状态栏美化');
+    const notes = rules.filter(r => r.id.endsWith('01a5b7d2e029'));
+    assert.equal(notes.length, 1, '升级后场记显示规则应只有一份');
+    assert(!notes[0].disabled && notes[0].markdownOnly && !notes[0].promptOnly, '默认只在显示时隐藏场记');
+    assert.deepEqual(notes[0].placement, [2], '仅处理助手回复');
   }
   if (from !== '1.0.1') assert.equal(await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().getConfig().apologyRetry), true, '旧版里开着的拒答自动重试，升级后要保持开着');
   const waitSave = async () => {

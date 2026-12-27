@@ -32,7 +32,7 @@ function previousFile(from) {
     { encoding:'utf8', maxBuffer:4*1024*1024 });
   if (from === '1.2.10') return execFileSync('git', ['-C', repo, 'show', 'bc2bc32:' + filename],
     { encoding:'utf8', maxBuffer:4*1024*1024 });
-  if (from === '1.0.1') return fs.readFileSync(path.join(repo, filename), 'utf8');
+  if (from === '1.0.1' || from === '1.2.13') return fs.readFileSync(path.join(repo, filename), 'utf8');
   if (['1.1.3','1.1.4','1.1.5','1.2.7'].includes(from))
     return execFileSync('git', ['-C', repo, 'show', '4b8a8ad59819dc353c9e6e39e03e7092b24a4381:' + filename],
       {encoding:'utf8', maxBuffer:4*1024*1024});
@@ -167,7 +167,8 @@ import {sendTool} from './host-cases.mjs';
 } finally {await browser.close()}
 `;
     // HEMINI_UPGRADE_ONLY=1.1.5 可以只测一个版本
-    for (const [from,expected] of [['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
+    for (const [from,expected] of [['1.2.13','9276558b567defe3bff9b56e9ce74af7c5eb92a6c52ebd55fb1d09a95113b716'],
+      ['1.0.1','416aea45f515656cbffcb9505ef1448b6b449247ff6529069d800dddad13ac41'],
       ['1.1.0','a763ecb8691e08c232e438fd1296c63ee9d9fe886dfb74491ba439eac25e672a'],
       ['1.1.1','e928627b4783b2c2a4b0130b1f6c84c272efcffbb3cedce24f92226b6d7e120f'],
       ['1.1.2','959fbc0ed59f8b11d759c8559dc62777608ead96971a83e5ec933873ddfd9453'],
