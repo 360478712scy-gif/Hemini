@@ -9,7 +9,9 @@ const heminiInherit = (() => {
   // 和出厂的一模一样，才算没人动过
   function untouched(p) {
     const o = order(p), rx = p.extensions?.regex_scripts || []; if (o.length !== Object.keys(FACTORY.order).length || rx.length !== Object.keys(FACTORY.regex).length) return false;
-    return o.every(x => FACTORY.order[x?.identifier] === !!x?.enabled) && rx.every(r => FACTORY.regex[r?.id] === !r?.disabled) && Object.entries(FACTORY.params).every(([k, v]) => p[k] === v);
+    if (p.prompts?.length !== Object.keys(FACTORY.texts).length || p.prompts.some(x => FACTORY.texts[x?.identifier] !== heminiStamp(x?.content))) return false;
+    const ids = Object.keys(FACTORY.order);
+    return o.every((x, i) => x?.identifier === ids[i] && FACTORY.order[x.identifier] === !!x.enabled) && rx.every(r => FACTORY.regex[r?.id] === !r?.disabled) && Object.entries(FACTORY.params).every(([k, v]) => p[k] === v);
   }
   // 眼下真正在用的设置：在酒馆里拖了滑块、拨了开关，没点保存的话只在这里，不在预设文件里
   const LIVE = { temperature: 'temp_openai', top_p: 'top_p_openai' };
@@ -19,9 +21,9 @@ const heminiInherit = (() => {
   }
 
   // ── 备份 ── 放在这个标签页里，刷新了也在。面板程序占了两兆多，不存它，用的时候从现在这份里补回来
-  const slim = p => { const v = copy(p), s = panel(v); v.hemini_from = ver(p); if (s) s.content = ''; return v; }, held = new Map();
+  const slim = p => { const v = copy(p), s = panel(v); v.hemini_from = ver(p); if (s) { v.hemini_originals = updaterEngine.originalTexts(p); s.content = ''; } return v; }, held = new Map();
   const put = (k, v) => { held.set(k, v); try { v ? W.sessionStorage.setItem(k, JSON.stringify(v)) : W.sessionStorage.removeItem(k); } catch { try { W.sessionStorage.removeItem(k); } catch { } } }, take = k => { if (held.get(k)) return held.get(k); try { return JSON.parse(W.sessionStorage.getItem(k) || 'null'); } catch { return null; } };
-  const fill = (p, from) => { const v = copy(p), s = panel(v), f = panel(from); delete v.hemini_from; if (s && f) Object.assign(s, copy(f), { enabled: true }); return v; };
+  const fill = (p, from) => { const v = copy(p), s = panel(v), f = panel(from); delete v.hemini_from; delete v.hemini_originals; if (s && f) Object.assign(s, copy(f), { enabled: true }); return v; };
 
   const seen = n => !!get(n)?.extensions?.[MARK] || !!box().seen?.[n], live = n => { if (named() === n && oai().extensions) oai().extensions[MARK] = 1; };
   function settle(n) { (box().seen ||= {})[n] = PRESET_VER; box().last = n; keep(); }

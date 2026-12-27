@@ -16,17 +16,16 @@ async function copyModelPrompt(b) {
 // 按意思找旧事：挑一种接法，跟着两步做完。测通了就自动接上，有旧卷就顺手编好目录。
 // 检索连接单独建草稿，只在接上或保存时替换运行中的连接，密钥不进入 HTML 或诊断快照。
 function createModelUI(model, refresh) {
-  let host, root, release, restore, afterClose, indexing = false;
+  let host, root, release, restore, afterClose, refreshIndex;
   function close() {
     if (!host) return;
-    if (indexing) model.cancel('build');
+    refreshIndex = null;
     model.cancel('test');
     const d = root.querySelector('dialog');
     if (d?.open) { heminiForm.unsheet(d); d.close(); }
     const notify = afterClose, focus = restore;
     host.remove(); release?.();
     host = root = release = restore = afterClose = null;
-    indexing = false;
     try { if (!runtimeDisposed) notify?.(); } finally { focus?.(); }
   }
   function open(onClose) {
@@ -45,7 +44,7 @@ function createModelUI(model, refresh) {
     const link = (label, url) => '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="' + url + '">' + esc(label) + ' <span aria-hidden="true">↗</span></a>';
     const field = (kind, key, title, value, hint, type = 'text') => '<label class="lab-input"><span>' + title + '</span><input type="' + type + '" autocomplete="off" spellcheck="false" autocapitalize="none" data-connection="' + kind + '-' + key + '" value="' + esc(value) + '" placeholder="' + esc(hint) + '"></label>';
     const way = (id, name, hint) => '<button type="button" class="mw-way" role="radio" data-model="' + id + '" aria-checked="false"><i class="o" aria-hidden="true"></i><b>' + esc(name) + '</b><small>' + esc(hint) + '</small></button>';
-    const list = items => '<ol>' + items.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol>', keyHint = kind => start[kind].key ? '已填写 · 仅本页' : T.mwKeyHint;
+    const list = items => '<ol>' + items.map(x => '<li>' + esc(x) + '</li>').join('') + '</ol>', keyHint = kind => start[kind].key ? (start.remember ? '本机已记住' : '已填写 · 仅本页') : T.mwKeyHint;
     const setRow = (key, control) => '<div class="set-row"><div class="set-copy"><span class="set-title"><b>' + esc(titleOf(key)) + '</b></span><small>' + esc(hintOf(key)) + '</small></div>' + control + '</div>';
     dialog.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2 tabindex="-1" id="models-title">' + esc(titleOf('semantic')) + '</h2></div><button type="button" class="close-btn" data-model="close" aria-label="关闭">×</button></header><main class="detail mw">' +
       '<p class="mw-lead">' + esc(T.mwLead) + '</p>' +
@@ -65,7 +64,8 @@ function createModelUI(model, refresh) {
           '<p class="lab-notice"></p><div class="mw-join"><button type="button" class="primary" data-test="embed" data-join>' + esc(T.mwTestJoin) + '</button><span role="status" data-response="embed"></span></div>' +
         '</div></section>' +
       '</div>' +
-      '<section class="mw-done" hidden><i aria-hidden="true"></i><div><h3>' + esc(T.mwDoneTitle) + '</h3><p data-done-text></p><p id="mem-count"></p></div></section>' +
+      '<section class="mw-done" hidden><i aria-hidden="true"></i><div><h3>' + esc(T.mwDoneTitle) + '</h3><p data-done-text></p><p id="mem-count"></p><button type="button" class="quiet" data-model="edit">修改连接</button></div></section>' +
+      '<div class="set-row"><div class="set-copy"><b>在本机记住连接和密钥</b><small>保存在此浏览器，刷新后自动连接。共用设备建议关闭。</small></div>' + checkbox('remember',start.remember,'记住连接和密钥') + '</div>' +
       '<details class="fold mw-more"><summary><span>' + esc(T.mwMoreFold) + '</span></summary><div class="fold-body">' +
         '<p class="p-note">' + esc(T.mwRankNote) + '</p>' + setRow('rank', checkbox('rank', start.rank.on, titleOf('rank'))) +
         '<div class="lab-inputs">' + field('rank', 'url', 'Cohere 兼容地址', start.rank.url, 'https://…/v2/rerank', 'url') + field('rank', 'model', '模型名', start.rank.model, '填写服务提供的名称') + field('rank', 'key', '密钥', '', keyHint('rank'), 'password') + '</div>' +
@@ -107,7 +107,7 @@ function createModelUI(model, refresh) {
       return true;
     }
     function status() {
-      const n = pool().length, state = model.state();
+      const n = pool().length, state = model.state(), indexing = state.manual;
       const origins = ['embed', 'rank'].filter(checked).map(kind => service(input(kind, 'url').value));
       const local = origins.length && origins.every(x => x === LOCAL_SEARCH), cloud = origins.length && origins.every(x => x === SILICON);
       find('.lab-notice').textContent = cloud ? T.cloudNote : hintOf(local ? 'localPrivate' : 'privacy');
@@ -121,7 +121,7 @@ function createModelUI(model, refresh) {
         const current = model.editor()[kind], url = input(kind, 'url').value.trim(), secret = input(kind, 'key').value;
         return { on: checked(kind), url, model: input(kind, 'model').value.trim(), key: secret || (url === current.url && !input(kind, 'key').dataset.reset ? current.key : '') };
       };
-      return { embed: entry('embed'), rank: entry('rank'), cards: checked('cards') };
+      return { embed: entry('embed'), rank: entry('rank'), cards: checked('cards'), remember: checked('remember') };
     }
     function edited(e) {
       dirty = true;
@@ -144,23 +144,26 @@ function createModelUI(model, refresh) {
     function save() {
       try {
         const data = values();
-        for (const kind of ['embed', 'rank']) if (!data[kind].on) data[kind].key = ''; else if (missingSecret(data[kind], kind)) return false;
+        for (const kind of ['embed', 'rank']) if (data[kind].on && missingSecret(data[kind], kind)) return false;
         const stored = model.configure(data);
         for (const kind of ['embed', 'rank']) {
           const endpoint = model.editor()[kind], secret = input(kind, 'key'); input(kind, 'url').value = endpoint.url;
-          secret.value = ''; delete secret.dataset.reset; secret.placeholder = endpoint.key ? '已填写 · 仅本页' : service(endpoint.url) === SILICON ? T.mwKeyHint : '本地服务可留空';
+          secret.value = ''; delete secret.dataset.reset; secret.placeholder = endpoint.key ? (model.editor().remember ? '本机已记住' : '已填写 · 仅本页') : service(endpoint.url) === SILICON ? T.mwKeyHint : '本地服务可留空';
         }
-        msg.textContent = stored ? '已保存' : '本页已生效'; dirty = false; status(); refresh(); return true;
+        flip('remember', model.editor().remember);
+        msg.textContent = !stored ? '本页已生效，浏览器保存失败' : data.remember ? '本机已记住' : data.embed.key || data.rank.key ? '设置已保存，密钥仅本页有效' : '已保存';
+        dirty = false; status(); refresh(); return stored;
       } catch { msg.textContent = '请核对 HTTPS 地址和模型名。本机可用 HTTP。'; return false; }
     }
     async function runIndex() {
-      if (indexing) { model.cancel('build'); return; }
-      indexing = true; status();
+      if (model.state().manual) { model.cancel('build'); return; }
       try {
-        const size = await model.build(pool(), (n, total) => { count.textContent = '已整理 ' + n + ' / ' + total; });
+        const job = model.build(pool(), (n, total) => { count.textContent = '已整理 ' + n + ' / ' + total; });
+        status();
+        const size = await job;
         msg.textContent = size == null ? '已停止' : '索引已更新';
       } catch (error) { msg.textContent = error.message === 'cancel' ? '已停止' : '已保留完成的部分，请检查连接。'; }
-      finally { if (host?.shadowRoot === dialog.getRootNode()) { indexing = false; status(); refresh(); } }
+      finally { refreshIndex?.(); if (!runtimeDisposed) refresh(); }
     }
     async function tryIt(b, kind) {
       const reply = find('[data-response="' + kind + '"]'), join = b.hasAttribute('data-join'), attempt = values();
@@ -172,8 +175,11 @@ function createModelUI(model, refresh) {
         const n = await model.test(attempt, kind);
         if (!same()) return;
         reply.textContent = kind === 'embed' ? '已连接 · ' + n + ' 维' : '已连接 · 返回 ' + n + ' 条';
-        if (join && save()) { joined(true); find('[data-model="done"]').focus({ preventScroll: true }); if (pool().length) runIndex(); }
-      } catch { if (same()) { reply.dataset.bad = ''; reply.textContent = kind === 'rank' ? hintOf('vectorError') : kind_ === 'bge' ? T.mwFailLocal : kind_ === 'cloud' ? T.mwFailCloud : T.mwFailOwn; } }
+        if (join && save()) { joined(true); find('[data-model="done"]').focus({ preventScroll: true }); if (pool().length && !model.state().manual) runIndex(); }
+       } catch (err) { if (same()) { reply.dataset.bad = ''; reply.textContent =
+        /^http-\d{3}$/.test(err.message) ? '服务返回 HTTP ' + err.message.slice(5) + '，请检查接口和权限。' :
+        kind === 'embed' && /^(count|vector|index|norm|dimension)$/.test(err.message) ? '接口没有返回可用向量，请选支持 embeddings 的模型。' :
+        kind === 'rank' ? hintOf('vectorError') : kind_ === 'bge' ? T.mwFailLocal : kind_ === 'cloud' ? T.mwFailCloud : T.mwFailOwn; } }
       finally { b.disabled = false; }
     }
     find('.mw-more').addEventListener('toggle', foot);
@@ -186,6 +192,8 @@ function createModelUI(model, refresh) {
       const k = b.dataset.modelToggle, action = b.dataset.model;
       if (k) { flip(k, !checked(k)); edited(); return; }
       if (b.dataset.test) return tryIt(b, b.dataset.test);
+      if (action === 'edit') { joined(false); show('own'); status(); return; }
+      if (action === 'done' && dirty && !save()) return;
       if (action === 'close' || action === 'done') return close();
       if (['local', 'bge', 'cloud'].includes(action)) return pick(action);
       if (action === 'own') { show('own'); flip('embed', true); input('embed', 'url').focus(); status(); return; }
@@ -194,7 +202,7 @@ function createModelUI(model, refresh) {
       if (action === 'index') return void runIndex();
     });
     const from = service(start.embed.url); show(!start.embed.url ? '' : from === LOCAL_SEARCH ? 'bge' : from === SILICON ? 'cloud' : 'own');
-    status(); joined(start.embed.on); heminiForm.sheet(dialog);
+    refreshIndex = status; status(); joined(start.embed.on); heminiForm.sheet(dialog);
     heminiVectorOffer.mark(); watchHeminiScroll(dialog); find('h2').focus({ preventScroll: true });
   }
   return { open, close };

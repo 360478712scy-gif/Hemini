@@ -1,4 +1,4 @@
-// 可选的语义检索。地址和模型名留在本机，密钥与开关只在本页存活。绝不从主模型设置借用凭据。
+// 可选的语义检索。仅在玩家明确选择时记住在线连接。绝不从主模型设置借用凭据。
 function createSemanticSearch() {
   const KEY = 'hemini-retrieval-v1';
   const MAX_DOCS = 768, MAX_BYTES = 12 * 1024 * 1024, BATCH = 24;
@@ -12,13 +12,25 @@ function createSemanticSearch() {
       const x = stored?.[kind];
       const url = typeof x?.url === 'string' ? x.url : '', name = typeof x?.model === 'string' ? x.model : '';
       let home = false; try { home = !!name && /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(url).hostname); } catch { }
-      return { ...empty(), url, model: name, on: x?.on === true && home };
+      const remember = stored?.remember === true;
+      if (remember && x?.on === true) {
+        try { return profile({ [kind]: x }, kind); } catch { }
+      }
+      return { ...empty(), url, model: name, on: x?.on === true && home && !x?.key };
     };
-    return { embed: read('embed'), rank: read('rank'), cards: false };
+    return { embed: read('embed'), rank: read('rank'), cards: stored?.cards === true, remember: stored?.remember === true };
   };
-  let cfg = load();
+  let cfg;
   const loopback = url => /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
-  const waitLimit = () => [cfg.embed,cfg.rank].some(x => x.on && !loopback(new URL(x.url))) ? 2200 : 1000;
+  // 测通的连接按实测速率留出时间。检索失败时仍用原来的文字检索，不取消正文。
+  const latency = new Map();
+  const keyOf = c => JSON.stringify([c.url,c.model]);
+  const waitLimit = () => {
+    const list = [cfg.embed,cfg.rank].filter(x => x.on);
+    const usual = list.some(x => !loopback(new URL(x.url))) ? 2200 : 1000;
+    const measured = list.reduce((total,c) => total + (latency.get(keyOf(c)) || 0),0);
+    return Math.max(usual, Math.min(8000, Math.ceil(measured * 1.5)));
+  };
   function address(raw, kind) {
     if (raw.length > 2048 || /[?#]/.test(raw)) throw Error('endpoint');
     const url = new URL(raw);
@@ -36,13 +48,14 @@ function createSemanticSearch() {
     if (!raw.on && !raw.url) return empty();
     try {
       const url = address(String(raw.url || '').trim(), kind);
-      if ((raw.on && !model) || model.length > 180 || /\s/.test(model)) throw Error('model');
-      return { on: raw.on === true, url, model, key: raw.on === true ? String(raw.key || '').trim() : '' };
+      if (raw.on && (!model || /[\r\n]/.test(model))) throw Error('model');
+      return { on: raw.on === true, url, model, key: String(raw.key || '').trim() };
     } catch (e) {
       if (!raw.on) return empty();
       throw e;
     }
   }
+  cfg = load();
   function cancel(kind) {
     if (!kind) epoch++;
     if (!kind || kind === 'query') queryId++;
@@ -52,15 +65,20 @@ function createSemanticSearch() {
     cancel(); index.clear(); indexBytes = 0; capacity = MAX_DOCS;
   }
   function configure(input) {
-    const next = { embed: profile(input, 'embed'), rank: profile(input, 'rank'), cards: input?.cards === true };
+    const next = { embed: profile(input, 'embed'), rank: profile(input, 'rank'), cards: input?.cards === true, remember: input?.remember === true };
     if (next.embed.url !== cfg.embed.url || next.embed.model !== cfg.embed.model || next.embed.key !== cfg.embed.key ||
-        !next.embed.on || next.cards !== cfg.cards) clear();
-    else cancel();
+        !next.embed.on) clear();
+    else cancel('query');
     cfg = next;
-    // 本机服务记住开着没有，刷新以后接着用；在线服务要密钥也可能计费，仍旧只在本页有效
-    const fields = ({ url, model, on, key }) => { let home = false; try { home = !!url && loopback(new URL(url)); } catch { } return on && home && !key ? { url, model, on: true } : { url, model }; };
-    try { W.localStorage.setItem(KEY, JSON.stringify({ embed: fields(cfg.embed), rank: fields(cfg.rank) })); }
-    catch { return false; }
+    // 默认只恢复无密钥的本机服务。保存时一次替换整份连接，防止改地址后沿用旧密钥。
+    const fields = ({ url, model, on, key }) => cfg.remember ? {url, model, on, key}
+      : on && url && !key && loopback(new URL(url)) ? {url, model, on} : {url, model};
+    try { W.localStorage.setItem(KEY, JSON.stringify({ embed: fields(cfg.embed), rank: fields(cfg.rank), cards: cfg.cards, remember:cfg.remember })); }
+    catch {
+      try { W.localStorage.removeItem(KEY); } catch { }
+      cfg.remember = false;
+      return false;
+    }
     return true;
   }
   const state = () => ({ embed: cfg.embed.on, rank: cfg.rank.on, cards: cfg.cards, size: index.size, manual,
@@ -82,12 +100,16 @@ function createSemanticSearch() {
     const headers = { 'Content-Type': 'application/json' };
     if (connection.key) headers.Authorization = 'Bearer ' + connection.key;
     if (signal.aborted) throw Error('cancel');
+    const start = Date.now();
     const response = await W.fetch(connection.url, { method: 'POST', signal, headers, credentials: 'omit',
       referrerPolicy: 'no-referrer', redirect: 'error', cache: 'no-store', body: JSON.stringify({ model: connection.model, ...body }) });
     if (signal.aborted) throw Error('cancel');
-    if (!response.ok) throw Error('http');
+    if (!response.ok) throw Error('http-' + response.status);
     const value = await response.json();
     if (signal.aborted) throw Error('cancel');
+    const key = keyOf(connection);
+    if (latency.size > 8) latency.delete(latency.keys().next().value);
+    latency.set(key, Math.max(latency.get(key) || 0, Date.now() - start));
     return value;
   }
   function vector(v) {
@@ -266,7 +288,7 @@ function createSemanticSearch() {
       if (vectors && unique.length > 1) {
         const median = unique[Math.floor(unique.length / 2)].score;
         if (high < 0.5) return;
-        floor = Math.max(floor, median + 0.065);
+        if (unique.length > 3 || high < 0.75) floor = Math.max(floor, median + 0.065);
       }
       if (!vectors && unique.length > 1 && high - unique.at(-1).score < 0.01) return;
       // 相似度只作初筛。普通追问保留两个相近片段，别让弱候选占满发送额度。
@@ -320,7 +342,13 @@ function createSemanticSearch() {
           } catch { if (!signal.aborted) stats.rankFailed = true; }
         }
       }, waitLimit(), 'query');
-    } catch (e) { stats.timeout = e.message === 'timeout'; }
+    } catch (e) {
+      stats.timeout = e.message === 'timeout';
+      if (stats.timeout && version === epoch && id === queryId) {
+        const slow = stats.ranked === 0 && stats.indexed && cfg.rank.on ? cfg.rank : cfg.embed.on ? cfg.embed : cfg.rank;
+        latency.set(keyOf(slow),waitLimit());
+      }
+    }
     if (version !== epoch || id !== queryId) return null;
     // 缓存只按实际片段复用。回到卷时再次绑定整卷指纹，换卷、编辑后的迟到结果不得沿用。
     const byId = new Map(docs.map(d=>[d.id,d])), linked = new Map();

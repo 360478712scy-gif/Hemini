@@ -24,9 +24,11 @@ function createArchiveTool(ArchiveError, serviceFailure, fields) {
     const cfg=externalProtocol?.getConfig?.();
     return !!cfg?.toolBody && cfg.mode !== 'off';
   }
-  async function request(base, provider, signal, send) {
+  // 仅当前独立连接记住明确的协议不兼容。改连接即重置，不会串到其他服务。
+  const plain = new WeakSet();
+  async function request(base, provider, signal, send, connection) {
     const cfg = externalProtocol?.getConfig?.();
-    if (!cfg?.toolBody || cfg.mode === 'off') return send(base);
+    if (!cfg?.toolBody || cfg.mode === 'off' || plain.has(connection)) return send(base);
     const data=withTool(base,provider);
     if (provider==='chat' && typeof HeminiToolBody!=='undefined') HeminiToolBody?.connectionTools?.(data,true);
     const submit=async payload=>{
@@ -36,7 +38,12 @@ function createArchiveTool(ArchiveError, serviceFailure, fields) {
     };
     try { return await submit(data); }
     catch (e) {
-      // 兼容两种 OpenAI 选取写法。第二次仍指定归档工具，保留原消息、模型与额度。
+      // 仅有明确的不支持错误才换协议，已经收到的稿件不补发。
+      if (connection && !signal?.aborted && ['unsupportedTool','noTools'].includes(serviceFailure(e).kind)) {
+        plain.add(connection);
+        return submit(base);
+      }
+      // 酒馆原连接仍保留两种选取写法。
       if (signal?.aborted || provider!=='chat' || data.chat_completion_source==='claude' ||
           serviceFailure(e).kind!=='unsupportedTool') throw e;
       const choice=data.tool_choice==='required' ? {type:'function',function:{name}} : 'required';

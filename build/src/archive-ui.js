@@ -3,6 +3,8 @@
 function createArchiveUI(port) {
   const sections = { volumes:'分卷纪要', ledger:'长期账本', settings:'归档设置' };
   let host, root, release, restore, state, draft, out = false, off = null;
+  // 关窗先保留本页草稿。只在原聊天、原分支和原版档案里接续。
+  const drafts = new Map();
   const find = s => root?.querySelector(s);
   const btn = (id, text, cls = 'quiet', attr = '') =>
     '<button type="button" class="' + cls + '" data-sa="' + esc(id) + '"' + attr + '>' + esc(text) + '</button>';
@@ -25,18 +27,44 @@ function createArchiveUI(port) {
     else draft.edits.set(key,value);
     setModalStatus('');
   }
-  const save = (owner = draft) => {
+  function save(owner = draft) {
+    if (owner.scope !== port.scope()) return;
     const edits = new Map(owner.edits);
-    return port.save(edits, () => {
-      if (owner !== draft) return;
-      for (const [key,value] of edits) if (draft.edits.get(key) === value) draft.edits.delete(key);
+    if (owner.saving?.size === edits.size && [...edits].every(([k,v]) => owner.saving.get(k) === v)) return;
+    owner.saving = edits;
+    const saved = () => {
+      for (const [key,value] of edits) if (owner.edits.get(key) === value) owner.edits.delete(key);
+      if (!owner.edits.size && drafts.get(owner.scope) === owner) drafts.delete(owner.scope);
+    };
+    return port.save(edits, saved, () => {
+      if (owner.saving === edits) owner.saving = null;
+      if (!draft && drafts.get(owner.scope) === owner && owner.scope === port.scope() && owner.edits.size)
+        notifyPanelToast('本次修改未能保存，重开档案可继续编辑。', true);
     });
-  };
-  // keep：改了没存就关，替玩家存上（正在归档的，port 会先记着，归档完再写）。换了聊天才来关的不能存，不然会写进另一个聊天里
+  }
+  function resumeDraft() {
+    if (draft.scope == null) draft.scope = state.scope;
+    if (state.scope !== draft.scope || draft.edits.size) return false;
+    const old = drafts.get(draft.scope);
+    if (!old) return false;
+    // 保存过程中可能短暂显示待提交的值。等结果确定再判断是否同一版。
+    if (old.source !== state.source) {
+      if (!state.busy) drafts.delete(draft.scope);
+      return false;
+    }
+    drafts.delete(draft.scope);
+    draft.edits = old.edits;
+    draft.tab = old.tab;
+    draft.at = old.at;
+    return true;
+  }
   function closeModal(keep = true) {
     if (!host) return; off?.(); off = null;
     summaryEngine.api.cancelList();
-    if (keep && draft.edits.size) save();
+    if (draft.edits.size) {
+      drafts.set(draft.scope, draft);
+      if (keep) save();
+    }
     const dialog = find('dialog');
     if (dialog?.open) { heminiForm.unsheet(dialog); dialog.close(); }
     host.remove(); release?.(); notifyPanelRefresh(); restore?.();
@@ -65,13 +93,13 @@ function createArchiveUI(port) {
       return '<div class="sum-step">' + adjust(-n) + '<span>' + value + '</span>' + adjust(n) + '</div>';
     };
     return '<div class="sum-cfg">' +
-      row('auto',toggleSwitch('toggleAuto',c.autoEnabled,titleOf('auto'),state.busy).replace('data-act=', 'data-sa=')) +
+      row('auto',toggleSwitch('toggleAuto',c.autoEnabled,titleOf('auto'),false).replace('data-act=', 'data-sa=')) +
       vectorRow() +
       row('side',summaryModelPicker(c, port.profiles()).replace(/<(select|input|button) /g, state.busy ? '<$1 disabled ' : '<$1 '),true) +
       row('batch',step('stepBatch','每批条数',c.batchSize,2,6,40)) +
       row('keep',step('stepKeep','保留条数',c.keepRecent,1,4,20)) +
       (state.vols.length ? row('undo',btn('undo','撤销归档','quiet grave',state.busy ? ' disabled' : '')) : '') +
-      '</div>' + note('每卷最多约 24,000 字，不会拆分单条消息。开场白与最近 ' + c.keepRecent + ' 条消息始终保留原文。' + (c.autoEnabled ?
+      '</div>' + note('常规每卷约 24,000 字，超长单楼单独成卷。开场白与最近 ' + c.keepRecent + ' 条消息始终保留原文。' + (c.autoEnabled ?
         '待归档内容达到 ' + c.batchSize + ' 条、约 ' + state.badge.autoThreshold.toLocaleString('zh-CN') +
         ' 字，或下一条消息超出单卷容量时，自动归档一卷。' : '自动归档当前已关闭。'));
   }
@@ -138,10 +166,12 @@ function createArchiveUI(port) {
     const body = find('#sum-body'), top = reset ? 0 : body.scrollTop, had = state?.vols.length, newest = !state || draft.at === had - 1, cur = state?.vols[draft.at], writing = root.activeElement?.matches('#sum-body textarea') || !!cur && draft.edits.has('vol/' + port.volumeKey(cur));
     state = port.view();
     const {badge,count,busy} = state;
+    const resumed = resumeDraft();
+    if (resumed || !draft.edits.size) draft.source = state.source;
     draft.tab ??= 'volumes';
     if (state.cfg.modelMode !== 'api') draft.connection = false;
     find('dialog').toggleAttribute('data-connection', !!draft.connection);
-    if (newest && !writing && state.vols.length !== had || !state.vols[draft.at]) { draft.at = state.vols.length - 1; draft.turn = had != null; }      // 正看着最新一卷时又归档了一卷，就跟过去；正在改字的不跟，免得把写到一半的那一卷换走
+    if (!resumed && newest && !writing && state.vols.length !== had || !state.vols[draft.at]) { draft.at = state.vols.length - 1; draft.turn = had != null; }      // 正看着最新一卷时又归档了一卷，就跟过去；正在改字的不跟，免得把写到一半的那一卷换走
     find('dialog').dataset.tab = draft.tab;
     find('#sum-sub').textContent = '已归档 ' + badge.volumeCount + ' 卷 · 待归档 ' + badge.pendingCount + ' 条' +
       (badge.protectedCount ? ' · 保留状态 ' + badge.protectedCount + ' 条' : '') +

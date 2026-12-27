@@ -317,7 +317,7 @@ const HeminiToolBody = (() => {
     return { read, complete, brief:()=>note, cut:()=>cut, repaired: () => repaired };
   }
 
-  function mergeReplyBodies(parts, receiving=false) {
+  function mergeReplyBodies(parts, receiving=false, ids) {
     if (parts.length===1) return parts[0] || '';
     let body='', last='';
     for (const [i,part] of parts.entries()) {
@@ -327,7 +327,9 @@ const HeminiToolBody = (() => {
       else {
         const n=Math.min(body.length,part.length);
         let match=0;
-        if (n>=3) {
+        // 不同编号的完整调用可以重复同一句台词。整段重播和累计整稿仍由上面的比较处理。
+        const separate=ids?.[i] && ids[i-1] && ids[i]!==ids[i-1];
+        if (n>=3 && !separate) {
           const prefix=new Uint32Array(n);
           for (let i=1,k=0;i<n;i++) {
             while(k && part[k]!==part[i]) k=prefix[k-1];
@@ -405,14 +407,14 @@ const HeminiToolBody = (() => {
   }
 
 
-  function decodeReplies(args) {
+  function decodeReplies(args, ids) {
     const parts=args.map(raw=>{
       const dec=sequenceReader(false);
       return {body:dec.read(raw), brief:dec.brief(), complete:dec.complete, repaired:dec.repaired};
     });
     return {
       brief:parts[0]?.brief,
-      body:mergeReplyBodies(parts.map(p=>p.body)),
+      body:mergeReplyBodies(parts.map(p=>p.body),false,ids && parts.map((p,i)=>p.complete() && ids[i])),
       complete:resolved(parts),
       repaired:parts.some(p=>p.repaired()),
     };
@@ -609,7 +611,8 @@ const HeminiToolBody = (() => {
           }
         }
         if (states.length>1) states.sort((a,b)=>a.n-b.n || a.seq-b.seq);
-        const nextStory = states.length===1 ? states[0].body : mergeReplyBodies(states.map(s=>s.body),states.at(-1)?.dec.receiving());
+        const nextStory = states.length===1 ? states[0].body : mergeReplyBodies(states.map(s=>s.body),
+          states.at(-1)?.dec.receiving(),states.map(s=>s.dec.complete() && s.id));
         if (nextStory !== story && nextStory) status.updates++;
         story = nextStory;
         const separate=turn.sceneBrief && story && plain && (leadEnd(plain) || toolPlan(plain));
@@ -1209,7 +1212,7 @@ const HeminiToolBody = (() => {
     let saved;
     function flush() {
       if (saved) {
-        const restored={role:'assistant',content:saved.body};
+        const restored={...(out[saved.index] || {role:'assistant'}),content:saved.body};
         out[saved.index]=restored;
       }
       saved=null;
@@ -1230,13 +1233,21 @@ const HeminiToolBody = (() => {
       if (!dropped.size) { out.push(m); continue; }
       const bad=c=>dropped.has(c.id) && c.function?.name===REPLY;
       const keep=calls.filter(c=>!bad(c));
-      const restored=decodeReplies(calls.filter(bad).map(c=>c.function.arguments));
+      const failed=calls.filter(bad);
+      const restored=decodeReplies(failed.map(c=>c.function.arguments),failed.map(c=>c.id));
+      const content=typeof m.content==='string' ? m.content.trim() : m.content;
+      const clock=typeof content==='string' && /^<clock>[^<>]*<\/clock>$/i.test(content);
+      const at=out.length;
       if (keep.length) out.push({...m,tool_calls:keep});
-      else if (m.content) { const copy={...m}; delete copy.tool_calls; out.push(copy); }
+      else if (content) { const copy={...m}; delete copy.tool_calls; out.push(copy); }
       out.push(...replies.filter(r=>r.content!==failure || !dropped.has(r.tool_call_id)));
-      if (restored.complete && restored.body.trim() && !m.content) {
-        saved={index:out.length,body:restored.body};
-        out.push(null);
+      if (restored.complete && restored.body.trim() && (!content || clock)) {
+        // 只补缺失的正文，保留时间栏与插件调用。如果后面有已采用的正文，仍优先用后者。
+        if (clock && !keep.length) saved={index:at,body:joinReply(content,restored.body)};
+        else {
+          saved={index:out.length,body:restored.body};
+          out.push(null);
+        }
       }
       i=end-1;
     }
@@ -1594,8 +1605,8 @@ const HeminiToolBody = (() => {
       function external() {
         if (turn) turn.report.channel.external=turn.result.tool=true;
       }
-      function decode(args) {
-        const result=decodeReplies(args);
+      function decode(args,ids) {
+        const result=decodeReplies(args,ids);
         repaired ||= result.repaired;
         incomplete ||= !result.complete;
         return turn?.sceneBrief ? showScene(result.body,result.brief) : result.body;
@@ -1629,7 +1640,7 @@ const HeminiToolBody = (() => {
         if (!own.length) continue;
         converted=true;
         if (own.every(c=>Number.isInteger(c.index))) own.sort((a,b)=>a.index-b.index);
-        const body=decode(own.map(c=>c.function.arguments));
+        const body=decode(own.map(c=>c.function.arguments),own.map(c=>c.id));
         const rest=calls.filter(c=>!ours(c));
         if (typeof msg.content==='string' || msg.content==null) msg.content=combine(msg.content || '',body);
         else if (Array.isArray(msg.content) && body) append(msg.content,{type:'text',text:body});
@@ -1659,12 +1670,13 @@ const HeminiToolBody = (() => {
         const out=[];
         for (let i=0;i<list.length;) {
           if (!ours(list[i])) { out.push(list[i++]); continue; }
-          const args=[];
+          const args=[],ids=[];
           while (i<list.length && ours(list[i])) {
             const t=list[i++];
             args.push(t.functionCall?.args ?? t.input);
+            ids.push(t.functionCall?.id ?? t.id);
           }
-          const text=decode(args);
+          const text=decode(args,ids);
           append(out,list===j.content ? {type:'text',text} : {text});
         }
         // 酒馆 Google 非流式回包同时含原生 parts 和供聊天窗口读取的 content。
@@ -1784,7 +1796,7 @@ const HeminiToolBody = (() => {
           visible.push(x.body);
           if (!final && x.dec.receiving()) break;
         }
-        let body=mergeReplyBodies(visible);
+        let body=mergeReplyBodies(visible,false,s.replies.map(x=>x.dec.complete() && x.id));
         if (!s.plain || leadEnd(s.plain) || toolPlan(s.plain)) body=layout(body,s.replies[0]?.dec,s.sent,final);
         if (!index) state.path='tool';
         if (!s.sent && s.plain && body.startsWith(s.plain)) s.sent=s.plain;
@@ -2101,15 +2113,16 @@ const HeminiToolBody = (() => {
         choice?.message?.tool_calls || (Array.isArray(data?.content) ? data.content.filter(p=>p?.type==='tool_use') :
         message?.tool_calls);
       if (!calls) return;
-      const params=[], peers=[];
+      const params=[], ids=[], peers=[];
       for (const call of Array.isArray(calls) ? calls : [calls]) {
         if (!call) continue;
         const f=call.function ?? call.functionCall ?? call;
         if (f.name!==REPLY) { peers.push(call); continue; }
         params.push(f.arguments ?? f.args ?? f.input);
+        ids.push(call.id ?? f.id);
       }
       if (!params.length) return;
-      const decoded=decodeReplies(params);
+      const decoded=decodeReplies(params,ids);
       if (!decoded.body.trim()) return;
       let rest;
       if (peers.length) {

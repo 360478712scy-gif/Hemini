@@ -1159,7 +1159,8 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     api.setConfig({wordMin:8000,wordMax:8000,wordLinked:true});
     check(text(run(sequence(),{params:{...pg,max_tokens:65535}})).includes('8,000～8,000') &&
       latest().words.target===8000,'相同上下限得出单一目标');
-    check(api.setConfig({wordMin:3000,wordMax:20001}).wordMax===2400,'损坏的超限设置不进入请求');
+    check(api.setConfig({wordMin:3000,wordMax:20001}).wordMax===20001 &&
+      text(run(sequence(),{params:{...pg,max_tokens:65535}})).includes('20,001'),'超过两万字的目标按填写值发送');
     for (const n of [0,-1,4.5,'1e4',null,Number.MAX_SAFE_INTEGER+1,5000]) {
       const saved=api.setConfig({wordMin:n,wordMax:4000});
       check(saved.wordMin===1700 && saved.wordMax===2400,'无效的旧存储值回到原版区间 '+n);
@@ -1362,7 +1363,11 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   ctx.saveChat = save;
   makeLongChat();
   ctx.chat[1].mes = '长'.repeat(26000); ctx.chat[2].extra = { image: 'omit' };
-  check((await se.summarizeNow(false)).ok && !ctx.chat[1].is_system && !ctx.chat[2].is_system, '不截断超长单楼和含媒体的旧消息');
+  let largePrompt = '';
+  ctx.generateRaw = async ({prompt}) => { largePrompt = prompt; return sample; };
+  check((await se.summarizeNow(false)).ok && ctx.chat[1].is_system && largePrompt.includes(ctx.chat[1].mes)
+    && !ctx.chat[2].is_system && countHidden()===1, '超长单楼完整单独归档，不吞掉含媒体的旧消息');
+  ctx.generateRaw = async () => sample;
   makeLongChat();
   let sideCall;
   ctx.ConnectionManagerRequestService = { sendRequest: async (...args) => {

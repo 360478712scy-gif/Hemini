@@ -32,6 +32,7 @@ export async function testRetrievalGuard({ api, ctx, win, check, reset, prepare,
       check(semantic.state().size === 1 && latest()?.semantic?.reused === 1 && requests.at(-1).length === 1,
         name + ' 后只重查当前发言，不重建索引');
     }
+    const indexed = semantic.state().size;
     const late = [
       ['换流', () => { ctx.streamingProcessor = {...ctx.streamingProcessor}; }],
       ['中断信号', (s) => s.abortController.abort()],
@@ -57,11 +58,11 @@ export async function testRetrievalGuard({ api, ctx, win, check, reset, prepare,
       respond(); await item.done;
       check(!latest() && frozen === JSON.stringify(data), name + ' 后不接管请求或落入错误诊断');
     }
-    check(!semantic.state().size, '切聊清空索引且迟到向量不会回写');
+    check(indexed === 1 && semantic.state().size === indexed, '切聊保留已建索引，迟到向量不会回写');
     reset();
     item = pending();
     await advance(1000); await item.done;
-    check(latest()?.semantic?.timeout && latest()?.trusted && latest()?.context && !semantic.state().size,
+    check(latest()?.semantic?.timeout && latest()?.trusted && latest()?.context && semantic.state().size === indexed,
       '检索超时仍处理本轮普通请求');
     respond();
     const count = requests.length;

@@ -635,6 +635,18 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   check(!!dualPovP && dualPovP.enabled === false && dualPovPlacedRight && !DEFENSIVE_RE.test(dualPovP.content) && dualPovP.content.includes('玩家主视角 + 剧情核心角色主视角') && dualPovP.content.includes('读者可见、角色彼此限知') && dualPovP.content.includes('相互独立'),
     '双视角条目：默认关闭、排在第三人称视角之后、与人称独立且守住双侧物理限知与无防御措辞');
 
+  const previous = VER.previous;
+  check(upd.readAutoUpdate() === false && upd.previous === previous.version &&
+    upd.rows(false).rollback.includes('data-act="rollbackUpdate"') && upd.rows(false).rollback.includes(previous.version),
+    '全新配置关闭自动更新，系统页能看到具体回退版本');
+  {
+    const save = mockFetchImpl;
+    let requests = 0;
+    mockFetchImpl = async () => { requests++; throw Error('unexpected background request'); };
+    const quiet = await upd.checkSilent();
+    check(quiet.skipped && !requests, '关闭自动更新后后台不查清单也不下载');
+    mockFetchImpl = save;
+  }
   // 关闭自动更新开关 -> localStorage 写 0
   upd.setAutoUpdate(false);
   check(storage.get('hemini-auto-update-v1') === '0' && upd.readAutoUpdate() === false,
@@ -735,6 +747,55 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   // 关闭面板后触发后台静默自动更新 -> 应完整写入、保留所有用户配置、不调用 replaceTavernRegexes（不刷楼）、并调用 replaceScriptTrees
   rt.close();
+  {
+    const fetch = mockFetchImpl, initial = savedPresetCalls.length;
+    storage.set('hemini-update-meta-v1', JSON.stringify({lastCheckAt:0}));
+    mockFetchImpl = async url => {
+      const response = await fetch(url);
+      if (url.includes(nextFile)) upd.setAutoUpdate(false);
+      return response;
+    };
+    const stopped = await upd.checkSilent();
+    check(stopped.skipped && savedPresetCalls.length === initial && !replacedScriptTreeCalls.length,
+      '自动下载期间关闭开关应停止写入，已完成的正常聊天不受影响');
+    mockFetchImpl = fetch;
+    upd.setAutoUpdate(true);
+  }
+  {
+    const source = path.join(process.env.HEMINI_RELEASE_REPO || path.join(ROOT, '..'), previous.file);
+    const originalFetch = mockFetchImpl, getManager = stCtx.getPresetManager;
+    const before = JSON.stringify(savedPreset), base = 'Hemini-' + previous.version;
+    let text = 'bad rollback', fail = false, copy, active;
+    mockFetchImpl = async url => ({ok:url.endsWith(previous.file), text:async()=>text});
+    stCtx.getPresetManager = () => ({
+      ...getManager(), getPresetList:()=>({preset_names:{[base]:1}}),
+      savePreset:async (name,preset,opts) => {
+        if (fail) throw Error('disk full');
+        copy = {name, preset, opts};
+      },
+      updateList:(name,preset)=>{ active = {name,preset,auto:storage.get('hemini-auto-update-v1')}; }
+    });
+    const bad = await upd.rollbackNow();
+    check(!bad.ok && bad.error.includes('SHA-256') && !copy && !active && upd.readAutoUpdate(),
+      '旧包校验失败不能保存、切换或更改自动更新偏好');
+    if (fs.existsSync(source)) {
+      text = fs.readFileSync(source, 'utf8');
+      fail = true;
+      const noSpace = await upd.rollbackNow();
+      check(!noSpace.ok && noSpace.error.includes('disk full') && !active && upd.readAutoUpdate(),
+        '旧包保存失败不切走，不改变原开关');
+      fail = false;
+      const ok = await upd.rollbackNow();
+      check(ok.ok && copy.name === base + ' (2)' && copy.opts.skipUpdate && active.name === copy.name &&
+        active.preset === copy.preset && active.auto === '0' && !upd.readAutoUpdate() && JSON.stringify(savedPreset) === before &&
+        copy.preset.extensions.tavern_helper.scripts[0].content === JSON.parse(text).extensions.tavern_helper.scripts[0].content &&
+        copy.preset.prompts.some(p => p.identifier === 'user_custom_prompt') &&
+        copy.preset.extensions.regex_scripts.some(r => r.id === 'user-custom-rx') && copy.preset.temperature === 0.77,
+        '回退保留新预设和已有同名旧版，旧版收到自定义设置且选中前已关闭自动更新');
+    }
+    stCtx.getPresetManager = getManager; mockFetchImpl = originalFetch;
+    upd.setAutoUpdate(true);
+  }
   const rxCallsBeforeSilent = replacedRegexCalls.length;
   if (preset.function_calling) {
     const plain = structuredClone(remoteV2);

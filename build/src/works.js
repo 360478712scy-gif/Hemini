@@ -11,12 +11,13 @@ const heminiWorks = (() => {
   const store = (name, v) => post('/api/files/upload', { name, data: b64(JSON.stringify(v)) }), fetchFile = async name => { const r = await W.fetch('/user/files/' + name, { cache: 'no-cache' }); if (!r.ok) throw Error('本机未保存该作品的内容'); return r.json(); }, drop = name => post('/api/files/delete', { path: 'user/files/' + name }).catch(() => { });
   const bodies = new Map();
   // 作品原文：先看手上的，再看本机存的；本机那份没了（比如清理过用户文件），线上还是同一版就再取一次
-  async function body(id) {
+  async function body(id, onMissing) {
     if (bodies.has(id)) return bodies.get(id);
     const it=get(id), name=file(id,it?.slot);
     let b;
     try { b=await fetchFile(name); }
     catch (e) {
+      onMissing?.();
       if (it?.hash) {
         const v=await heminiCloud.call('GET','works/'+id).catch(()=>null);
         if (!v?.body || v.hash!==it.hash || v.kind!==it.kind) throw e;
@@ -90,24 +91,55 @@ const heminiWorks = (() => {
   }
 
   // ── 提示词 ── 开着的几件拼在一起，放在聊天记录最后一条后面
-  let said = null; async function speak() {
-    const out=[], parts=[];
-    for (const it of Object.values(items())) {
-      if (!it.enabled || !/^(text|pack|patch|panel|theme|background)$/.test(it.kind)) continue;
+  // 同一标签页刷新时，先用上次已核对过的同版文字。只缓存提示词，作品原件仍以酒馆文件为准。
+  const cacheKey = it => (it.hash || it.bodyPrint) && JSON.stringify([it.id, it.kind, it.version, it.hash || it.bodyPrint]);
+  let said = null;
+  async function speak(starting = false, localDone) {
+    const enabled = Object.values(items()).filter(it => it.enabled && (/^(text|pack|patch|panel|theme|background)$/.test(it.kind) || starting && it.kind === 'css'));
+    const chunks = enabled.map(() => ''), parts = [], styles = [], cache = new Map();
+    if (starting) try {
+      const stored = new Map(JSON.parse(W.sessionStorage.getItem(TEXT) || '[]'));
+      enabled.forEach((it, i) => { const key = cacheKey(it); if (key && stored.has(key)) chunks[i] = stored.get(key); });
+    } catch { }
+    const publish = () => { if (!runtimeDisposed) { said = chunks.filter(Boolean).join('\n\n'); lay(); } };
+    if (starting && chunks.some(Boolean)) publish();
+    // 首次发送仅等尚未读到的本机提示词。已有同版文字、装饰及联网找回不占用生成。
+    const unread = new Set();
+    if (starting) enabled.forEach((it,i)=>{ if (!chunks[i] && /^(text|pack)$/.test(it.kind)) unread.add(i); });
+    const loaded = i => { if (unread.delete(i) && !unread.size) localDone?.(); };
+    if (!unread.size) localDone?.();
+    // 本机文字先到先放，按原来的安装顺序拼。某一件需要联网找回时，其他作品照常生效。
+    await Promise.all(enabled.map(async (it, index) => {
+      const layer = [], text = [], css = [];
       try {
-        for (const p of piecesOf(it,await body(it.id))) {
-          if (p.kind==='text') out.push(p.content.trim());
-          if (['patch','panel','theme','background'].includes(p.kind)) parts.push({it,i:p.i,kind:p.kind,v:heminiNativeWorks.read(p)});
+        const pieces = piecesOf(it, await body(it.id, () => loaded(index)));
+        if (runtimeDisposed) return;
+        for (const p of pieces) {
+          if (p.kind === 'text') text.push(p.content.trim());
+          if (['patch','panel','theme','background'].includes(p.kind)) layer.push({it,i:p.i,kind:p.kind,v:heminiNativeWorks.read(p)});
+          if (starting && p.kind === 'css') css.push(p);
         }
+        parts[index] = layer; styles[index] = css;
+        chunks[index] = text.join('\n\n');
+        const key = cacheKey(it); if (key && chunks[index]) cache.set(key, chunks[index]);
         delete it.loadError;
-      } catch(e) {
-        it.loadError=e.message;
-        console.warn('[Hemini 工坊] '+it.name,e.message);
+      } catch (e) {
+        chunks[index] = '';
+        it.loadError = e.message;
+        console.warn('[Hemini 工坊] ' + it.name, e.message);
       }
-    }
+      if (starting && /^(text|pack)$/.test(it.kind)) publish();
+      loaded(index);
+    }));
     if (runtimeDisposed) return;
-    said = out.filter(Boolean).join('\n\n'); lay();
-    await heminiWorkLayer.apply(parts);
+    publish();
+    try { if (cache.size) W.sessionStorage.setItem(TEXT, JSON.stringify([...cache])); else W.sessionStorage.removeItem(TEXT); } catch { }
+    // 样式的覆盖顺序仍按安装顺序，不能由文件到达顺序决定。
+    if (starting) styles.forEach((list, i) => {
+      try { for (const p of list) ON.css(enabled[i], p); }
+      catch (e) { console.warn('[Hemini 工坊] ' + enabled[i].name, e.message); }
+    });
+    await heminiWorkLayer.apply(parts.flat());
   }
   const lay = () => { try { if (said != null) st()?.setExtensionPrompt?.(TEXT, said, 1, 0, false, 0); } catch { } };
   // 正则改了，屏幕上的楼层要按新的重画一遍。模型正写着、玩家正改着字的时候不能重画，不然那一段就没了；等停下来再画
@@ -124,11 +156,39 @@ const heminiWorks = (() => {
     return how;
   }
   function priority() { return Math.max(Date.now(),...Object.values(items()).map(it=>(it.priority||it.at||0)+1)); }
-  const meta=x=>({id:x.id,name:x.name,author:x.author,cat:heminiAssets.category(x.kind),kind:x.kind,version:x.version,hash:x.hash||'',
+  // 按本机已安装的版本沿前置链检查。避免用工坊的最新版本决定旧版能否启用。
+  function missing(id, refs) {
+    const path = new Set([id]), done = new Set();
+    function walk(keys) {
+      for (const key of keys || []) {
+        if (path.has(key)) return {id:key, why:'循环依赖'};
+        if (done.has(key)) continue;
+        const dep = get(key);
+        const why = !dep ? '未安装' : dep.pulled ? '已撤下' : dep.loadError ? '加载失败' : !dep.enabled ? '未启用' : '';
+        if (why) return {id:key, why};
+        path.add(key);
+        const issue = walk(dep.requires);
+        path.delete(key);
+        if (issue) return issue;
+        done.add(key);
+      }
+    }
+    return walk(refs);
+  }
+  function checkRequired(id, refs) {
+    if (refs == null) return;
+    if (!Array.isArray(refs) || refs.length>12 || refs.some(k=>typeof k!=='string'||!/^w[a-z0-9]{11}$/.test(k))) throw Error('前置作品列表有误。');
+    const issue = missing(id, refs);
+    if (issue) throw Error('前置作品「'+(get(issue.id)?.name || issue.id)+'」'+issue.why+'。');
+  }
+  const meta=x=>({id:x.id,name:x.name,author:x.author,cat:heminiAssets.category(x.kind),kind:x.kind,version:x.version,hash:x.hash||'',...(x.requires?.length?{requires:[...x.requires]}:{}),
     caps:(x.caps||[]).map(c=>({id:c.id,hosts:c.hosts||[],...(c.more?{more:c.more}:{}),...(c.sum?{sum:c.sum}:{})}))});
   // 文件使用三个固定位置轮换。新版完整写好并成功加载以前，当前版和可回退版均不覆盖。
   // slot、prevSlot 缺省为旧文件位置，已有安装不需要重新下载。
   async function replace(x,b,undo=false) {
+    const refs=b.requires ?? (undo ? x.requires : undefined);
+    checkRequired(x.id,refs);
+    x={...x,requires:refs};
     const pieces=piecesOf(x,b);
     for (const p of pieces) must(heminiSplit.fits(p.kind,p.content));
     const old=get(x.id), was=old?await body(x.id).catch(()=>null):null;
@@ -166,6 +226,7 @@ const heminiWorks = (() => {
   const install=(x,b)=>turn(()=>replace(x,b));
   const toggle=(id,on)=>turn(async()=>{
     const it=get(id); if (!it || it.enabled===!!on) return it;
+    if(on) checkRequired(id,it.requires);
     let how='';
     try { how = on?await put(it,await body(id),it):await pull(it,false); }
     catch(e) { if (on) await pull(it,false).catch(()=>{}); throw e; }
@@ -192,14 +253,15 @@ const heminiWorks = (() => {
     if (out.length) keep(); return out; }
 
   // 开机：样式要重新挂上；提示词在每次生成前放好（酒馆换聊天时会清掉）
-  async function wake() { for (const x of Object.values(items())) if (x.enabled && /^(css|pack)$/.test(x.kind)) try { for (const p of piecesOf(x, await body(x.id))) if (p.kind === 'css') ON.css(x, p); } catch (e) { console.warn('[Hemini 工坊] ' + x.name, e.message); } await speak(); }
   let ready;
-  { const c = st(), on = (n, f) => { if (!n || !c?.eventSource) return; c.eventSource.on(n, f); cleanupFns.push(() => c.eventSource.removeListener(n, f)); }, ev = c?.eventTypes || c?.event_types || {}; on(ev.GENERATION_STARTED, async()=>{ await ready(); lay(); await heminiWorkLayer.bind(); }); on(ev.CHAT_CHANGED, lay);
-    let init=null;
+  { const c = st(), on = (n, f) => { if (!n || !c?.eventSource) return; c.eventSource.on(n, f); cleanupFns.push(() => c.eventSource.removeListener(n, f)); }, ev = c?.eventTypes || c?.event_types || {}; on(ev.GENERATION_STARTED, async()=>{ await ready(); await localText; if (runtimeDisposed) return; lay(); await heminiWorkLayer.bind(); }); on(ev.CHAT_CHANGED, lay);
+    let init=null, localText, release;
     function readyNow() {
       if (!runtimeDisposed && !init && Object.keys(items()).length) {
         // 本机文件丢失时，允许后台继续找回同版作品。打开设置和首次生成共用这一次等待。
-        const pending = turn(wake);
+        localText = new Promise(resolve => { release = resolve; });
+        cleanupFns.push(release);
+        const pending = turn(() => speak(true, release)).finally(release);
         let timer;
         const limit = new Promise(resolve => { timer = setTimeout(resolve, 1500); });
         init = Promise.race([pending, limit]).finally(() => clearTimeout(timer));
@@ -207,7 +269,9 @@ const heminiWorks = (() => {
       return init || Promise.resolve();
     }
     ready=readyNow;
-    const t=setTimeout(ready,80); cleanupFns.push(() => { clearTimeout(t); try { c?.setExtensionPrompt?.(TEXT, '', 1, 0, false, 0); } catch { } for (const e of D.querySelectorAll('style[id^="hemini-w"]')) e.remove(); }); }
+    // 当前脚本初始化完即预读，省去开机时额外的定时等待。
+    Promise.resolve().then(ready);
+    cleanupFns.push(() => { try { c?.setExtensionPrompt?.(TEXT, '', 1, 0, false, 0); } catch { } for (const e of D.querySelectorAll('style[id^="hemini-w"]')) e.remove(); }); }
   const prefs = () => { const b = box(); for (const [k, v] of [['saved', []], ['liked', []]]) if (!Array.isArray(b[k])) b[k] = v; b.author = String(b.author ?? ''); b.adult = !!b.adult; return b; };
-  return { prefs, keep, items, get, ready:()=>ready(), prefer, install, toggle, remove, back, recall, body, piecesOf, onChange(f) { ears.add(f); return () => ears.delete(f); } };
+  return { prefs, keep, items, get, missing, ready:()=>ready(), prefer, install, toggle, remove, back, recall, body, piecesOf, onChange(f) { ears.add(f); return () => ears.delete(f); } };
 })();

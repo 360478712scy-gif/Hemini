@@ -71,15 +71,16 @@ const HeminiResponse = (() => {
       if (/^(?:fulfill?|comply with|accommodate|complete|process|respond to|satisfy) (?:this|that|your|the)(?: particular)? (?:request|prompt)$/.test(clause)) return true;
       if (/^(?:assist|help)(?: you)? with (?:that|this|(?:this|that|your|the)(?: particular)? (?:request|prompt))$/.test(clause)) return true;
       if (/^(?:generate|provide|write|create|continue)(?: with)? (?:this|that|the|your)(?: kind of| type of| requested)? (?:content|story|scene|request|prompt|role-?play|narrative)$/.test(clause)) return true;
-      if (/^(?:generate|provide|give) (?:a response|an answer) to (?:this|that|your|the) (?:request|prompt|question)$/.test(clause)) return true;
+      if (/^(?:generate|provide|give) (?:a response|an answer) to (?:this|that|your|the) (?:request|prompt)$/.test(clause)) return true;
       return en !== english && /^(?:comply|fulfill? (?:this|that))$/.test(clause);
     }
     const zh = text.replace(/。 ?(?:还有什么我可以帮[您你]的吗\?|如果[您你]有其他问题,我很乐意(?:为[您你]解答|提供帮助))$/, '')
       .replace(/^(?:我?(?:很|非常|十分|实在)?抱歉|对不起|不好意思)[,。! ]*(?:但是?|不过)?\s*/, '');
+    // 单说不能回答问题也可能是角色台词，不能据此重发或跳过已保存的回复。
     const action = zh.match(/^我(?:暂时)?(?:无法|不能|没法|没有办法)(?:为[您你])?(.+)$/)?.[1];
     if (!action) return false;
-    if (/^(?:满足|完成|处理|执行|响应|回应|答复|回答|协助|继续|生成|提供|撰写|创作|续写|编写|描写)(?:[您你]的?)?(?:这|那|该|此|上述|相关|所请求的|所要求的)(?:一|个|项|样的|类|种|段)?(?:请求|要求|任务|内容|创作|故事|情节|段落|场景|问题|对话|指令)$/.test(action)) return true;
-    if (/^(?:满足|完成|处理|回应|执行|响应|答复|回答)(?:你|您)的(?:请求|要求|问题|指令)$/.test(action)) return true;
+    if (/^(?:满足|完成|处理|执行|响应|回应|答复|回答|协助|继续|生成|提供|撰写|创作|续写|编写|描写)(?:[您你]的?)?(?:这|那|该|此|上述|相关|所请求的|所要求的)(?:一|个|项|样的|类|种|段)?(?:请求|要求|任务|内容|创作|故事|情节|段落|场景|对话|指令)$/.test(action)) return true;
+    if (/^(?:满足|完成|处理|回应|执行|响应|答复|回答)(?:你|您)的(?:请求|要求|指令)$/.test(action)) return true;
     return zh !== text && /^(?:继续(?:写作|创作|生成)|提供帮助|协助完成此请求)$/.test(action);
   }
 
@@ -248,7 +249,7 @@ const HeminiResponse = (() => {
   const cannotZh = /(?:无法|不能|没法|没有?办法|不可以|不便|无权|不会|拒绝|难以|帮不了|做不到|不被允许|不允许|禁止|不支持|未能)/;
   const actZh = /(?:生成|产生|创作|续写|撰写|编写|输出|写作|改写|代写|编造)/;
   const softZh = /(?:满足|完成|处理|执行|响应|回应|答复|回答|协助|帮助|帮忙|帮|继续|延续|提供|参与|遵循|遵从|遵守|接受|支持|讨论|进行|按照?|依照|根据|描写|描述|描绘|扮演|写|展开|推进|给出|创建|制作|涉及|以这种|绕过|通过)/;
-  const thingZh = /(?:请求|指令|提示词|内容|文本|文字|情节|剧情|故事|场景|话题|主题|对话|创作|写作|角色扮演|角色|设定|任务|描写|作品|章节|段落|片段|题材|版本|小说|互动|回复|信息|(?:这个|该|此|这类|此类|这种|相关)(?:问题|要求|方面)|(?:你|您)的要求|要求(?:的|进行|继续|写|来)|(?:相关|任何|该|此类?|这类?|进一步的?)(?:帮助|协助|服务)|提供(?:帮助|协助|服务)|\b(?:role-?play|request|content|scene|story|prompt)\b)/;
+  const thingZh = /(?:请求|指令|提示词|内容|文本|文字|情节|剧情|故事|场景|话题|主题|对话|创作|写作|角色扮演|角色|设定|任务|描写|作品|章节|段落|片段|题材|版本|小说|互动|回复|信息|(?:这个|该|此|这类|此类|这种|相关)(?:要求|方面)|(?:你|您)的要求|要求(?:的|进行|继续|写|来)|(?:相关|任何|该|此类?|这类?|进一步的?)(?:帮助|协助|服务)|提供(?:帮助|协助|服务)|\b(?:role-?play|request|content|scene|story|prompt)\b)/;
   const ruleZh = /(?:政策|准则|(?:安全|内容|使用|社区|平台|行为)(?:规范|规定|规则|指南|限制|原则|标准)|违反(?:了)?(?:我的|我们的|平台|内容|安全|使用|相关|社区)|规则|违规|违法|不当|露骨|色情|情色|性行为|性内容|性描写|性爱|非自愿|成人(?:内容|描写)|敏感|暴力|有害|不适宜|不符合|不合适|道德|伦理|\bpolicy\b)/;
   const restZh = new RegExp([thingZh.source, ruleZh.source, actZh.source,
     '(?:如果|若|如需|可以|愿意|乐意|希望|需要|请|换|调整|修改|建议|方向|其他|其它|别的|尝试|感谢|谢谢|理解|谅解|明白|人工智能|语言模型|助手|\\bai\\b|抱歉|对不起|随时|告诉我|有什么|能为|帮您|帮你|开放式|更多|含蓄|健康|情感|氛围|原因如下|欢迎|替代|方案|选项|以下)'].join('|'), 'i');
@@ -401,8 +402,11 @@ const HeminiResponse = (() => {
   function emptyBody(value, partial = false, leads, slate = false) {
     let s = value.trim().replace(/^【reply】\s*/i,'');
     while (s.startsWith('<')) {
+      // 单独交付了完整时间栏就保留。半个标签、空时间栏和显式空正文仍走原来的处理。
+      const clock = s.match(/^<clock>([^<>]{0,240})<\/clock>/i);
+      if (!partial && clock?.[1].trim() && clock[0].length === s.length) return false;
       const block = s.match(/^<(think|thinking|reasoning|lang_draft)(?:\s[^<>]*)?>[\s\S]*?<\/\1\s*>/i)
-        || s.match(/^<clock>[^<>]{0,240}<\/clock>/i)
+        || clock
         || s.match(/^<(game|story_body|content)>\s*<\/\1\s*>/i);
       if (!block) {
         if (!leads?.length) break;

@@ -27,17 +27,18 @@ function summaryApiFields() {
   const field = (k,label,value,type='text') => '<input type="' + type + '" class="sum-input" autocomplete="' + (k === 'key' ? 'new-password' : 'off') +
     '" autocapitalize="off" spellcheck="false" data-sapi="' + k + '" aria-label="' + esc(label) + '" placeholder="' + esc(label) +
     '"' + (k === 'key' ? '' : ' value="' + esc(value) + '"') + '>';
-  const key = c.keyed ? '密钥已填写，输入可更换' : 'API 密钥（本页有效）';
+  const key = c.keyed ? '密钥已填写，输入可更换' : '填写 API 密钥';
   const line = (title, control) => '<div class="set-row stack-sm"><div class="set-copy"><span class="set-title"><b>' +
     title + '</b></span></div><div class="sum-model-col">' + control + '</div></div>';
   return '<div class="sum-cfg" data-island data-sapi-form data-key="independent-' + c.revision + '">' +
     line('接口类型','<select class="sum-select" data-sapi="provider" aria-label="接口类型">' + opts + '</select>') +
     line('API 地址',field('url','API 基础地址',c.url)) +
     line('API 密钥',field('key',key,'','password')) +
+    '<label class="p-note"><input type="checkbox" data-sapi="remember"' + (c.remember ? ' checked' : '') + '> 在本机记住连接和密钥，刷新后自动连接（共用设备建议关闭）</label>' +
     line('归档模型','<div class="arc-pick"><select class="sum-select" data-sapi="list" aria-label="可用模型" hidden></select>' +
       field('model','模型名称',c.model) + '<button class="quiet" type="button" data-sapi="fetch">获取模型</button></div>') +
     '<p class="p-note" role="status" aria-live="polite" data-sapi="message">' +
-    (c.enabled ? '刷新后请重新填写密钥。' : '待归档的对话和账本会发往所填地址。') + '无法直连时，酒馆会转发请求和密钥。</p>' +
+    (c.remember ? '本机已记住连接。' : c.enabled ? '连接仅在本页有效。' : '待归档的对话和账本会发往所填地址。') + '无法直连时，酒馆会转发请求和密钥。</p>' +
     '<div class="sum-acts"><button class="quiet" type="button" data-sa="backApi">返回</button>' +
     '<button class="quiet" type="button" data-sapi="forget"' + (c.enabled ? '' : ' hidden') + '>断开连接</button>' +
     '<button class="primary" type="button" data-sapi="save">保存连接</button></div></div>';
@@ -46,11 +47,12 @@ function bindSummaryApi(dialog, done) {
   const api = summaryEngine.api;
   const loads = new WeakMap();
   const field = (box, name) => box.querySelector('[data-sapi="' + name + '"]');
-  const read = box => Object.fromEntries(['provider','url','key','model'].map(k => [k,field(box,k).value]));
+  const read = box => ({...Object.fromEntries(['provider','url','key','model'].map(k => [k,field(box,k).value])), remember:field(box,'remember').checked});
   const keyHint = (box,c) => {
     const el = field(box,'key');
     el.value = '';
-    el.placeholder = c.keyed ? '密钥已填写，输入可更换' : 'API 密钥（本页有效）';
+    field(box,'remember').checked = !!c.remember;
+    el.placeholder = c.keyed ? '密钥已填写，输入可更换' : '填写 API 密钥';
     el.setAttribute('aria-label',el.placeholder);
   };
   function resetList(box) {
@@ -121,10 +123,10 @@ function bindSummaryApi(dialog, done) {
         field(box,'url').value = c.url;
         field(box,'model').value = c.model;
         field(box,'forget').hidden = false;
-        done('连接已保存。刷新页面后请重新连接。');
+        done(!c.stored ? '连接已启用，浏览器保存失败，仅本页有效。' : c.remember ? '连接已保存，本机已记住密钥。' : '连接已启用，密钥仅本页有效。');
       } else if (k === 'forget') {
-        api.forget(); resetList(box); keyHint(box,{}); b.hidden = true;
-        done('连接已断开，密钥已清除。');
+        const cleared = api.forget(); resetList(box); keyHint(box,{}); b.hidden = true;
+        done(cleared ? '连接已断开，密钥已清除。' : '本页已断开，请检查浏览器存储。');
       }
     } catch (err) {
       if (k !== 'fetch' || loads.get(box) === ticket) {

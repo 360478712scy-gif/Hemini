@@ -194,7 +194,16 @@ function handleAction(act, el) {
   if (cmd === 'packUpdate') { heminiTheme.pack.check(); return; }
   if (cmd === 'packReload') { heminiTheme.pack.reload(); return; }
   if (isLocked()) return;
-  if (cmd === 'applyUpdate') { flush().then(() => externalUpdater?.applyNow()); return; }
+  if (cmd === 'rollbackUpdate' && externalUpdater?.previous) {
+    const label = 'v' + externalUpdater.previous;
+    openConfirm({ title:'回退到 ' + label + '？', text:'将另存一份旧版并切换，沿用当前开关和参数。当前预设会保留，本浏览器的自动更新将关闭。若酒馆首次询问，请确认启用这份预设的正则和脚本。',
+      okText:'回退到 ' + label, onOk:() => {
+        closeConfirm();
+        flush().then(ok => ok && !disposed && externalUpdater?.rollbackNow());
+      } });
+    return;
+  }
+  if (cmd === 'applyUpdate') { flush().then(ok => ok && externalUpdater?.applyNow()); return; }
   // ── 预设方案 ──
   if (cmd === 'kit') { heminiSound.play('on'); heminiKits.use(arg).then(k => { if (k && !disposed) showToast('已切换为「' + k.name + '」'); }).catch(err => showToast(err?.message || '切换失败', true)); return; }
   if (cmd === 'kitForm') { ui.kit = arg || ''; render({ card: true }); const i = detailEl.querySelector('.kit-form input'); i?.focus(); i?.select(); return; }

@@ -38,14 +38,25 @@ const heminiShop = (() => {
 
   function show(to = {}) {
     if (ui?.leaving) ui.end(); if (ui || runtimeDisposed) return; if (activeTeardown) try { activeTeardown(false); } catch { }
-    data = restore(); readSavedTheme(); const back = seatNow(), host = D.createElement('div'); host.id = 'hemini-shop-host'; const root = dressUp(host), day = host.classList.contains('light-ink');
+    // 同一酒馆可以轮流登录不同工坊账号。访客与各账号分别记住选择，不跟随作品同步。
+    const viewerId = () => heminiCloud.me.login && heminiCloud.me.id ? 'u-' + heminiCloud.me.id : 'guest';
+    function readChoice() {
+      const value = data.visibility?.[viewerId()];
+      data.adultAsked = typeof value === 'boolean';
+      data.adult = value === true;
+    }
+    function rememberChoice(value) {
+      data.visibility = { ...data.visibility, [viewerId()]:value };
+      readChoice(); persist();
+    }
+    data = restore(); readChoice(); readSavedTheme(); const back = seatNow(), host = D.createElement('div'); host.id = 'hemini-shop-host'; const root = dressUp(host), day = host.classList.contains('light-ink');
     const dlg = D.createElement('dialog'); dlg.className = 'mall' + (day ? ' day' : ''); dlg.setAttribute('aria-label', '创意工坊'); dlg.tabIndex = -1; dlg.innerHTML = FRAME();
     const ask = D.createElement('dialog'); ask.className = 'confirm-dlg'; ask.setAttribute('aria-label', '确认操作'); const note = D.createElement('div'); note.className = 'hm-toast'; note.setAttribute('role', 'status'); note.hidden = true; try { note.setAttribute('popover', 'manual'); } catch { }
     const finger = !!W.matchMedia?.('(pointer: coarse)')?.matches;
     const viewer = gallery.viewer(dlg), file = D.createElement('input'); file.type = 'file'; file.hidden = true; root.append(dlg, ask, note, file); heminiLayer().append(host);
     const $ = s => dlg.querySelector(s), page = $('.page'), homeBox = $('[data-home]'), restBox = $('[data-rest]'), rail = $('.rail'), seek = $('.seek-in'), hint = $('.hint'), calm = () => heminiFx.calm(), hover = W.matchMedia?.('(hover: hover)').matches;
     ui = { v: Object.hasOwn(PAGE, to.v || '') && to.v !== 'write' && to.v !== 'work' ? to.v : 'home', root: to.root || 'home', cat: 0, kind: '', order: 'votes', term: '', id: '', maker: '', side: 'after', draft: null, slide: {}, spin: 0, trail: [], many: BATCH, open: new Map(), folds: new Set(), host };
-    let body = homeBox, part = !calm(), gone = false, hush = 0, yes = null, timer = 0, at = 0, cases = [], ring = null, turn = null, coach = null; const wait = (fn, ms) => setTimeout(() => { if (!gone) fn(); }, ms);
+    let body = homeBox, part = !calm(), gone = false, hush = 0, yes = null, decline = null, timer = 0, at = 0, cases = [], ring = null, turn = null, coach = null; const wait = (fn, ms) => setTimeout(() => { if (!gone) fn(); }, ms);
     ui.tell = t => { if (!gone) toast(t, true); }; ui.redraw = () => { if (gone || ui.draft) return; if (ui.v === 'work' && !find(ui.id) && net !== 'load') goto('home'); else draw(); };
 
     // ── 街景 ──
@@ -67,6 +78,25 @@ const heminiShop = (() => {
       for (const n of ['about', 'trial']) { const e = body.querySelector('textarea[name=' + n + ']'); if (e && e !== root.activeElement && e.value !== d[n]) e.value = d[n]; }
       const el = body.querySelector('textarea[name=sample]'); if (el && (editor !== el || edited !== d.sample)) { editor = el; edited = d.sample; el.value = edited; }
     }
+    // 详情回包会重画甚至替换书封。每次重画后重新认领落点，直到这一趟动画结束。
+    let transfer = null;
+    function releaseFlight() {
+      const t = transfer;
+      if (!t) return;
+      transfer = null;
+      if (t.to) t.to.style.visibility = t.original;
+      t.node.remove();
+    }
+    function maskLanding() {
+      const t = transfer;
+      if (!t) return;
+      const dest = t.front ? body.querySelector('.spin .box') :
+        t.inRing ? ring?.now()?.querySelector('.box') :
+        t.to?.isConnected ? t.to : body.querySelector(t.selector);
+      if (!dest || (t.inRing && ring?.list[ui.spin]?.id !== t.id)) return releaseFlight();
+      if (dest !== t.to) { t.to.style.visibility = t.original; t.original = dest.style.visibility; t.to = dest; }
+      dest.style.visibility = 'hidden';
+    }
     function draw({ turned = false } = {}) {
       if (gone) return; typed(); if (ui.v === 'work' && !find(ui.id)) ui.v = 'home'; dlg.dataset.v = ui.v;
       const b = ui.v === 'home' ? homeBox : restBox; if (b !== body) { body = b; homeBox.hidden = b !== homeBox; restBox.hidden = b !== restBox; if (b === homeBox) restBox.replaceChildren(); }
@@ -74,7 +104,7 @@ const heminiShop = (() => {
       heminiMorph(rail, RAIL.map(([k, t, i], j) => '<button type="button" class="orb" style="--i:' + j + '" data-act="go|' + k + '" aria-current="' + (on === k ? 'page' : 'false') + '"><span class="orb-i">' + ico(i) + '</span><span class="orb-t">' + t + '</span>' + (k === 'installed' && n ? '<i class="dot" title="' + n + ' 件可更新">' + n + '</i>' : '') + '</button>').join(''));
       heminiMorph(body, PAGE[ui.v](ui.v === 'home' && part)); if (ui.draft) fillForm(); else editor = edited = null;
       if (seek.value.trim() !== ui.term && root.activeElement !== seek) seek.value = ui.term; if (turned) { body.classList.remove('turn'); void body.offsetWidth; body.classList.add('turn'); }
-      mount(); measure(); gallery.hydrate(body, shotsNow()); watch(); reel();
+      mount(); maskLanding(); measure(); gallery.hydrate(body, shotsNow()); watch(); reel();
     }
     // 走出屏幕的盒子只留正面，回来再补上侧面；货架快翻到底了，再往下接着摆
     const far = new W.IntersectionObserver(es => { for (const e of es) if (e.target.hasAttribute('data-tail')) { if (e.isIntersecting && !gone) { ui.many += BATCH; draw(); } } else e.target.toggleAttribute('data-far', !e.isIntersecting); }, { root: page, rootMargin: '260px 0px' }), seen = new WeakSet();
@@ -126,13 +156,13 @@ const heminiShop = (() => {
     // ── 走动 ── 每一页记住从哪儿来、翻到了哪儿，返回时放回原处
     const snap = () => ({ v: ui.v, cat: ui.cat, kind: ui.kind, order: ui.order, term: ui.term, id: ui.id, maker: ui.maker, root: ui.root, many: ui.many, scroll: page.scrollTop });
     function visit(to, { keep = true, sound = 'page', top = 0, still = false } = {}) {
-      keepDraft(); if (keep && ui.v !== 'write') { ui.trail.push(snap()); if (ui.trail.length > 30) ui.trail.shift(); } part = false; Object.assign(ui, { draft: null, was: null, cat: 0, kind: '', many: BATCH, order: 'votes', term: '', id: '', maker: '', side: 'after', acct: '', acctHeld: null, acctWhy: '', acctBad: '', lost: '' }, to);
+      releaseFlight(); if (to.v !== 'installed') ui.keptOrder = null; keepDraft(); if (keep && ui.v !== 'write') { ui.trail.push(snap()); if (ui.trail.length > 30) ui.trail.shift(); } part = false; Object.assign(ui, { needs:null, draft: null, was: null, cat: 0, kind: '', many: BATCH, order: 'votes', term: '', id: '', maker: '', side: 'after', acct: '', acctHeld: null, acctWhy: '', acctBad: '', lost: '' }, to);
       ui.open.clear(); ui.folds.clear(); if (to.v === 'work') ui.folds.add('p0'); hint.hidden = true; if (sound) heminiSound.play(sound); draw({ turned: !still }); if (still) body.classList.remove('turn'); page.scrollTop = top; measure(); gaze();
     }
     const goto = k => { if (ui.v === k && !ui.term && !ui.draft) { page.scrollTo({ top: 0, behavior: calm() ? 'instant' : 'smooth' }); return; } ui.trail = []; visit({ v: k, root: k, order: k === 'rank' ? 'weekly' : 'votes' }, { keep: false }); };
     const BOXY = '.box,.flat', boxNear = b => b?.closest?.('[data-id],.hold,.rk')?.querySelector(BOXY) || b?.querySelector?.(BOXY);
     function open(id, from) { const x = find(id); if (!x || ui.v === 'work' && ui.id === id) return; const src = boxNear(from), r = src?.getBoundingClientRect(); visit({ v: 'work', id, root: ui.root || (ui.v === 'browse' ? 'home' : ui.v) }, { sound: 'window' }); const to = body.querySelector('.spin .box'); if (r?.width > 9 && to) flight(x, r, to.getBoundingClientRect(), to, 1); fill(x); }
-    async function fill(x, again) { if (!x || x.shelf || info.get(x.id)?.version === x.version && info.get(x.id)?.hash === x.hash && !again) return; ui.lost = ''; try { await open_(x, again); } catch (e) { ui.lost = x.id; ui.lostWhy = e.message; } if (!gone && ui.v === 'work' && ui.id === x.id) draw(); }
+    async function fill(x, again) { if (!x || x.shelf || currentDetails(x) && !again) return; ui.lost = ''; try { await open_(x, again); } catch (e) { ui.lost = x.id; ui.lostWhy = e.message; } if (!gone && ui.v === 'work' && ui.id === x.id) draw(); }
     function leave() {
       const t = ui.trail.pop(), id = ui.v === 'work' ? ui.id : '', r = id && body.querySelector('.spin .box')?.getBoundingClientRect(); if (!t) return goto(ui.draft ? 'own' : 'home'); const { scroll, ...s } = t; visit(s, { keep: false, top: scroll, still: !!id && !calm() }); if (!id || !r || r.bottom <= 0) return;
       const seen_ = b => { const q = b.getBoundingClientRect(); return q.width > 9 && q.top > 40 && q.bottom < W.innerHeight + 60 && q.left > 60 && q.right < W.innerWidth; }, to = (ui.v === 'home' && ring && ring.list[ui.spin]?.id === id && scroll < 200 ? ring.now()?.querySelector('.box') : null) || [...body.querySelectorAll('[data-id="' + id + '"] :is(' + BOXY + '),.rk[data-act="open|' + id + '"] .flat')].find(seen_); if (to) flight(find(id), r, to.getBoundingClientRect(), to, 0);
@@ -140,9 +170,15 @@ const heminiShop = (() => {
     // 盒子离开货架，飞到跟前；放回去时原路退回
     const lift = (x, w, h) => { const g = D.createElement('div'); g.className = 'flight'; g.innerHTML = box(x); g.style.cssText = '--bw:' + w + 'px;width:' + w + 'px;height:' + h + 'px'; dlg.append(g); return g; };
     function flight(x, a, b, real, front) {
-      if (calm() || !b.width || !a.width) return; const g = lift(x, real.offsetWidth, real.offsetHeight); real.style.visibility = 'hidden'; const k = a.width / real.offsetWidth, k1 = b.width / real.offsetWidth, P = (q, s) => 'translate3d(' + q.left.toFixed(1) + 'px,' + q.top.toFixed(1) + 'px,0) scale(' + s.toFixed(4) + ')', mid = { left: (a.left + b.left) / 2, top: Math.min(a.top, b.top) * .55 + (a.top + b.top) / 2 * .45 - 20 }, ms = front ? 620 : 480, REST = 'rotateX(-7deg) rotateY(-24deg)';
+      if (!x || calm() || !b.width || !a.width || !real.offsetWidth) return;
+      releaseFlight();
+      const g = lift(x, real.offsetWidth, real.offsetHeight);
+      const trip = transfer = { node:g, id:x.id, front, inRing:!!real.closest('.hold'), to:real, original:real.style.visibility,
+        selector:'[data-id="' + x.id + '"] :is(.box,.flat),.rk[data-act="open|' + x.id + '"] .flat' };
+      maskLanding();
+      const k = a.width / real.offsetWidth, k1 = b.width / real.offsetWidth, P = (q, s) => 'translate3d(' + q.left.toFixed(1) + 'px,' + q.top.toFixed(1) + 'px,0) scale(' + s.toFixed(4) + ')', mid = { left: (a.left + b.left) / 2, top: Math.min(a.top, b.top) * .55 + (a.top + b.top) / 2 * .45 - 20 }, ms = front ? 620 : 480, REST = 'rotateX(-7deg) rotateY(-24deg)';
       g.querySelector('.b3').animate(front ? [{ transform: 'rotateX(0) rotateY(0)' }, { transform: 'rotateX(-8deg) rotateY(38deg)', offset: .45 }, { transform: REST }] : [{ transform: REST }, { transform: 'rotateX(0) rotateY(0)' }], { duration: ms, easing: 'cubic-bezier(.3,.1,.2,1)', fill: 'both' });
-      g.animate([{ transform: P(a, k) }, { transform: P(mid, (k + k1) / 2 * 1.06), offset: .5 }, { transform: P(b, k1) }], { duration: ms, easing: 'cubic-bezier(.4,0,.15,1)', fill: 'both' }).finished.catch(() => { }).then(() => { real.style.visibility = ''; g.remove(); });
+      g.animate([{ transform: P(a, k) }, { transform: P(mid, (k + k1) / 2 * 1.06), offset: .5 }, { transform: P(b, k1) }], { duration: ms, easing: 'cubic-bezier(.4,0,.15,1)', fill: 'both' }).finished.catch(() => { }).then(() => { if (transfer === trip) releaseFlight(); });
     }
     // 装上：盒子缩成一小格，划一道弧落进左边“已安装”
     function parcel(x, btn) {
@@ -154,8 +190,9 @@ const heminiShop = (() => {
     // ── 回话和小窗 ──
     function toast(t, bad) { clearTimeout(timer); note.textContent = t; note.classList.toggle('err', !!bad); note.hidden = false; try { note.showPopover?.(); } catch { } note.classList.add('show'); if (bad) heminiSound.play('bad'); timer = setTimeout(() => { note.classList.remove('show'); timer = setTimeout(() => { try { note.hidePopover?.(); } catch { } note.hidden = true; }, 220); }, bad ? 3400 : 2300); }
     // o.run 返回 false 时不关
-    function confirm(o) { yes = o.run || null; ask.className = 'confirm-dlg' + (o.wide ? ' wide' : ''); ask.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2>' + o.title + '</h2></div></header><div class="detail">' + (o.html || '<p class="confirm-copy">' + o.text + '</p>') + '</div><footer class="modal-foot">' + (o.ok ? '<button type="button" class="verdict yes' + (o.calm ? '' : ' danger') + '" data-act="yes"><i></i>' + o.ok + '</button>' : '') + '<button type="button" class="verdict no" data-act="no"><i></i>' + (o.no || '取消') + '</button></footer></div>'; heminiForm.sheet(ask); ask.querySelector(o.calm ? '.yes,.no' : '.no').focus(); }
-    function unask() { yes = null; if (ask.open) { heminiForm.unsheet(ask); ask.close(); } }
+    function confirm(o) { yes = o.run || null; decline = o.decline || null; ask.className = 'confirm-dlg' + (o.wide ? ' wide' : ''); ask.innerHTML = '<div class="dialogue"><header><div class="hd-title"><h2>' + o.title + '</h2></div></header><div class="detail">' + (o.html || '<p class="confirm-copy">' + o.text + '</p>') + '</div><footer class="modal-foot">' + (o.ok ? '<button type="button" class="verdict yes' + (o.calm ? '' : ' danger') + '" data-act="yes"><i></i>' + o.ok + '</button>' : '') + '<button type="button" class="verdict no" data-act="no"><i></i>' + (o.no || '取消') + '</button></footer></div>'; heminiForm.sheet(ask); ask.querySelector(o.calm && !o.focusNo ? '.yes,.no' : '.no').focus(); }
+    function dismiss() { const f = decline; unask(); f?.(); }
+    function unask() { yes = decline = null; if (ask.open) { heminiForm.unsheet(ask); ask.close(); } }
     // 使用条例：第一次来时先确认一遍；以后在设置里随时能看
     const articles = () => TERMS.parts.map(([h, l], i) => '<h4>' + '一二三四五六七八九'[i] + '、' + h + '</h4>' + l.map((p, j) => '<p><i>' + (j + 1) + '</i>' + esc(p) + '</p>').join('')).join('');
     function terms(then) {
@@ -166,7 +203,7 @@ const heminiShop = (() => {
     const allowed = then => heminiCloud.agreed ? then() : terms(then);
 
     // ── 发布 ── 草稿存在本机，刷新页面还在
-    const blank = () => ({ shots: [], art: 0, cat: 1, kind: 'text', name: '', desc: '', sample: '', about: '', keywords: '', trial: '', before: '', change: '', parts: [], adult: false, began: false });
+    const blank = () => ({ requires: [], shots: [], art: 0, cat: 1, kind: 'text', name: '', desc: '', sample: '', about: '', keywords: '', trial: '', before: '', change: '', parts: [], adult: false, began: false });
     const draftsReady = draftPending ? Promise.resolve() : draftStore.read().then(v => { if (v && !draftPending) { drafts = v; if (!gone && ui.v === 'own') draw(); } });
     async function saveDrafts() { draftPending = true; const ok = await draftStore.write(drafts); draftPending = !ok; return ok; }
     const lineage = Symbol('workshop-draft');
@@ -179,22 +216,27 @@ const heminiShop = (() => {
       const saved = drafts[x?.id || 'new']; let from;
       if (x && !saved) {
         const pending = !!x.report?.next;
-        if (!x.shelf && (pending || info.get(x.id)?.version !== x.version || info.get(x.id)?.hash !== x.hash)) toast('正在读取作品内容');
+        if (!x.shelf && (pending || !currentDetails(x))) toast('正在读取作品内容');
         let b;
         try { [x, b] = await forEdit(x); } catch (e) { if (!stale()) toast(e.message, true); return; }
         if (stale()) return;
-        from = { id: x.id, shelf: !!x.shelf, name: x.name, desc: x.desc, kind: x.kind, adult: x.adult, art: x.art, keywords: x.keywords, cover: x.cover || '', pic: x.pic || '', face: x.face || '', autoCover: !!x.autoCover, shots: b.shots || [], about: b.about || '', sample: b.content || '', trial: b.sample || '', before: b.before || '', parts: b.parts || [], change: pending ? b.change || '' : '', version: x.version, began: true };
+        from = { id: x.id, shelf: !!x.shelf, name: x.name, desc: x.desc, kind: x.kind, adult: x.adult, art: x.art, keywords: x.keywords, cover: x.cover || '', pic: x.pic || '', face: x.face || '', autoCover: !!x.autoCover, requires: requirements(b.requires), shots: b.shots || [], about: b.about || '', sample: b.content || '', trial: b.sample || '', before: b.before || '', parts: b.parts || [], change: pending ? b.change || '' : '', version: x.version, began: true };
       }
       if (saved) saved[lineage] ||= {};
       const d = { ...blank(), ...(saved || from || {}) };
       if (!Object.hasOwn(KINDS, d.kind)) d.kind = 'text';
       d.cat = heminiAssets.category(d.kind); d.began ||= !!d.sample?.trim();
+      if (saved && x && !Object.hasOwn(saved,'requires')) {
+        try { d.requires = requirements((await open_(x)).requires); }
+        catch { return toast('暂时无法核对前置作品，请稍后再编辑。',true); }
+        if (stale()) return;
+      } else d.requires = requirements(d.requires);
       d.shots = gallery.parse(d.shots, 'draft');
       for (const shot of d.shots) {
         const receipt = saved?.shots?.find(s => samePicture(s, shot))?.receipt;
         if (receipt) shot.receipt = receipt;
       }
-      visit({ v: 'write', root: 'own', draft: d }); ui.was = { ...d }; if (d.trial) ui.folds.add('trial'); draw();
+      visit({ v: 'write', root: 'own', draft: d, reqSearch:'' }); ui.was = { ...d }; if (d.trial) ui.folds.add('trial'); draw();
     }
     function keepDraft() { const d = ui.draft; if (d && Object.keys(d).some(k => d[k] !== ui.was?.[k])) { drafts[d.id || 'new'] = { ...d }; saveDrafts().then(ok => { if (!gone) toast(ok ? '草稿已保存' : '本机存储空间不足，草稿仅本次有效。'); }); } }
     // 封面和截图：原图旁边再附一张 24 像素宽的小图。成人向作品的图在查清之前，别人看到的是这张小图放大后的马赛克
@@ -267,7 +309,7 @@ const heminiShop = (() => {
           if (shots.some(x => x.key === key)) throw Error('截图有重复，请移除其中一张。');
           shots.push({ key, caption: s.caption });
         }
-        v = await heminiCloud.ask(up ? 'PUT' : 'POST', 'works' + (up ? '/' + d.id : ''), { wait: 90000, body: { name: d.name.trim(), author, cat: d.cat, kind: d.kind, summary: d.desc.trim(), about: d.about, content: d.sample, sample: d.trial, before: d.before, change: d.change, parts: currentParts(d), keywords: d.keywords, adult: d.adult, art: d.art, cover, shots } });
+        v = await heminiCloud.ask(up ? 'PUT' : 'POST', 'works' + (up ? '/' + d.id : ''), { wait: 90000, body: { name: d.name.trim(), author, cat: d.cat, kind: d.kind, summary: d.desc.trim(), about: d.about, content: d.sample, sample: d.trial, before: d.before, change: d.change, parts: currentParts(d), keywords: d.keywords, adult: d.adult, art: d.art, cover, shots, requires:d.requires } });
       } catch (e) {
         busy(false);
         if (e.fields?.shots) for (const s of source.shots) delete s.receipt;
@@ -282,7 +324,7 @@ const heminiShop = (() => {
       if (!job.finish(x.id, false)) { if (!gone) draw(); return; }
       if (local) change(l => l.filter(y => y.id !== local.id || y.version !== d.version)).then(() => discardMedia(local)).catch(() => { });
       ui.draft = null; ui.trail = [{ v: 'own', root: 'own', scroll: 0 }]; visit({ v: 'work', id: x.id, root: 'own' }, { keep: false, sound: v.state === 'hold' ? 'bad' : 'win' }); turn?.from(-384); fill(x, true);
-      toast(v.state === 'hold' ? '未通过检查，请查看原因' : v.state === 'wait' ? '正在检查，完成后自动上架' : v.same ? '内容没有变化' : up ? '新版本已发布' : '已发布', v.state === 'hold');
+      toast(v.state === 'hold' ? '未通过检查，请查看原因' : v.state === 'wait' ? '正在检查，完成后自动上架' : v.same ? '内容没有变化' : v.presentation ? '作品资料已保存' : up ? '新版本已发布' : '已发布', v.state === 'hold');
     }
     // 文件一个接一个地读，读的时候不让发布
     let line_in = Promise.resolve();
@@ -336,7 +378,7 @@ const heminiShop = (() => {
         else if (x.face) upload = await originalImage({ key: x.face });
         for (const s of b.shots || []) shots.push({ upload: await originalImage(s), caption: s.caption });
       } catch { return toast('截图读取失败，请稍后重试。', true); }
-      const { name, desc, kind, art, cat, adult, author, version, keywords } = x, f = new W.Blob([JSON.stringify({ format: 'hemini-local-work-1', work: { name, desc, sample: b.content, trial: b.sample, kind, art, cat, adult, author, version, about: b.about, keywords, parts: b.parts, change: b.change, before: b.before, upload, shots } }, null, 2)], { type: 'application/json' }), a = D.createElement('a'); a.href = W.URL.createObjectURL(f); a.download = name.replace(/[\\/:*?"<>|]/g, '_') + '.json'; a.click(); setTimeout(() => W.URL.revokeObjectURL(a.href), 10000);
+      const { name, desc, kind, art, cat, adult, author, version, keywords } = x, f = new W.Blob([JSON.stringify({ format: 'hemini-local-work-1', work: { name, desc, sample: b.content, trial: b.sample, kind, art, cat, adult, author, version, about: b.about, keywords, parts: b.parts, change: b.change, before: b.before, requires:requirements(b.requires), upload, shots } }, null, 2)], { type: 'application/json' }), a = D.createElement('a'); a.href = W.URL.createObjectURL(f); a.download = name.replace(/[\\/:*?"<>|]/g, '_') + '.json'; a.click(); setTimeout(() => W.URL.revokeObjectURL(a.href), 10000);
     }
 
     // ── 装、停、更新 ──
@@ -344,18 +386,42 @@ const heminiShop = (() => {
     // 和装的时候同意过的比，多了什么：新的权限、新的网址
     const fresher = (now, was) => (now || []).filter(c => { if (!KEEN.includes(c.id)) return false; const o = (was || []).find(q => q.id === c.id); return !o || (o.sum && c.sum && o.sum !== c.sum) || (c.hosts || []).some(h => !(o.hosts || []).includes(h)) || (c.more || 0) > (o.more || 0); });
     // 要读聊天、联网、改东西的，装之前列给他看一眼；更新时多出来的权限也要再问一次；没有这些的直接装
-    async function apply(cmd, x, btn) {
+    function needFirst(x, refs, btn, installed = false) {
+      const issue = refs?.length && heminiWorks.missing(x.id,refs);
+      if (!issue) return false;
+      if (ui.v !== 'work' || ui.id !== x.id) open(x.id,btn);
+      ui.needs = installed ? refs : null;
+      draw();
+      const spot = (installed && body.querySelector('[data-key="current-needs"]')) || body.querySelector('[data-key="requirements"]');
+      if (spot) spot.scrollIntoView({block:'center',behavior:calm()?'instant':'smooth'});
+      const target = find(issue.id);
+      const msg = issue.why === '循环依赖' ? '前置作品存在循环依赖，请联系作者。'
+        : !target && net==='ok' ? '所需前置已下架，请联系作者。'
+        : target?.adult && !data.adult ? '前置作品为成人向，当前设置已隐藏。'
+        : '请先安装并启用所需的前置作品。';
+      toast(msg,true);
+      return true;
+    }
+    async function apply(cmd, x, btn, confirmed = false) {
       const it = had(x.id);
-      if (cmd === 'install') { const same = it?.version === x.version && !x.shelf && !it.loadError; if (BADGE[x.state] || same || x.busy) return; let b; x.busy = true; try { b = await open_(x, true); } catch (e) { if (!gone) toast('安装失败：' + (e.message || e), true); return; } finally { x.busy = false; } if (gone) return; const l = x.shelf ? [] : fresher(x.caps, it?.caps); if (!l.length) return put_(x, btn, false, b); return confirm({ title: (it ? '更新「' : '安装「') + esc(x.name) + '」', calm: 1, ok: it ? '更新' : '安装', html: '<div class="grant"><p>' + (it ? '新版本增加了以下权限：' : '此作品包含代码，运行后可以：') + '</p>' + capList(l) + '</div>', run() { put_(x, btn, false, b); } }); }
-      if (!it) return; if (cmd === 'uninstall') { heminiSound.play('pick'); return doing(() => heminiWorks.remove(x.id), r => r?.kept?.length ? '已卸载。' + r.kept.join('、') + '曾被修改，已保留。' : '已卸载'); } if (cmd === 'toggle') { heminiSound.play('switch', it.enabled ? 0 : 1); return doing(() => heminiWorks.toggle(x.id, !it.enabled), it.enabled ? '已停用' : '已启用'); } if (cmd === 'roll' && it.previous) { heminiSound.play('undo'); return doing(() => heminiWorks.back(x.id), '已恢复到 v' + it.previous); }
+      if (cmd === 'install') { const same = it?.version === x.version && !x.shelf && !it.loadError; if (BADGE[x.state] || same || x.busy) return; let b; x.busy = true; try { b = await open_(x, true); } catch (e) { if (!gone) toast('安装失败：' + (e.message || e), true); return; } finally { x.busy = false; } if (gone || olderWork(x) || needFirst(x,b.requires,btn)) return; const l = x.shelf ? [] : fresher(x.caps, it?.caps); if (!l.length) return put_(x, btn, false, b); return confirm({ title: (it ? '更新「' : '安装「') + esc(x.name) + '」', calm: 1, ok: it ? '更新' : '安装', html: '<div class="grant"><p>' + (it ? '新版本增加了以下权限：' : '此作品包含代码，运行后可以：') + '</p>' + capList(l) + '</div>', run() { put_(x, btn, false, b); } }); }
+      if (!it) return;
+      if (cmd === 'roll' && it.previous && needFirst(x,it.prevMeta?.requires,btn,true)) return;
+      if (cmd === 'toggle' && !it.enabled && needFirst(x,it.requires,btn,true)) return;
+      if (!confirmed && (cmd==='uninstall'||cmd==='toggle' && it.enabled)) {
+        const using = Object.values(heminiWorks.items()).filter(t=>t.enabled && t.requires?.includes(x.id));
+        const action = cmd==='uninstall' ? '卸载' : '停用';
+        if (using.length) return confirm({title:action+'「'+esc(x.name)+'」',text:'「'+using.map(t=>esc(t.name)).join('」「')+'」需要这件作品，'+action+'后可能无法正常使用。',ok:'仍然'+action,run:()=>apply(cmd,x,btn,true)});
+      }
+      if (cmd === 'uninstall') { heminiSound.play('pick'); return doing(() => heminiWorks.remove(x.id), r => r?.kept?.length ? '已卸载。' + r.kept.join('、') + '曾被修改，已保留。' : '已卸载'); } if (cmd === 'toggle') { heminiSound.play('switch', it.enabled ? 0 : 1); return doing(() => heminiWorks.toggle(x.id, !it.enabled), it.enabled ? '已停用' : '已启用'); } if (cmd === 'roll' && it.previous) { heminiSound.play('undo'); return doing(() => heminiWorks.back(x.id), '已恢复到 v' + it.previous); }
     }
     async function doing(fn, words) { try { const r = await fn(); heminiCloud.soon(); if (gone) return; draw(); toast(typeof words === 'function' ? words(r) : words); } catch (e) { if (!gone) { draw(); toast(e.message || String(e), true); } } }
     async function put_(x, btn, quiet, got) {
       const it = had(x.id); if (x.busy) return; x.busy = true; hush = W.performance.now() + 450; if (!quiet) parcel(x, btn);
-      try { const b = got || await open_(x, true), { talk, notes, hosts, passed, hash, shots, version, ...core } = b, done = await heminiWorks.install(x, core); if (!x.shelf) heminiCloud.ask('POST', 'works/' + x.id + '/install').then(() => { if (it) return; x.downloads++; if (!gone && !ui.draft) draw(); }, () => { }); heminiCloud.soon(); if (gone) return true; draw(); if (!quiet) { heminiSound.play('win'); toast(it ? '已更新到 v' + x.version + (done.kept?.length ? '。' + done.kept.join('、') + '曾被修改，已保留。' : '') : SAID[x.kind]); } return true; }
+      try { const b = got || await open_(x, true), { talk, notes, hosts, passed, hash, listedAt, shots, version, ...core } = b; if (olderWork(x)) return false; const done = await heminiWorks.install(x, core); if (!x.shelf) heminiCloud.ask('POST', 'works/' + x.id + '/install').then(() => { if (it) return; x.downloads++; if (!gone && !ui.draft) draw(); }, () => { }); heminiCloud.soon(); if (gone) return true; draw(); if (!quiet) { heminiSound.play('win'); toast(it ? '已更新到 v' + x.version + (done.kept?.length ? '。' + done.kept.join('、') + '曾被修改，已保留。' : '') : SAID[x.kind]); } return true; }
       catch (e) { if (!gone) { draw(); toast('安装失败：' + (e.message || e), true); } return false; } finally { x.busy = false; }
     }
-    async function renew() { let n = 0, more = 0; for (const y of stale()) { let b; try { b = await open_(y, true); } catch { continue; } if (fresher(y.caps, had(y.id)?.caps).length) more++; else if (await put_(y, null, true, b)) n++; } if (gone || !n && !more) return; if (n) heminiSound.play('win'); draw(); toast((n ? '已更新 ' + n + ' 件作品' : '') + (more ? (n ? '。另有 ' : '有 ') + more + ' 件作品增加了权限，请逐件更新。' : '')); }
+    async function renew() { let n = 0, more = 0, blocked = 0; for (const y of stale()) { let b; try { b = await open_(y, true); } catch { continue; } if (stateOf(y) !== 'old') continue; if (b.requires?.length && heminiWorks.missing(y.id,b.requires)) blocked++; else if (fresher(y.caps, had(y.id)?.caps).length) more++; else if (await put_(y, null, true, b)) n++; } if (gone || !n && !more && !blocked) return; if (n) heminiSound.play('win'); draw(); toast((n ? '已更新 ' + n + ' 件作品' : '') + (more ? (n ? '。另有 ' : '有 ') + more + ' 件作品增加了权限，请逐件更新。' : '') + (blocked ? ' 有 '+blocked+' 件作品需要先处理前置，请打开详情。' : '')); }
     function favour(cmd, x, btn) {
       const like = cmd === 'like', l = like ? data.liked : data.saved, i = l.indexOf(x.id), on = i < 0, tally = d => { x.likes = Math.max(0, x.likes + d); x.week = Math.max(0, x.week + d); }; on ? l.push(x.id) : l.splice(i, 1); if (!like) (data.marks ||= {})[x.id] = on ? Date.now() : -Date.now(); persist(); heminiSound.play('pick'); if (on && btn && !calm()) heminiFx.burst(btn.getBoundingClientRect(), host);
       if (like) { tally(on ? 1 : -1); heminiCloud.ask('POST', 'works/' + x.id + '/like', { body: { on } }).then(v => { x.likes = v.likes; x.week = v.week; if (!gone) draw(); }, e => { const j = l.indexOf(x.id); on ? j >= 0 && l.splice(j, 1) : j < 0 && l.push(x.id); tally(on ? -1 : 1); persist(); if (!gone) { draw(); toast(e.message, true); } }); } draw(); if (!like) toast(on ? '已收藏' : '已取消收藏');
@@ -372,11 +438,19 @@ const heminiShop = (() => {
       if (ui.acctBusy) return; const v = typed(), no = (n, t) => { ui.acctWhy = t; ui.acctBad = n; draw(); body.querySelector('.acct [name=' + n + ']')?.focus(); heminiSound.play('bad'); };
       if ('login' in v && !/^[\p{L}\p{N}_-]{2,20}$/u.test(v.login.trim())) return no('login', '账号名需为 2 到 20 个字符，可使用文字、数字、下划线和短横线。'); if (k !== 'login' && v.pass.length < 8) return no('pass', '密码至少 8 位。'); if (k === 'login' && !v.pass) return no('pass', '请输入密码。'); if (k === 'signup' && v.pass !== v.again) return no('again', '两次输入的密码不一致。');
       ui.acctBusy = true; ui.acctWhy = ui.acctBad = ''; draw();
-      try { let r; if (k === 'signup') r = await heminiCloud.signup(v.login.trim(), v.pass); else if (k === 'login') r = await heminiCloud.login(v.login.trim(), v.pass); else if (k === 'rescue') r = await heminiCloud.rescue(v.login.trim(), v.code.trim(), v.pass); else await heminiCloud.repass(v.old, v.pass); if (r?.rescue) { data.rescue = r.rescue; persist(); } if (gone || !ui) { if (r?.rescue) try { W.toastr?.info('恢复码已保留，请打开创意工坊设置查看并保存。', '创意工坊', { timeOut: 12000 }); } catch { } return; } ui.acctBusy = false; ui.acct = ''; ui.acctHeld = null; ui.code = r?.rescue || ''; heminiSound.play('win'); draw(); toast({ signup: '账号已注册', login: '已登录', rescue: '密码已重设', repass: '密码已修改' }[k]); if (k !== 'repass') { await mineNow(); await syncNow(); } }
+      try { let r; if (k === 'signup') {
+          r = await heminiCloud.signup(v.login.trim(), v.pass);
+          if (data.adultAsked) rememberChoice(data.adult);
+        } else if (k === 'login') r = await heminiCloud.login(v.login.trim(), v.pass); else if (k === 'rescue') r = await heminiCloud.rescue(v.login.trim(), v.code.trim(), v.pass); else await heminiCloud.repass(v.old, v.pass); if (r?.rescue) { data.rescue = r.rescue; persist(); } if (gone || !ui) { if (r?.rescue) try { W.toastr?.info('恢复码已保留，请打开创意工坊设置查看并保存。', '创意工坊', { timeOut: 12000 }); } catch { } return; }
+        if (k === 'login' || k === 'rescue') {
+          readChoice();
+          if (!data.adultAsked) wait(visibilityChoice,100);
+        }
+        ui.acctBusy = false; ui.acct = ''; ui.acctHeld = null; ui.code = r?.rescue || ''; heminiSound.play('win'); draw(); toast({ signup: '账号已注册', login: '已登录', rescue: '密码已重设', repass: '密码已修改' }[k]); if (k !== 'repass') { await mineNow(); await syncNow(); } }
       catch (e) { if (gone || !ui) return; ui.acctBusy = false; no(Object.keys(e.fields || {})[0] || (k === 'repass' ? 'old' : k === 'rescue' ? 'code' : 'login'), e.message); }
     }
-    async function syncNow(loud) { ui.syncing = true; if (!gone) draw(); try { await heminiCloud.sync(); if (loud && !gone) toast('同步完成'); } catch (e) { if (!gone) toast('同步失败：' + e.message, true); } if (ui) ui.syncing = false; if (!gone) draw(); }
-    const forget = () => { myWorks = []; myIds = new Set(); data.liked = []; persist(); };
+    async function syncNow(loud) { ui.syncing = true; if (!gone) draw(); try { const synced = await heminiCloud.sync(); if (synced && loud && !gone) toast('同步完成'); } catch (e) { if (!gone && e.code !== 'switched') toast('同步失败：' + e.message, true); } if (ui) ui.syncing = false; if (!gone) draw(); }
+    const forget = () => { readChoice(); data.author = ''; data.authorOwner = ''; myWorks = []; myIds = new Set(); data.liked = []; persist(); };
     function acct(a) { if (a === 'coded') { ui.code = ''; Reflect.deleteProperty(data, 'rescue'); persist(); heminiSound.play('pick'); return draw(); } if (a === 'signup' && !heminiCloud.agreed) return terms(() => acct('signup')); const name = body.querySelector('.acct [name=login]')?.value; ui.acct = a; ui.acctHeld = a && name ? { login: name } : null; ui.acctWhy = ui.acctBad = ''; heminiSound.play('page'); draw(); body.querySelector('.acct input')?.focus(); }
 
     // ── 每一颗按钮 ──
@@ -396,25 +470,35 @@ const heminiShop = (() => {
       remove(a, b, e, btn, x) { if (x) confirm({ title: '删除作品', text: '将' + (x.shelf ? '从本机删除' : '从创意工坊下架并删除') + '「' + esc(x.name) + '」，无法恢复。' + (x.shelf ? '' : '已安装的玩家可以继续使用。'), ok: '删除', async run() { try { if (x.shelf) { await change(l => l.filter(y => y.id !== a)); discardMedia(x); } else { await heminiCloud.ask('DELETE', 'works/' + a); myWorks = myWorks.filter(y => y.id !== a); wares = wares.filter(y => y.id !== a); myIds.delete(a); } } catch (err) { if (!gone) toast('删除失败：' + (err.message || err), true); return; } Reflect.deleteProperty(drafts, a); saveDrafts(); if (gone) return; goto('own'); toast('作品已删除'); } }); },
       terms: () => terms(), tour: () => void (ui.draft ? Promise.resolve() : write(null)).then(() => ui?.lesson(true)), cli: () => confirm({ title: '使用命令行发布', wide: 1, calm: 1, no: '关闭', html: '<div class="cli"><p>适合使用命令行或 AI 助手发布作品，需要 Node.js 18 或更高版本。</p>' + [['下载工具', 'curl -O ' + heminiCloud.page('/hemini-workshop.mjs')], ['查看说明', 'node hemini-workshop.mjs guide'], ['发布作品', 'node hemini-workshop.mjs publish ./作品文件夹']].map(([t, c]) => '<div><span>' + t + '</span><code>' + esc(c) + '</code>' + act('copy|' + c, '复制', 'txt') + '</div>').join('') + '</div>' }),
       // 账号
-      acct: a => acct(a), acctgo: a => void enter(a), sync: () => void syncNow(true), adult() { const flip_ = () => { data.adult = !data.adult; persist(); heminiSound.play('switch', data.adult ? 1 : 0); draw(); }; data.adult ? flip_() : allowed(flip_); }, signout: () => confirm({ title: '退出登录', text: '退出后，本机的预设方案、收藏和已安装的作品会保留，但不再同步。', ok: '退出登录', run() { heminiCloud.logout().then(() => { forget(); if (!gone) { draw(); toast('已退出登录'); } }); } }),
+      acct: a => acct(a), acctgo: a => void enter(a), sync: () => void syncNow(true), adult() { const flip_ = () => { rememberChoice(!data.adult); heminiSound.play('switch', data.adult ? 1 : 0); draw(); }; data.adult ? flip_() : allowed(flip_); }, signout: () => confirm({ title: '退出登录', text: '退出后，本机的预设方案、收藏和已安装的作品会保留，但不再同步。', ok: '退出登录', run() { heminiCloud.logout().then(ok => { if (!ok) return; forget(); if (!gone) { draw(); toast('已退出登录'); } }); } }),
       erase() { const t = '<p class="confirm-copy">将永久删除账号、同步内容、评价和点赞，并下架已发布的全部作品，无法恢复。本机的预设方案和已安装的作品不受影响。</p>'; confirm({ title: '注销账号', ok: '注销账号', html: t + (heminiCloud.me.login ? '<label class="field"><span>输入密码以确认</span><input name="pass" type="password" maxlength="60" autocomplete="current-password"></label>' : ''), run() { heminiCloud.close(ask.querySelector('[name=pass]')?.value || '').then(() => { forget(); if (!gone) { draw(); toast('账号已注销'); stockUp(); } }, e => { if (!gone) toast(e.message, true); }); } }); },
       // 发布页
       write: () => void write(null).then(() => ui?.lesson()), edit: (a, b, e, btn, x) => x && void write(x), export: (a, b, e, btn, x) => x && void out(x), publish: () => publish(), local: () => publish(true), load: () => pick('many', ACCEPT, true), bundle: () => pick('bundle', ACCEPT, true), upload: () => pick('cover', PICS), 'shot-add': () => pick('shots', PICS, true),
       art(a) { Object.assign(ui.draft, { art: +a, upload: null, cover: '', pic: '', face: '', autoCover: false, coverReceipt: null }); heminiSound.play('move', .5); draw(); }, start(a) { studio.begin(ui.draft, a); heminiSound.play('page'); draw(); body.querySelector('.stuff :is(textarea,input)')?.focus({ preventScroll: true }); }, restart() { const d = ui.draft, go = () => { resetContent(d); heminiSound.play('undo'); draw(); }; d.sample.trim() ? confirm({ title: '重新选择内容', text: '将清空当前作品内容，保留名称、介绍和截图。', ok: '清空并重选', run: go }) : go(); },
       set(a, b) { const d = ui.draft; if (a === 'adult') d.adult = !d.adult; else if (a === 'kind' && d.kind !== b) studio.begin(d, b); heminiSound.play('pick'); draw(); }, kit(a) { const k = heminiKits.get(a), d = ui.draft; if (!k || !d) return; Object.assign(d, { kit: a, sample: JSON.stringify({ name: k.name, state: k.state }, null, 1) }); if (!d.name.trim()) d.name = clip(k.name, 30); heminiSound.play('pick'); draw(); }, unpack(a) { const l = packed(ui.draft).slice(); l.splice(+a, 1); ui.draft.sample = repack(l); if (!l.length) studio.clear(ui.draft); heminiSound.play('pick'); draw(); },
+      'req-add'(id) {
+        const d = ui.draft;
+        if (!d || sending || id===d.id || d.requires.includes(id) || d.requires.length>=12 || !shown().some(x=>x.id===id)) return;
+        d.requires=[...d.requires,id]; ui.reqSearch=''; heminiSound.play('pick'); draw();
+      },
+      'req-remove'(id) {
+        const d = ui.draft;
+        if (!d || sending) return;
+        d.requires=d.requires.filter(k=>k!==id); heminiSound.play('pick'); draw();
+      },
       'shot-open': (a, b, e, btn) => viewer.open(shotsNow(), +a, btn), 'shot-up': a => swapShot(+a, +a - 1), 'shot-down': a => swapShot(+a, +a + 1), 'shot-remove'(a) { const d = ui.draft; if (!d || sending) return; d.shots = d.shots.filter((s, i) => i !== +a); heminiSound.play('pick'); draw(); },
       studio(a, b) { const d = ui.draft; if (!d || sending) return; if (a === 'base') return pick('base', '.json,application/json'); if (a === 'portrait') return void dressCover(d, () => !gone && ui.draft === d, true).then(() => { if (!gone) draw(); }); try { studio.action(d, a, b, body); heminiSound.play('pick'); draw(); } catch (err) { toast(err.message, true); } }
     };
     function swapShot(i, j) { const d = ui.draft; if (!d?.shots[i] || !d.shots[j] || i === j || sending) return; const l = d.shots.slice(), [s] = l.splice(i, 1); l.splice(j, 0, s); d.shots = l; heminiSound.play('move', .5); draw(); }
     root.addEventListener('click', e => {
       const b = e.target.closest?.('[data-act]'); if (!b || b.disabled) return; const [cmd, a, c] = b.dataset.act.split('|'); if (/^(open|shot-open)$/.test(cmd) && W.performance.now() < hush) return;
-      if (cmd === 'yes' || cmd === 'no') { const f = yes; if (cmd === 'yes' && f && f() === false) return; if (ask.open && (cmd === 'no' || yes === f)) unask(); return; } if (Object.hasOwn(DO, cmd)) DO[cmd](a, c, e, b, a && find(a));
+      if (cmd === 'no') return dismiss(); if (cmd === 'yes') { const f = yes; if (f && f() === false) return; if (ask.open && yes === f) unask(); return; } if (Object.hasOwn(DO, cmd)) DO[cmd](a, c, e, b, a && find(a));
     });
 
     // ── 填写 ── 打字时不重画正在写的那一格，别的地方（盒子、对照）稍等一下再跟上
     const later = ms => { clearTimeout(at); at = setTimeout(() => { if (!gone && ui.draft) draw(); }, ms); };
     root.addEventListener('input', e => {
-      const t = e.target; if (t === seek) { if (!e.isComposing) search(); return; } if (t.name === 'author') { data.author = t.value.trim(); persist(); heminiCloud.rename(data.author); return; } t.closest('.agree')?.removeAttribute('data-miss'); const d = ui?.draft; if (!d) return;
+      const t = e.target; if (t === seek) { if (!e.isComposing) search(); return; } if (t.name === 'findRequired') { ui.reqSearch=t.value; if(!e.isComposing) later(80); return; } if (t.name === 'author') { data.author = t.value.trim(); data.authorOwner = heminiCloud.me.id || ''; persist(); heminiCloud.rename(data.author); return; } t.closest('.agree')?.removeAttribute('data-miss'); const d = ui?.draft; if (!d) return;
       if (t.hasAttribute('data-caption')) { d.shots = d.shots.map((s, i) => i === +t.dataset.caption ? { ...s, caption: clip(t.value, 48) } : s); return; }
       if (t.dataset.wk) { if (t.tagName === 'SELECT') return; try { studio.set(d, t.dataset.wk, t.value); } catch (err) { if (!['rank', 'depth'].includes(t.dataset.wk)) toast(err.message, true); } return e.isComposing ? 0 : later(t.dataset.wk === 'find' ? 60 : 320); }
       if (t.name && Object.hasOwn(d, t.name)) { if (t.name === 'name') d.autoTitle = ''; d[t.name] = t.value; if (t === editor) edited = d.sample; later(t === editor ? 400 : 90); }
@@ -447,13 +531,13 @@ const heminiShop = (() => {
     const picking = () => { try { return !!root.querySelector('select:open'); } catch { return false; } };
     const keys = e => {
       if (heminiPick.open) return; if (picking()) return e.stopImmediatePropagation();   // 下拉展开着，上下键和回车归它
-      if (gone) return; e.stopImmediatePropagation(); if (e.isComposing) return; const t = root.activeElement, typing = t?.matches?.('input:not([type=file]),textarea,select'); if (viewer.keys(e)) return; if (ask.open) { if (e.key === 'Escape') { e.preventDefault(); unask(); } return; } if (coach && e.key === 'Escape') { e.preventDefault(); coach.stop(); return; }
+      if (gone) return; e.stopImmediatePropagation(); if (e.isComposing) return; const t = root.activeElement, typing = t?.matches?.('input:not([type=file]),textarea,select'); if (viewer.keys(e)) return; if (ask.open) { if (e.key === 'Escape') { e.preventDefault(); dismiss(); } return; } if (coach && e.key === 'Escape') { e.preventDefault(); coach.stop(); return; }
       if (e.key === 'Escape') { e.preventDefault(); if (t === seek) { const had_ = !!seek.value; seek.value = ''; hint.hidden = true; seek.blur(); if (had_ && ui.term) search(); return; } if (typing) return t.blur(); if (ui.acct) return acct(''); if (ui.draft || ui.v === 'work' || ui.maker || ui.trail.length && ui.v === 'browse') return leave(); return close(); }
       if (e.metaKey || e.ctrlKey || e.altKey) return; if (e.key === '/' && !typing) { e.preventDefault(); seek.focus(); return seek.select(); } if (e.key === 'Enter' && t === seek) { e.preventDefault(); hint.hidden = true; near()?.focus(); return; } if (typing) return; if (/^[1-6]$/.test(e.key)) return goto(RAIL[e.key - 1][0]);
       const d = { ArrowLeft: 'l', ArrowRight: 'r', ArrowUp: 'u', ArrowDown: 'd' }[e.key], way = d === 'l' ? -1 : 1, side = d === 'l' || d === 'r'; if (!d) return; if (turn && t === turn.el && side) { e.preventDefault(); return turn.step(way); } if (ring && ui.v === 'home' && page.scrollTop < 260 && side && !t?.closest?.('.aisle,.case,.boards')) { e.preventDefault(); return void ring.step(way); } if (ui.v === 'settings' || ui.draft) return;
       const n = near(d); if (n) { e.preventDefault(); n.focus({ preventScroll: true }); n.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: calm() ? 'instant' : 'smooth' }); heminiSound.play('move', .5); }
     }, mute = e => { if (!gone) e.stopImmediatePropagation(); }, HOOKS = [['keydown', keys], ['keyup', mute], ['keypress', mute]], unhook = () => { for (const [k, f] of HOOKS) W.removeEventListener(k, f, true); }; for (const [k, f] of HOOKS) W.addEventListener(k, f, true);
-    dlg.addEventListener('cancel', e => e.preventDefault()); ask.addEventListener('cancel', e => { e.preventDefault(); unask(); });
+    dlg.addEventListener('cancel', e => e.preventDefault()); ask.addEventListener('cancel', e => { e.preventDefault(); dismiss(); });
     // 指着哪只盒子，哪只就朝你转过来一点
     if (hover) dlg.addEventListener('pointermove', e => { street.point(e.clientX / W.innerWidth * 2 - 1, e.clientY / W.innerHeight * 2 - 1); const b = e.target.closest?.('.good,.pod,.hold[data-on]')?.querySelector('.box'); if (!b) return; const r = b.getBoundingClientRect(); b.style.setProperty('--ry', ((e.clientX - r.left) / r.width * 2 - 1).toFixed(2)); b.style.setProperty('--rx', ((e.clientY - r.top) / r.height * 2 - 1).toFixed(2)); }, { passive: true });
     const size = new W.ResizeObserver(() => { if (gone) return; street.size(); ring?.place(); turn?.place(); measure(); reel(); gaze(); }); size.observe(dlg);
@@ -470,28 +554,46 @@ const heminiShop = (() => {
     function close(e) {
       if (gone) return; keepDraft(); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, r = [...body.querySelectorAll('.good .box,.hold .box,.aisle,.board,.sheet,.buy,.spin .box,.pod .box')].map(b => b.getBoundingClientRect()).filter(q => q.width > 20 && q.top < W.innerHeight - 10 && q.bottom > 80 && q.left < W.innerWidth && q.right > 0).slice(0, 26); heminiSound.play('close'); heminiFx.shatter(r, host, e?.clientX || e?.clientY ? { x: e.clientX, y: e.clientY } : p); gone = true; unhook(); if (calm()) return end();
       // 圆一开始收，后面的聊天就亮回来，键盘也交还：先改名，浮城主题看见就动手
-      ui.leaving = true; host.id = 'hemini-shop-host-out'; free(); street.leave(); dlg.style.pointerEvents = 'none'; dlg.setAttribute('data-shut', '');
+      releaseFlight(); ui.leaving = true; host.id = 'hemini-shop-host-out'; free(); street.leave(); dlg.style.pointerEvents = 'none'; dlg.setAttribute('data-shut', '');
       const exit = finger
         ? dlg.animate([{ opacity: W.getComputedStyle(dlg).opacity }, { opacity: 0 }], { duration: 220, easing: 'ease-in', fill: 'both' })
         : dlg.animate([hole(span(p), p), hole(0, p)], { duration: 420, easing: 'cubic-bezier(.5,0,.3,1)', fill: 'both' });
       exit.finished.then(end, end);
     }
     let freed = false, ended = false; function free() { if (freed) return; freed = true; lower(); sitBack(back); }
-    function end() { if (ended) return; ended = gone = true; free(); unhook(); clearTimeout(timer); clearTimeout(at); clearTimeout(watching); size.disconnect(); far.disconnect(); viewer.stop(); coach?.stop(); ring?.stop(); turn?.stop(); street.end(); heminiForm.stop(); try { ask.open && ask.close(); dlg.open && dlg.close(); } catch { } host.remove(); ui = null; }
-    ui.end = end; const tap = tapNow(); from = tap ? { x: tap.x, y: tap.y } : null; if (!calm()) { dlg.setAttribute('data-open', ''); if (finger) dlg.setAttribute('data-fade', ''); } if (lite) ease(); draw(); const lower = heminiForm.raise(dlg); dlg.focus({ preventScroll: true }); street.size(); gaze(true); measure();
+    function end() { if (ended) return; ended = gone = true; releaseFlight(); free(); unhook(); clearTimeout(timer); clearTimeout(at); clearTimeout(watching); size.disconnect(); far.disconnect(); viewer.stop(); coach?.stop(); ring?.stop(); turn?.stop(); street.end(); heminiForm.stop(); try { ask.open && ask.close(); dlg.open && dlg.close(); } catch { } host.remove(); ui = null; }
+    ui.end = end; const tap = tapNow(); from = tap ? { x: tap.x, y: tap.y } : null; if (!calm()) { dlg.setAttribute('data-open', ''); if (finger) dlg.setAttribute('data-fade', ''); } if (lite) ease(); draw();
+    // 只让进门时就摆好的展台和货架依次亮起。网络清单稍后才到时，作品直接接替加载画面。
+    if (ring && dlg.hasAttribute('data-open')) dlg.setAttribute('data-staged', '');
+    const lower = heminiForm.raise(dlg); dlg.focus({ preventScroll: true }); street.size(); gaze(true); measure();
 
-    // ── 第一次来 ── 先确认条例，再推荐注册一个账号（不注册也照样能用），别的不讲；等第一次发布作品时，再带着走一遍怎么发
+    // ── 第一次进入工坊：确认条例、选择内容范围，再提供注册入口。
     const SHOP_SEEN = 'hemini-guide-shop-v1', PUB_SEEN = 'hemini-guide-shop-pub-v1', met = k => { try { return W.localStorage.getItem(k) === '1'; } catch { return true; } }, meet = k => { try { W.localStorage.setItem(k, '1'); } catch { } };
     const join = () => { meet(SHOP_SEEN); if (gone || heminiCloud.me.login || ui.draft) return; const T = COACH_TEXT.shop.join; confirm({ title: T.title, text: esc(T.lead), ok: T.yes, no: T.no, calm: 1, run() { goto('settings'); acct('signup'); } }); };
     ui.lesson = force => { if (coach || gone || !ui.draft || !force && met(PUB_SEEN)) return; meet(PUB_SEEN); const step = (s, side) => ({ at: () => body.querySelector(s), side, enter: () => body.querySelector(s)?.scrollIntoView({ block: 'center' }) }), wide = W.innerWidth > 1160; wait(() => { if (!coach && ui.draft) coach = heminiCoach.run({ root: dlg, words: COACH_TEXT.shop, steps: [step('.stuff', wide ? 'left' : 'bottom'), step('.intro', wide ? 'left' : 'bottom'), step('[data-act="publish"]', 'top')], onEnd() { coach = null; } }); }, 650); };
-    if (!heminiCloud.agreed) wait(() => terms(() => { if (!met(SHOP_SEEN)) wait(join, 700); }), calm() ? 60 : 900); else if (!met(SHOP_SEEN) && ui.v === 'home') wait(join, calm() ? 200 : 1900); stockUp(); peek(); heminiSound.play('open'); if (calm()) return;
+    const invite = () => { if (!met(SHOP_SEEN) && ui.v === 'home') wait(() => { if (!ask.open && ui.v === 'home') join(); }, 700); };
+    function visibilityChoice() {
+      if (gone) return;
+      if (data.adultAsked) return invite();
+      if (ask.open) return wait(visibilityChoice, 300);
+      function choose(show) {
+        rememberChoice(show);
+        ui.spin = 0; draw(); invite();
+      }
+      confirm({title:'显示成人向作品吗？', text:'仅当你已满 18 岁且所在地允许时，才可选择显示。以后可以在工坊设置中更改。',
+        calm:true, focusNo:true, ok:'已满 18 岁，显示', no:'不显示', run:()=>choose(true), decline:()=>choose(false)});
+    }
+    if (!heminiCloud.agreed) wait(() => terms(() => wait(visibilityChoice, 100)), calm() ? 60 : 900);
+    else if (!data.adultAsked) wait(visibilityChoice, calm() ? 50 : 760);
+    else invite();
+    stockUp(); peek(); heminiSound.play('open'); if (calm()) return;
     street.enter(); ring?.unfold(); wait(() => pulse(1100), 120); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, R = span(p), o = { duration: 760, easing: 'cubic-bezier(.45,0,.12,1)' };
     if (finger) dlg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
     else dlg.animate([hole(0, p), hole(R, p)], o);
     // 圆边的光：小小一张放大了用，省显存。裁切是逐帧算的，所以光圈也带一个不能提前算好的属性，两边才会一帧不差
     const gate = D.createElement('i'); gate.className = 'gate'; gate.style.cssText = 'left:' + (p.x - 320) + 'px;top:' + (p.y - 320) + 'px'; dlg.append(gate); const shut = () => gate.remove(); const halo = [{ transform: 'scale(0)', opacity: 1 }, { transform: 'scale(' + (R / 320).toFixed(4) + ')', opacity: finger ? 0 : .55 }];
     if (!finger) { halo[0].outlineOffset = '0px'; halo[1].outlineOffset = '1px'; }
-    gate.animate(halo, { ...o, fill: 'both' }).finished.then(shut, shut); wait(() => dlg.removeAttribute('data-open'), 1500);
+    gate.animate(halo, { ...o, fill: 'both' }).finished.then(shut, shut); wait(() => { dlg.removeAttribute('data-open'); dlg.removeAttribute('data-staged'); }, 1500);
     // 下面的内容等开门的动画走完、浏览器闲下来再摆；玩家先往下滚了就马上摆
     const more = () => { if (gone || !part) return; part = false; page.removeEventListener('scroll', more); if (ui.v === 'home') draw(); }; page.addEventListener('scroll', more, { passive: true, once: true }); wait(() => { W.requestIdleCallback ? W.requestIdleCallback(more, { timeout: 600 }) : more(); }, 1000);
   }

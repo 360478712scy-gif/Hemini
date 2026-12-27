@@ -272,10 +272,18 @@ const heminiGuard = (() => {
   // 返回下一次的回包。次数用完或玩家点停时交还保留的回复。
   async function again(state, input, init, send, streaming) {
     const { t, enabled, refresh } = state.job, r = t.report;
+    const interrupted = () => {
+      if (state.host?.aborted || state.off || t.result?.stopped || !enabled()) return true;
+      if (state.toolActive) return !state.toolActive();
+      // 直接文字请求没有工具通道的 current 回调，同样只给原聊天重发。
+      const ctx = adapter.getST();
+      return !ctx || ctx.chat !== t.scope.chat || (t.scope.key &&
+        JSON.stringify([ctx.chatId ?? ctx.getCurrentChatId?.(),ctx.characterId,ctx.groupId]) !== t.scope.key);
+    };
     for (;;) {
       const why = state.trace.at(-1)?.reason;
       const repair = why === 'empty' && !!state.toolActive && !state.n;
-      if (state.host?.aborted || state.off || !enabled() || (state.toolActive && !state.toolActive())) {
+      if (interrupted()) {
         finish(state, 'interrupted'); return null;
       }
       if (state.repairing) {
@@ -288,9 +296,9 @@ const heminiGuard = (() => {
       Object.assign(r, { retry: 'running', background: true, retryAttempt: state.n, retryLimit: repair ? state.n : LIMIT });
       refresh();
       await pause(state.trace.at(-1)?.reason === 'connection' ? 1500 : GAP_MS, state.host);
-      if (state.host?.aborted || state.off) continue;
+      // 间隔内可能已切换聊天、停止本轮或关闭重试。发出前再核对同一轮。
+      if (interrupted()) { finish(state, 'interrupted'); return null; }
       if (repair) {
-        if (!state.toolActive()) { finish(state, 'interrupted'); return null; }
         state.repairing = true;
         r.notes.push('服务已结束回复但没有正文，已保留工具定义并补发一次。');
       }
@@ -402,10 +410,10 @@ const heminiGuard = (() => {
               if (go || seen.text || seen.tool || (state.toolActive && (seen.finish || seen.native || seen.done || held.length))) held.push(frame);
               else if (!state.n || seen.thinking) put(frame);
             }
-            // 普通文字也可以先显示。等第一句或一段连续文字，避开只写了半个标签的前导。
+            // 普通文字从首个可显示片段交付，不要求标点或字数。
             // 交给原流之后，迟到的工具仍由通道解析，不增加请求或等待计时器。
             const plainReady=!go && state.toolActive && !seen.tool && !seen.done && !seen.finish && seen.text &&
-              (seen.text.length>=512 || /[。！？.!?\n]/.test(seen.text)) && !/<\/?[a-z_]{0,16}$/i.test(seen.text);
+              !/<\/?[a-z_]{0,16}$/i.test(seen.text);
             if (!go && (seen.tool || plainReady || (seen.text && !state.toolActive))) {
               const body = story(seen);
               go = !(state.toolActive && seen.empty(body,true)) &&

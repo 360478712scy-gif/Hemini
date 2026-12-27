@@ -10,30 +10,44 @@ const HeminiHistory = (() => {
   const layout = /<\/?(?:html|head|body|title|meta|link|base|div|span|main|nav|section|article|footer|header|aside|details|summary|b|i|strong|em|small|label|a|button|ol|ul|li|dl|dt|dd|p|br|hr|time|h[1-6]|table|thead|tbody|tr|th|td|figure|figcaption|form|input|textarea|select|option|output|progress|canvas)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
   // 有些 GAL 卡只有空对白框和按钮，台词在 JSON 数据块或内联脚本里。
   // 仅收集对白字段、台词数组、直接写入画面的字符串。不求值，也不把事件处理和资源地址带回历史。
-  const storyKey = /^(?:(?:current|scene|story|dialogue|dialog|line|game)[_-]?)?(?:lines?|texts?|dialogues?|dialogs?|narration|narrative|story|speaker|content|message|innerText|textContent|innerHTML|对白|台词|旁白|剧情|说话人|文本)$/i;
+  const storyKey = /^(?:(?:current|scene|story|dialogue|dialog|line|game)[_-]?)?(?:lines?|texts?|dialogues?|dialogs?|narration|narrative|story|speaker|say|content|message|innerText|textContent|innerHTML|对白|台词|旁白|剧情|说话人|文本)$/i;
+  const sceneKey = /^(?:current|scene|currentScene|currentLine|dialogue|dialog|story|selected|chosen|当前|当前场景|已选)$/i;
+  const lineList = /^(?:(?:current|scene|story|game)[_-]?)?(?:lines?|dialogues?|dialogs?|narration|对白|台词|旁白)$/i;
   function panelLines(source, out) {
     const tokens = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|\x60(?:\\[\s\S]|[^\x60\\])*\x60|[\w$\u4e00-\u9fff]+|[^\s]/g;
-    const arrays = [];
+    // 记录数据来源。只读当前场景、明确的台词列表和直接写入画面的文本。
+    // 未选路线等普通对象数组里的 text、say 和 speaker 不代表本轮已经演出。
+    const stack = [], lines = [], displayed = new Set();
     let prev='', key='';
     for (const [token] of source.matchAll(tokens)) {
       if (token.startsWith('//') || token.startsWith('/*')) continue;
-      const field = (prev===':' || prev==='=') && storyKey.test(key);
-      if (token==='[' || token==='{') arrays.push(token==='[' && field);
-      if (token===']' || token==='}') arrays.pop();
+      const parent=stack.at(-1);
+      const assigned=prev===':' || prev==='=';
+      const active=!parent || parent.active;
+      // 对象名由卡片作者决定。若明确写入屏幕（如 stage.textContent=beat.say），也收录该对象。
+      if (active && prev==='=' && /^(?:textContent|innerText|innerHTML)$/i.test(key)) displayed.add(token);
+      const field=assigned && (active || parent?.owner) && storyKey.test(key);
+      if (token==='[' || token==='{') {
+        const list=token==='[' && assigned && lineList.test(key);
+        const object=token==='{' && (!prev || parent?.list || assigned && sceneKey.test(key));
+        const owner=active && token==='{' && prev==='=' && !object ? key : null;
+        stack.push({list,owner,active:active && (list || object)});
+      } else if (token===']' || token==='}') stack.pop();
       let value=token;
       if (/^["'\x60]/.test(token)) {
         value=token.slice(1,-1);
-        if (field || (arrays.at(-1) && (prev==='[' || prev===','))) {
+        if (field || (active && parent?.list && (prev==='[' || prev===','))) {
           if (token[0]==='"') {
             try { value=JSON.parse(token); } catch { /* JS 允许单独的转义字符 */ }
           } else value=value.replace(/\\(['"\\\x60])/g,'$1').replace(/\\n/g,'\n');
           const line=value.replace(webPart,' ').replace(/<[^<>\n]+>/g,' ').trim();
-          if (line && !/^(?:data:|https?:\/\/)|\$\{|<\/?(?:script|style)\b/i.test(line)) out.push(line);
+          if (line && !/^(?:data:|https?:\/\/)|\$\{|<\/?(?:script|style)\b/i.test(line)) lines.push({line,owner:parent?.owner});
         }
       }
       key=prev;
       prev=value;
     }
+    for (const {line,owner} of lines) if (!owner || displayed.has(owner)) out.push(line);
   }
   function visiblePage(page, fallback) {
     if (!/<(?:style|script|html|body)\b/i.test(page) || /<%|<pre\b|<code\b/i.test(page)) return fallback;
@@ -80,34 +94,65 @@ const HeminiHistory = (() => {
     result+=text.slice(last);
     return result.trim() && result.length<text.length ? result : text;
   }
-  function hasSnapshot(rows, ctx) {
-    return rows.some(({msg:m}) => {
-      if (m?.role!=='system' || typeof m.content!=='string') return false;
-      if (!m.content.includes('<status_current_variables>')) return false;
-      const complete=s=>/^\s*<status_current_variables>\s*(\{[\s\S]*\})\s*<\/status_current_variables>\s*$/.exec(s);
-      let block=complete(m.content);
-      // 酒馆合并了系统消息时，只接受当前插件登记、且原样出现在本次请求中的快照。
-      if (!block && ctx) for (const p of Object.values(ctx.extensionPrompts || {})) {
-        if (+p?.role!==0 || typeof p.value!=='string' || !(block=complete(p.value))) continue;
-        if (m.content.includes(p.value.trim())) break;
-        block=null;
+  function snapshots(rows, ctx) {
+    const states = [];
+    const complete = /^\s*<status_current_variables>\s*(\{[\s\S]*\})\s*<\/status_current_variables>\s*$/;
+    function collect(match) {
+      if (!match) return;
+      try {
+        const value = JSON.parse(match[1]);
+        if (Object.keys(value).length) states.push(value);
+      } catch { /* 非 JSON 说明或模板不充当当前变量 */ }
+    }
+    for (const {msg:m} of rows) {
+      if (m?.role!=='system' || typeof m.content!=='string' || !m.content.includes('<status_current_variables>')) continue;
+      const block=complete.exec(m.content);
+      if (block) { collect(block); continue; }
+      // 合并消息仅使用本次请求里原样出现的插件快照。
+      for (const p of Object.values(ctx?.extensionPrompts || {})) {
+        if (+p?.role===0 && typeof p.value==='string' && p.value.trim() && m.content.includes(p.value.trim()))
+          collect(complete.exec(p.value));
       }
-      if (!block) return false;
-      try { return Object.keys(JSON.parse(block[1])).length>0; } catch { return false; }
-    });
+    }
+    return states;
+  }
+  // 按 JSON Pointer 查本次请求里的实际字段，不跨快照拼凑。旧值可以已经发生变化。
+  function covers(state, op) {
+    if ((op.op!=='add' && op.op!=='replace') || !Object.hasOwn(op,'value') ||
+        !op.path.startsWith('/') || /~(?![01])/.test(op.path)) return false;
+    for (const segment of op.path.slice(1).split('/')) {
+      const key=segment.replace(/~1/g,'/').replace(/~0/g,'~');
+      if (!state || typeof state!=='object' || !Object.hasOwn(state,key) ||
+          (Array.isArray(state) && !/^(?:0|[1-9]\d*)$/.test(key))) return false;
+      state=state[key];
+    }
+    // 写入整组对象时，只有父级同名不足以证明里面各项均已覆盖。
+    const pending=[[op.value,state]];
+    while (pending.length) {
+      const [prior,now]=pending.pop();
+      if (!prior || typeof prior!=='object') continue;
+      if (!now || typeof now!=='object' || Array.isArray(prior)!==Array.isArray(now)) return false;
+      for (const key of Object.keys(prior)) {
+        if (!Object.hasOwn(now,key)) return false;
+        pending.push([prior[key],now[key]]);
+      }
+    }
+    return true;
   }
   // 没有当前快照时仍保留变量补丁本身，只去掉已完成结算的推演。
-  function pastState(block, snapshot) {
+  function pastState(block, states) {
     const parts=/^<UpdateVariable>\s*(?:<Analysis>[\s\S]*?<\/Analysis>\s*)?(<JSONPatch>\s*(\[[\s\S]*\])\s*<\/JSONPatch>)\s*<\/UpdateVariable>$/i.exec(block);
     if (!parts) return block;
     try {
       const ops=JSON.parse(parts[2]);
       if (!ops.every(op=>typeof op?.op==='string' && typeof op.path==='string')) return block;
+      // 有一项未覆盖就保留整组原始操作，避免改变顺序、数字精度和数组下标。
+      if (states?.some(state=>ops.every(op=>covers(state,op)))) return '';
     } catch { return block; }
-    return snapshot ? '' : '<UpdateVariable>'+parts[1]+'</UpdateVariable>';
+    return '<UpdateVariable>'+parts[1]+'</UpdateVariable>';
   }
 
-  function cleanText(original, removeClock, enabled, deep, safeState, standard=false, snapshot=false) {
+  function cleanText(original, removeClock, enabled, deep, safeState, standard=false, states=null) {
     if (typeof original !== 'string' || original.length > 96000 || !original.includes('<') ||
         /<%|\x60\x60\x60|<script\b|<pre\b|<code\b/i.test(original)) return original;
     // 同名嵌套、跨段、缺尾、标签互相交错都放过。一次扫描，以免残缺标签造成大量回溯。
@@ -120,7 +165,7 @@ const HeminiHistory = (() => {
       const outer = stack.at(-1)?.name;
       if ((outer === 'think' || outer === 'thinking') && name !== outer) continue;
       if (/\/\s*>$/.test(match[0])) {
-        if (!stack.length && (safeState || snapshot || structured) && name === 'statusplaceholderimpl') remove.push([match.index, match.index + match[0].length]);
+        if (!stack.length && (safeState || structured) && name === 'statusplaceholderimpl') remove.push([match.index, match.index + match[0].length]);
         continue;
       }
       if (!match[1]) {
@@ -138,7 +183,7 @@ const HeminiHistory = (() => {
         (name === 'updatevariable' && safeState) || (deep && (name === 'summary' || name === 'comment'));
       if (eligible) remove.push([open.start, right]);
       else if (standard && name==='updatevariable') {
-        const raw=original.slice(open.start,right), compact=pastState(raw,snapshot);
+        const raw=original.slice(open.start,right), compact=pastState(raw,states);
         if (compact.length<raw.length) { structured=true; remove.push([open.start,right,compact]); }
       }
     }
@@ -226,7 +271,7 @@ const HeminiHistory = (() => {
         if (copy !== m.content) copies.set(r,copy);
       }
     }
-    const snapshot=standard && hasSnapshot(rows,verify);
+    const states=standard ? snapshots(rows,verify) : null;
     let hasClock = false;
     for (let i = history.length - 1; i >= 0; --i) {
       const r = history[i], m = r.msg;
@@ -242,7 +287,7 @@ const HeminiHistory = (() => {
         if (latest && (verify || !repaired)) return s;
         // 最新楼仅在补全后处理原本授权清理的思考和选项。状态、时间和其他结构不动。
         return latest ? cleanText(fixed,false,new Set([...enabled].filter(k=>k==='001'||k==='002')),false,false)
-          : cleanText(standard ? panels(fixed) : fixed,standard && oldClock,enabled,deep,standard && stateReady,standard,snapshot);
+          : cleanText(standard ? panels(fixed) : fixed,standard && oldClock,enabled,deep,standard && stateReady,standard,states);
       };
       const parts = Array.isArray(m.content);
       let saved = 0;

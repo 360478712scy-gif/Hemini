@@ -209,14 +209,22 @@ export async function testArchiveMemory({se,ctx,oai,win,storage,check,reset,fire
     let posts=[];
     win.fetch=async(url,o)=>{posts.push(JSON.parse(o.body));return {ok:false,status:400,json:async()=>({error:{message:'tools are not supported'}})}};
     const refused=await archive();
-    verify(!refused.ok&&posts.length===1&&posts[0].tools[0].function.name==='hemini_archive'&&posts[0].tool_choice==='required'&&
-      /不支持工具/.test(refused.msg)&&!sum()?.volumes?.length&&!ctx.chat[1].is_system,'工具不支持时不暗中直发或重复扣费');
+    verify(!refused.ok&&posts.length===2&&posts[0].tools[0].function.name==='hemini_archive'&&posts[0].tool_choice==='required'&&
+      !posts[1].tools && !posts[1].tool_choice && !sum()?.volumes?.length&&!ctx.chat[1].is_system,'服务明确不支持工具时只改一次协议，故障不吞原文');
+    win.fetch=async(url,o)=>{posts.push(JSON.parse(o.body));return {ok:true,json:async()=>({choices:[{message:{content:json}}]})}};
+    const followup=await archive();
+    const restored = sum()?.volumes?.[0];
+    verify(followup.ok && posts.length===3 && !posts[2].tools && restored?.summary === '测试纪要' &&
+      restored.hiddenIds.length && restored.hiddenIds.every(i=>ctx.chat[i].is_system && JSON.stringify(posts[2]).includes('[第 '+i+' 楼')),'同一独立连接记住格式，直接用普通请求归档');
     let cached;
     win.fetch=async(url,o)=>{cached={url,headers:o.headers};return {ok:true,json:async()=>({data:[{id:'a'},{id:'b'}]})}};
     verify((await se.api.models({...form,url:'https://new.invalid/v1',key:''})).length===2&&!cached.headers.Authorization,'换地址不沿用之前的密钥');
     verify(!raw,'任何异常都没有改走主模型');
     se.updateCfg({modelMode:'main'});
-    verify(!se.api.view().enabled,'离开独立连接时清除密钥');
+    se.updateCfg({modelMode:'api'});
+    verify(se.api.view().enabled && se.api.view().keyed && !se.api.view().remember,'切换后连接仍可用，默认不落盘');
+    se.api.forget();
+    verify(!se.api.view().enabled && !se.api.view().keyed,'显式断开才清除密钥');
   } finally {
     win.fetch=old.fetch;win.AbortController=old.abort;ctx.generateRaw=old.raw;
     oai.squash_system_messages=old.squash;oai.openai_max_context=old.max;oai.openai_max_tokens=old.out;

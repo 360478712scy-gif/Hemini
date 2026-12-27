@@ -161,7 +161,7 @@ const protocolEngine = (() => {
     if (r.context) for (const x of r.context.selected) delete x.name;
   }
   function reset(changedChat = false) {
-    if (changedChat) { modelUI.close(); semantic.clear(); }
+    if (changedChat) { modelUI.close(); semantic.cancel(); }
     else semantic.cancel('query');
     HeminiScenes.clear();
     HeminiToolBody?.clear();
@@ -830,10 +830,14 @@ const protocolEngine = (() => {
     const model = semantic.state();
     const processor = ctx.streamingProcessor;
     const aborted = () => processor?.abortController?.signal?.aborted || processor?.isStopped || processor?.isFinished;
-    const taken = () => 'tools' in data || 'tool_choice' in data || adv.hasFormat(data) ||
+    // 空工具列表和默认选择没有占用检索。只对检索判断归一化，不改写实际请求。
+    const initialChoice = data.tool_choice;
+    const retrievalData = () => (!data.tools || (Array.isArray(data.tools) && !data.tools.length)) &&
+      (data.tool_choice == null || data.tool_choice === 'auto') ? {...data,tools:null,tool_choice:null} : data;
+    const taken = () => adv.hasFormat(retrievalData()) ||
       data.toolConfig != null || data.tool_config != null || data.parallel_tool_calls != null;
     if ((!trusted && !mergedMemory) || (!model.embed && !model.rank) || config.mode !== 'full' || floor < 0 || draft.mixed ||
-        draft.automatic || draft.ticket !== tick || taken() || aborted() || restrictedTurn(ctx, rows, data, type, mergedMemory) ||
+        draft.automatic || draft.ticket !== tick || taken() || aborted() || restrictedTurn(ctx, rows, retrievalData(), type, mergedMemory) ||
         rows.some(r => typeof r.msg.content !== 'string')) return finish();
     const pool = summaryEngine.getMemoryPlan(ctx, rows)?.pool || [];
     const packets = trusted && model.cards && config.context && config.budget ? (draft.packets?.length ?
@@ -854,9 +858,9 @@ const protocolEngine = (() => {
       const now = live();
       if (before !== cycle || draft.ticket !== tick || draft.ticket === stoppedTicket || now?.scope !== env.scope ||
           now.ctx.streamingProcessor !== processor || processor?.abortController?.signal !== signal ||
-          processor?.messageId !== messageId || signal?.aborted || aborted() || taken() ||
+          processor?.messageId !== messageId || signal?.aborted || aborted() || taken() || data.tool_choice !== initialChoice ||
           data.model !== provider || data.stream !== streaming || data.chat_completion_source !== source ||
-          kind(data.type) !== type || restrictedTurn(now.ctx, rows, data, type, mergedMemory) ||
+          kind(data.type) !== type || restrictedTurn(now.ctx, rows, retrievalData(), type, mergedMemory) ||
           chat[floor] !== player || player.mes !== input || lastUser(chat) !== floor ||
           data.messages !== messages || messages.length !== request.length ||
           request.some(({ m, role, text, name }, i) => m !== messages[i] || role !== m.role || text !== m.content || name !== m.name)) return;
@@ -873,7 +877,7 @@ const protocolEngine = (() => {
   function hushOptions(rows, map) {
     if (map.addon_guided_options === true) return;
     for (const r of rows) {
-      const was = r.msg.content; if (r.msg.role !== 'system' && !r.owner || typeof was !== 'string' || !was.includes('选项') && !was.includes('options')) continue;
+      const was = r.msg.content; if (!r.owner || typeof was !== 'string' || !was.includes('选项') && !was.includes('options')) continue;
       const now = OPTION_WORDS.reduce((t, [a, b]) => t.replace(a, b), was); if (now !== was) r.msg = { ...r.msg, content: now };
     }
   }

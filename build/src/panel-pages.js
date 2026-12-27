@@ -57,7 +57,7 @@ function wordRow(lock) {
   const output = draft.params?.openai_max_tokens ?? adapter.getST()?.chatCompletionSettings?.openai_max_tokens;
   const lengthHint = hi > HeminiWords.ceiling(output) ?
     '当前上限 ' + Number(output).toLocaleString('zh-CN') + ' Token，可能写不完。可在生成设置中提高最大输出长度。' :
-    '最多可填 ' + cap.toLocaleString('zh-CN') + ' 字。';
+    '按填写的篇幅向模型请求正文。';
   // 在提示词管理里手改过的：照样给出几档，选了就改由面板控制
   const mine = draft.own, size = mine ? '' : WORD_SIZES.find(([, , a, b]) => a === lo && b === hi)?.[0] || 'own';
   const own = !mine && (size === 'own' || ui.folds.has('words')), linked = draft.words.gap != null;
@@ -96,11 +96,11 @@ function stepper(k, key, n, min, max, lock, unit) {
   return '<div class="sum-step">' + adjust(-n) + '<span>' + v + '<i>' + unit + '</i></span>' + adjust(n) + '</div>';
 }
 function summaryRows(lock, kit) {
-  const c = summaryEngine.readCfg(), badge = summaryEngine.getBadge();
+  const c = summaryEngine.readCfg(), badge = summaryEngine.getBadge(), stepLock = lock || badge.busy;
   return row('manual', press('openSummary', '打开'), { desc: badge.volumeCount ? '已归档 ' + badge.volumeCount + ' 卷，另有 ' + badge.pendingCount + ' 条消息待归档。' : hintOf('manual') }) +
     row('auto', toggleSwitch('archive|auto', c.autoEnabled, titleOf('auto'), lock)) +
     join(kit, 'semantic') +
-    row('batch', stepper('batchSize', 'batch', 2, 6, 40, lock, '条')) + row('keep', stepper('keepRecent', 'keep', 1, 4, 20, lock, '条'));
+    row('batch', stepper('batchSize', 'batch', 2, 6, 40, stepLock, '条')) + row('keep', stepper('keepRecent', 'keep', 1, 4, 20, stepLock, '条'));
 }
 
 // 面板手里这一套，写成方案的样子
@@ -156,8 +156,8 @@ const PAGES = {
       env.regexAvailable ? { title: titleOf('formatExtras'), fold: 'details', note: off ? '已关闭 ' + off + ' 项' : '全部启用', html: details.map(id => regexRow(id, lock)).join('') } : {}];
   },
   memory(lock) {
-    const badge = summaryEngine.getBadge(), kit = parts(lock), old = ['001','012','002'];
-    return [{ title: '归档', html: summaryRows(lock || badge.busy, kit) }, { title: '上下文', html: join(kit, 'long clean') },
+    const kit = parts(lock), old = ['001','012','002'];
+    return [{ title: '归档', html: summaryRows(lock, kit) }, { title: '上下文', html: join(kit, 'long clean') },
       { title: '高级设置', fold: 'recall', note: '通常无需修改', html: join(kit, 'scenes') + (env.regexAvailable ? old.map(id => regexRow(id, lock)).join('') : '') + toggleRow('addon_story_summary', 'brief', lock) }];
   },
   engine(lock) {
@@ -178,7 +178,7 @@ const PAGES = {
       { title: '打开方式', html: heminiEntrances.ids.map(id => row(id, toggleSwitch('entry|' + id, heminiEntrances.has(id), titleOf(id), heminiEntrances.isLocked(id)))).join('') },
       ...(heminiPlugs.shown ? [{ title: '插件', html: plugRow() }] : []),
       { title: '账号', html: row('account', press('openAccount', heminiCloud.me.login ? '管理' : '登录或注册'), heminiCloud.me.login ? { desc: '已登录：' + heminiCloud.me.login + '。预设方案、收藏和已安装的作品会自动同步。' } : {}) },
-      { title: '更新与帮助', html: (up.updates || '') + packRow() + (up.autoUpdate || '') + row('guide', press('openGuide', '开始')) + row('guideBar', press('openBarGuide', '查看')) + row('handbook', press('find', '查看')) + row('restore', press('askReset', '恢复', 'plain sm grave', lock)) }];
+      { title: '更新与帮助', html: (up.updates || '') + (up.autoUpdate || '') + (up.rollback || '') + packRow() + row('guide', press('openGuide', '开始')) + row('guideBar', press('openBarGuide', '查看')) + row('handbook', press('find', '查看')) + row('restore', press('askReset', '恢复', 'plain sm grave', lock)) }];
   },
 };
 // 直接接入现有清单、键盘操作和搜索。作品标题、描述、条目文字均走文本转义。
@@ -248,7 +248,7 @@ const aliases = {
   agency:'抢话 防抢话 半抢话 代写 控制 不代笔 轻度代笔 完整代笔 替我说话', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速', account:'登录 注册 云端 备份 换电脑 换设备 同步 恢复码 密码', dual:'双线 平行 视点 切换 重要角色', bilingual:'翻译 英文 日文 法文 韩文 英语 日语 法语 韩语 外语 中英 中日 中法 中韩 翻译腔 八股 古文 双语', draftShow:'底稿 原文 对照 英文 日文 折叠 隐藏', pov:'导演 上帝视角 旁观 编剧 我 你 他 她 视角 第一人称 第二人称 第三人称',
   echo:'复读 重复 开场 复述', style:'明快爽文 轻小说 松弛幽默 细腻暧昧 欢脱网文 笔调 文笔', intimate:'R18 成人 亲密 慢火温存 强势征服 狂野极限 档位', intBase:'R18 底座 成人', intChoices:'慢火温存 强势征服 狂野极限 混搭', intBdsm:'调教 束缚', intPref:'底栏 3 档',
   words:'字数 篇幅 长度 正文 上限 下限 范围 太长 太短', native:'英文 思考中 隐藏 推理', limit:'字数 截断 断掉 长度 token 上限', manual:'归档模型 副模型 总结模型 独立 API OpenAI Gemini Claude 失忆 总结 归档 账本 笔记 忘记 人物档案 剧情梗概 物品 约定',
-  toolBody:'工具调用 兼容 插件 正文 通道', updates:'版本 升级 检查', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
+  toolBody:'工具调用 兼容 插件 正文 通道', updates:'版本 升级 检查', rollback:'回滚 还原 降级 退回 旧版 上一版 更新', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
   slateShow:'思维链 折叠 五栏 隐藏 COT', slate:'COT 五栏 思考 局势 因果 黑箱 活人 镜头', rx014:'正文美化 字体 排版', mvu:'变量 MVU 状态栏 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p', receipt:'诊断 原因 断流 缓存 用量 token 预览',
   errorLog:'错误 日志 报错 截断 空回 反馈 导出', retry:'拒答 道歉 重试 拒绝', reconnect:'断流 续写 中断', prefix:'缓存 前移', context:'人物 世界书 动态角色资料', world:'世界书 后置', plugs:'扩展 插件 关闭 停用 禁用 恢复 冲突 卡顿 一键', sound:'声音 音效 静音 提示音', theme:'深色 浅色 黑 白 夜间 主题', tavernLook:'浮城 潮痕 美化 皮肤 同步配色 酒馆主题 安装主题 背景 界面',
   options:'行动 建议 选择', clock:'时间 地点 天气 日期', natural:'八股 套话 AI味 数字 数值 报数', diction:'现代 白话 古文腔 翻译腔 语体', effort:'推理强度 思考 reasoning', slateOnly:'关闭思考 省钱 快', restore:'重置 默认 恢复', handbook:'帮助 说明 查找', guide:'教程 帮助', protocol:'满血 兼容 原生 协议', keep:'近期 原文', batch:'分卷',
@@ -258,7 +258,7 @@ function finderList() {
   const groups = TABS.map(tab => {
     const hits = [...(finderGroups[tab.key]||'').split(' ').filter(Boolean),...[...workDetail.keys()].filter(k=>workDetail.get(k).tab===tab.key)].filter(k => {
       if (!env.regexAvailable && (/^rx/.test(k) || k === 'slateShow')) return false;
-      if ((k === 'native' && !nativeReasoningView.available()) || (['updates', 'autoUpdate'].includes(k) && !externalUpdater) || (k === 'packUpdate' && !heminiTheme.pack.shown)) return false;
+      if ((k === 'native' && !nativeReasoningView.available()) || (k === 'rollback' && !externalUpdater?.previous) || (['updates', 'autoUpdate'].includes(k) && !externalUpdater) || (k === 'packUpdate' && !heminiTheme.pack.shown)) return false;
       const text = [tab.label, titleOf(k), aliases[k], hintOf(k), moreOf(k)].join(' ').toLowerCase();
       return words.every(w => text.includes(w));
     });

@@ -112,7 +112,7 @@ const summaryEngine = (() => {
       profileId: String(merged.profileId || ''),
       customModel: String(merged.customModel || '').trim(),
     };
-    if (cur.modelMode === 'api' && clean.modelMode !== 'api') independent.dispose();
+    if (cur.modelMode === 'api' && clean.modelMode !== 'api') independent.cancelList();
     writeCfg(clean);
     if (clean.autoEnabled !== cur.autoEnabled) saveHold(clean, calm());
     try { quickBar.renderOnly(); } catch { }
@@ -214,14 +214,14 @@ const summaryEngine = (() => {
       if (m.extra?.media?.length || m.extra?.files?.length ||
           Object.getOwnPropertyDescriptor(m.extra || {}, 'image')?.value || Object.getOwnPropertyDescriptor(m.extra || {}, 'file')?.value ||
           m.extra?.tool_calls?.length || m.extra?.tool_invocations?.length ||
-          typeof m.mes !== 'string' || m.mes.length > 64000) continue;
+          typeof m.mes !== 'string') continue;
       let info = lengths.get(m);
       if (!info || info.source !== m.mes) {
         info = { source: m.mes, length: stripDirtyTags(m.mes,m.is_user).length };
         lengths.set(m, info);
       }
       const length = info.length + String(m.name || '').length + 24;
-      if (!info.length || length > volumeChars) continue;
+      if (!info.length) continue;
       eligible++;
       if (full) continue;
       // 补写中间一卷时止步于后一卷，楼号区间不交叉，也不等凑满条数。
@@ -232,11 +232,11 @@ const summaryEngine = (() => {
         break;
       }
       // 下一楼放不下时不拆楼、不越过它去捡后面的短句。
-      if (size + length > volumeChars) full = true;
+      if (batch.length && size + length > volumeChars) full = true;
       else {
         batch.push(i);
         size += length;
-        full = size === volumeChars || batch.length === cfg.batchSize;
+        full = size >= volumeChars || batch.length === cfg.batchSize;
       }
       if (full && !countAll) break;
     }
@@ -515,8 +515,8 @@ const summaryEngine = (() => {
         /\b(?:tools?|tool_choice|tool_config|toolconfig|function[ _-]?calling|functiondeclarations|tool[ _-]?use)\b/.test(clue) &&
         /unsupported|not (?:supported|allowed|permitted|available|recognized)|does(?: not|n['’]t) support|unknown (?:field|name|parameter)|unrecognized|不支持/.test(clue))
       return /tool_choice/.test(clue) ? new ArchiveError('当前归档模型不支持指定工具的方式。','unsupportedTool') :
-        new ArchiveError('当前归档模型不支持工具调用，请在归档设置中选择支持工具的模型。','fatal');
-    return new ArchiveError(hit?.[1] || '总结请求失败，未取得具体原因。请查看酒馆后台报错。', hit?.[2]);
+        new ArchiveError('当前归档模型不支持工具调用。','noTools');
+    return new ArchiveError(hit?.[1] || '总结请求失败，未取得具体原因。请查看酒馆后台报错。', hit?.[2] || (/http (?:400|422)\b|invalid_request|unprocessable entity/.test(clue) ? 'config' : undefined));
   }
 
   // 先读与所选正文对应的结束原因。JSON 恰好闭合也不能覆盖明确的截断标记。
@@ -666,8 +666,6 @@ const summaryEngine = (() => {
         stream: false,
         signal,
       }, options);
-      if (profile?.mode && profile.mode !== 'cc' && archiveTool.enabled())
-        throw new ArchiveError('该连接是文本补全，请选择支持工具的聊天补全连接。','fatal');
       const res = await (profile?.mode !== 'tc'
         ? archiveTool.request({...effort,chat_completion_source:profile?.api},'chat',signal,({chat_completion_source,...args})=>send(args))
         : send(effort));
@@ -705,7 +703,6 @@ const summaryEngine = (() => {
       if (!out) throw new ArchiveError('指定模型未返回文本内容');
       return out;
     }
-    if (archiveTool.enabled()) throw new ArchiveError('当前连接只能发文本，请在归档设置中选择支持工具的聊天模型。','fatal');
     const generate = typeof ctx.generateRawData === 'function' ? ctx.generateRawData : ctx.generateRaw;
     if (typeof generate === 'function') {
       const res = await generate.call(ctx, { systemPrompt, prompt: userPrompt, trimNames: true });
@@ -1149,14 +1146,14 @@ const summaryEngine = (() => {
       if (hold.grown) hold.need = Math.min(hold.need * 2, 24);
       Object.assign(hold, { grown: false, limit: Math.ceil(batch.length / 2), why: kind });
       if (known) hold.wait = 0;
-    } else if (known || vague) {
+    } else if (known || vague && hold.ok) {
       // 单独一楼也不行。这一楼保留原文，后面的照常归档。连着很多楼都不行时逐渐放慢。
       skipRow(chat[batch[0]], cfg, getActiveVolumes(getStore(), chat.length).length);
       hold.marked = true; hold.lone++;
       // 这个模型在本聊天里成功过，说明接口没问题，不必按故障放慢。
       hold.wait = Math.max(known || hold.ok ? 0 : hold.wait, hold.lone > 15 ? 7 : hold.lone > 8 ? 3 : hold.lone > 4 ? 1 : 0);
     }
-    if (hold.issue || kind === 'fatal' || hold.count > 3 || hold.lone > 4)
+    if (hold.issue || ['fatal','config','noTools','unsupportedTool'].includes(kind) || hold.count > 3 || hold.lone > 4)
       hold.issue = text + (kind === 'net' && /频繁/.test(text) ? '一直这样也可能是额度用完，请检查账户。' : '');
     saveHold(cfg, hold);
   }
@@ -1239,6 +1236,8 @@ const summaryEngine = (() => {
       const raw = await Promise.race([cancelled, callSummaryModel(sysPrompt, userPrompt, cfg, controller?.signal)
         .catch(error => { throw serviceFailure(error); })]);
       // 只核对开工时选定的这批楼。继续聊天、重抽或改设置都不影响它。
+      if (validTask(task) && readCfg().keepRecent > cfg.keepRecent && !stillOld(task.chat, batch, stamps))
+        throw new ArchiveError('已增加保留原文条数，本批仍保留在近期对话中。','stale');
       if (!validTask(task) || !stillOld(task.chat, batch, stamps)) throw new ArchiveError('这几楼在总结期间有改动。', 'stale');
       const parsed = parseSummaryJson(raw), live = task.chat;
 
@@ -1284,10 +1283,10 @@ const summaryEngine = (() => {
       if (task.stopped && kind !== 'blocked') kind = 'stale';
       easeOff(kind, errMsg, batch, task.chat, cfg);
       const smaller = readHold(cfg).limit && kind !== 'net' && kind !== 'fatal';
-      setModalStatus(kind === 'stale' ? '总结被打断，原文已保留。' : errMsg + (cfg.autoEnabled ? '稍后会自动再试。' : smaller ? '再点一次会换成更小的一批。' : ''), true);
+      setModalStatus(kind === 'stale' ? (err?.message?.startsWith('已增加保留') ? errMsg : '总结被打断，原文已保留。') : errMsg + (cfg.autoEnabled ? '稍后会自动再试。' : smaller ? '再点一次会换成更小的一批。' : ''), true);
       // 能自己恢复的失败不打扰玩家。确实要处理时提醒一次，原因留在底栏和档案窗口里。
       const {issue} = readHold(cfg);
-      if (isAuto && issue && !told) notifyPanelToast('自动总结暂停了。' + issue, true);
+      if (isAuto && issue && !told) notifyPanelToast('本次自动归档未完成。' + issue, true);
       return { ok: false, msg: errMsg };
     } finally {
       finishTask(task);
@@ -1342,11 +1341,28 @@ const summaryEngine = (() => {
   const volumeKey = v => JSON.stringify([v.id ?? null, v.from, v.to]);
   // 模型写入与手工编辑共用同一处存盘及回滚。界面仅提交改过的字段，允许翻页后合并保存。
   // 正在归档时先记着，按聊天分开放：这一轮忙完就写进去；中途换到别的聊天，等回到原来那一份再写
+  const draftScope = ctx => JSON.stringify([chatKey(ctx), ctx?.groupId ? null : ctx?.characters?.[ctx?.characterId]?.avatar, ctx?.chatMetadata?.integrity]);
+  const draftSource = () => {
+    const store = getStore(), n = getCtx()?.chat?.length || 0;
+    return storeStamp([getActiveVolumes(store,n), effectiveLedger(store,n)]);
+  };
   const parked = new Map();
-  function unpark() { const ctx = getCtx(), key = chatKey(ctx), edits = parked.get(key); if (!edits || busy || runtimeDisposed || !isHemini(ctx) || !ctx.chatMetadata) return; parked.delete(key); void saveManualEdits(edits); }
-  function saveManualEdits(edits, onSaved) {
+  function unpark() {
+    const ctx = getCtx(), key = draftScope(ctx), pending = parked.get(key);
+    for (const [id,entry] of parked) if (id !== key || !isHemini(ctx)) entry.away = true;
+    if (!pending || busy || runtimeDisposed || !isHemini(ctx) || !ctx.chatMetadata) return;
+    parked.delete(key);
+    // 本次归档结束时照常合并玩家改动。中途已切走的需匹配原档案版本。
+    if (pending.away && pending.source !== draftSource()) return;
+    void saveManualEdits(pending.edits, pending.onSaved, pending.onFinish);
+  }
+  function saveManualEdits(edits, onSaved, onFinish) {
     if (!edits.size) return;
-    if (busy) { const key = chatKey(getCtx()); parked.set(key, new Map([...(parked.get(key) || []), ...edits])); return; }
+    if (busy) {
+      const key = draftScope(getCtx()), prior = parked.get(key);
+      parked.set(key, {edits:new Map([...(prior?.edits || []), ...edits]), onSaved, onFinish, source:draftSource()});
+      return;
+    }
     return editArchive(({ volumes, ledger }) => {
       for (const [k] of LEDGER_FIELDS) {
         const key = 'ledger/' + k;
@@ -1369,7 +1385,7 @@ const summaryEngine = (() => {
         return next;
       });
       return { patch: { volumes: updated }, text: restored ? hintOf('blank') : '已保存修改。', onSaved };
-    });
+    }).finally(onFinish);
   }
   function archiveView() {
     const cfg = readCfg(), ctx = getCtx(), chat = ctx?.chat || [];
@@ -1391,9 +1407,13 @@ const summaryEngine = (() => {
     };
   }
   const { openModal, closeModal, renderModal, setModalStatus } = createArchiveUI({
-    fields: LEDGER_FIELDS, volumeKey, view: archiveView, profiles: listConnectionProfiles,
-    // 玩家看过原因再关窗，多半已经处理好了，下一次回复就试。
-    prepare: () => { syncInjection(); const cfg = readCfg(), hold = readHold(cfg); if (hold.issue && hold.wait) saveHold(cfg, { ...hold, wait: 0 }); }, updateCfg, setModel: customModel => writeCfg({ ...readCfg(), customModel }), save: saveManualEdits, run: () => summarizeNow(false),
+    fields: LEDGER_FIELDS, volumeKey, profiles: listConnectionProfiles,
+    scope: () => draftScope(getCtx()),
+    view() {
+      const state = archiveView();
+      return { ...state, scope:draftScope(getCtx()), source:storeStamp([state.vols, state.ledger]) };
+    },
+    prepare: () => { syncInjection(); }, updateCfg, setModel: customModel => writeCfg({ ...readCfg(), customModel }), save: saveManualEdits, run: () => summarizeNow(false),
     undo: undoLastVolume, repair: repairHiddenFloors, prune: pruneFutureVolumes,
   });
 
@@ -1523,7 +1543,7 @@ const summaryEngine = (() => {
       saveHold(readCfg(), calm());
       return current;
     },
-    forget() { independent.dispose(); },
+    forget() { return independent.forget(); },
     message:err => err instanceof ArchiveError ? err.message : '连接失败，请核对接口设置。' };
   return { start, api, storyText:stripDirtyTags, syncInjection, prepareArchive, getMemoryPlan, recall, hasArchive: () => !!memoryPlan, getRevision: () => revision, isBusy: () => busy, getBadge, album, openModal, closeModal, summarizeNow, undoLastVolume, pruneFutureVolumes, repairHiddenFloors, buildArchiveText, readCfg, writeCfg, updateCfg, listProfiles: listConnectionProfiles };
 })();

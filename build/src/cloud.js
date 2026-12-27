@@ -13,12 +13,31 @@ const heminiCloud = (() => {
     let v = null; try { v = await r.json(); } catch { } if (r.ok && v) return v; throw new Fault(v?.error || '创意工坊暂时不可用，请稍后重试。', { ...v, status: r.status });
   }
   // 要写东西才需要身份：没有就领一个；旧的失效了（比如在别处改了密码），匿名的重新领，登录过的请他重新登录
-  async function join() { const me = box(), v = await call('POST', 'me', { body: { name: me.name || '', terms: me.terms || 0 } }); Object.assign(me, { token: v.token, id: v.id, login: '' }); keep(); return v; }
+  // 异步请求只属于发起它的那个账号，旧回执不能清掉新登录或带着新身份重放。
+  function current(token) {
+    if (box().token !== token) throw new Fault('账号已切换。', { code: 'switched' });
+  }
+  async function join() {
+    const me = box(), token = me.token, v = await call('POST', 'me', { body: { name: me.name || '', terms: me.terms || 0 } });
+    current(token); Object.assign(me, { token: v.token, id: v.id, login: '' }); keep(); return v;
+  }
+  const anonymous = () => busy ??= join().finally(() => { busy = null; });
   async function ask(method, path, o = {}) {
-    const me = box(); if (!me.token) await (busy ??= join().finally(() => { busy = null; }));
-    try { return await call(method, path, { ...o, auth: true }); } catch (e) {
-      if (e.code === 'token') { const was = me.login; me.token = ''; me.id = ''; if (was) { me.login = ''; keep(); throw new Fault('登录已失效，请重新登录。', { code: 'login' }); } await join(); return call(method, path, { ...o, auth: true }); }
-      if (e.code === 'terms' && me.terms >= TERMS) { await call('PUT', 'me', { body: { terms: TERMS }, auth: true }); return call(method, path, { ...o, auth: true }); } throw e;
+    const me = box();
+    let token = me.token || (await anonymous()).token;
+    const send = async (verb = method, route = path, options = o) => {
+      current(token);
+      try { return await call(verb, route, { ...options, auth: true }); }
+      finally { current(token); }
+    };
+    try { return await send(); } catch (e) {
+      current(token);
+      if (e.code === 'token') {
+        if (me.login) { leave(); throw new Fault('登录已失效，请重新登录。', { code: 'login' }); }
+        me.token = ''; me.id = ''; token = (await anonymous()).token; return send();
+      }
+      if (e.code === 'terms' && me.terms >= TERMS) { await send('PUT', 'me', { body: { terms: TERMS } }); return send(); }
+      throw e;
     }
   }
 
@@ -30,17 +49,51 @@ const heminiCloud = (() => {
   }
 
   // ── 账号 ──
-  const enter = v => { Object.assign(box(), { token: v.token, id: v.id, login: v.login, name: v.name || box().name || '' }); keep(); return v; };
+  const enter = v => { resetSync(); Object.assign(box(), { token: v.token, id: v.id, login: v.login, name: v.name || '' }); keep(); return v; };
   const signup = async (login, pass) => { const v = await ask('POST', 'account', { body: { login, key: await key(login, pass) } }); box().login = v.login; keep(); return v; };      // 原来的匿名身份原样变成账号
   const login = async (name, pass) => enter(await call('POST', 'account/login', { body: { login: name, key: await key(name, pass) } }));
   const rescue = async (name, code, pass) => enter(await call('POST', 'account/rescue', { body: { login: name, rescue: code, key: await key(name, pass) } }));
   const repass = async (old, pass) => { const n = box().login; return ask('PUT', 'account', { body: { old: await key(n, old), key: await key(n, pass) } }); };
-  const leave = () => { const me = box(); for (const k of ['token', 'id', 'login', 'revs']) Reflect.deleteProperty(me, k); keep(); }, logout = async () => { try { await call('POST', 'account/logout', { auth: true }); } catch { /* 连不上也照样退出 */ } leave(); }, close = async pass => { const n = box().login; await ask('DELETE', 'me', n ? { body: { key: await key(n, pass || '') } } : {}); leave(); };      // 注册过的，注销要再验一次密码
+  const leave = () => { resetSync(); for (const k of ['token', 'id', 'login', 'name', 'revs']) Reflect.deleteProperty(box(), k); keep(); };
+  const logout = async () => { const token = box().token; try { await call('POST', 'account/logout', { auth: true }); } catch { /* 连不上也照样退出 */ } if (box().token !== token) return false; leave(); return true; };
+  const close = async pass => {
+    const { login, token } = box(), options = login ? { body: { key: await key(login, pass || '') } } : {};
+    current(token); await ask('DELETE', 'me', options); leave();
+  };
 
   // ── 同步 ── 本机和账号各改过一些时，两边合并，谁也不盖掉谁
   let syncing = null; const parts = new Map(); const share = (name, o) => { parts.set(name, o); };
-  async function syncOne(name, { pack, merge }) { const me = box(); me.revs ||= {}; for (let i = 0; i < 4; i++) { const far = i || me.revs[name] === undefined ? await ask('GET', 'me/box/' + name) : null; if (far) { me.revs[name] = far.rev; if (far.body) merge(far.body); } try { const v = await ask('PUT', 'me/box/' + name, { body: { rev: me.revs[name] || 0, body: pack() } }); me.revs[name] = v.rev; keep(); return; } catch (e) { if (e.code !== 'behind') throw e; me.revs[name] = e.rev; if (e.body) merge(e.body); } } }
-  function sync() { const me = box(); if (!me.login || !me.token) return Promise.resolve(false); return syncing ??= (async () => { for (const [n, o] of parts) { const far = await ask('GET', 'me/box/' + n); me.revs ||= {}; me.revs[n] = far.rev; if (far.body) o.merge(far.body); await syncOne(n, o); } me.synced = Date.now(); keep(); return true; })().finally(() => { syncing = null; }); }
+  function resetSync() {
+    clearTimeout(later); syncing = null;
+    delete box().revs; delete box().synced;
+  }
+  async function syncOne(name, { pack, merge }, token) {
+    const me = box(), path = 'me/box/' + name;
+    for (let i = 0; i < 4; i++) {
+      current(token);
+      const far = await ask('GET', path); current(token);
+      (me.revs ||= {})[name] = far.rev;
+      if (far.body) merge(far.body);
+      try {
+        const v = await ask('PUT', path, { body: { rev: far.rev || 0, body: pack() } }); current(token);
+        me.revs[name] = v.rev; keep(); return;
+      } catch (e) {
+        if (e.code !== 'behind') throw e;
+        me.revs[name] = e.rev; if (e.body) merge(e.body);
+        if (i === 3) throw new Fault('云端仍在更新，本机改动已保留。', { code: 'behind' });
+      }
+    }
+  }
+  function sync() {
+    const me = box(), token = me.token;
+    if (!me.login || !token) return Promise.resolve(false);
+    if (syncing) return syncing;
+    const job = (async () => {
+      for (const [n, o] of parts) await syncOne(n, o, token);
+      current(token); me.synced = Date.now(); keep(); return true;
+    })().finally(() => { if (syncing === job) syncing = null; });
+    return syncing = job;
+  }
   let later = 0; const soon = () => { if (!box().login) return; clearTimeout(later); later = setTimeout(() => { if (!runtimeDisposed) sync().catch(e => { if (e.code !== 'offline') console.warn('[Hemini 工坊] 同步', e.message); }); }, 4000); }; cleanupFns.push(() => clearTimeout(later));
 
   return { call, ask, share, sync, soon, signup, login, rescue, repass, logout, close, Fault, cover: h => base() + '/v1/cover/' + h, page: p => base() + p, TERMS,

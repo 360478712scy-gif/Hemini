@@ -9,7 +9,13 @@ assert(i >= 0 && j > i);
 const {buildRequest, TOOL_DEFS, SLATE_START, definitions} = vm.runInNewContext('(()=>{'+src.slice(i+anchor.length,j)+';return {buildRequest,TOOL_DEFS,SLATE_START,definitions};})()');
 // 开场资料与本轮输入分离，历史只交付一次。下方逐项验证消息顺序。发包策略和诊断改动不得无意改变模型看到的内容。
 import { createHash } from 'node:crypto';
-assert.equal(createHash('sha256').update(src.slice(i,j)).digest('hex'),'f864969823914ed95d27dd79c4e3a2c23021c076f921c0750c54014d0a96824f');
+// 将旧楼恢复与其余发包逻辑分开校验。消息组装、输入和工具定义沿用 1.2.15 的内容。
+const recovery = src.indexOf('  function restoreHistory(messages,chat)',i);
+const request = src.indexOf('  function buildRequest(data, opts',recovery);
+assert(i < recovery && recovery < request && request < j);
+const digest = value => createHash('sha256').update(value).digest('hex');
+assert.equal(digest(src.slice(i,recovery)+src.slice(request,j)),'c7bca8eabce1b3ef7b34b8ff0c728ce1caf0b5bc4effda4839f0fe078f029370');
+assert.equal(digest(src.slice(recovery,request)),'55058e518c974c3e302ea95170f9e0a861852ae0d04848bba342d33edacd79fb');
 const world='<narrative_charter>规则</narrative_charter>\n<world>  站台\n\t风向</world>';
 const sys = content => ({role:'system',content});
 const user = content => ({role:'user',content});

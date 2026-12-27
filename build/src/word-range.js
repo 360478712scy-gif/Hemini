@@ -9,10 +9,10 @@ const HeminiWords = (() => {
     return valid(n) ? n : NaN;
   };
   // Token 换算只用于提示和归档估算，实际可写字数按模型、语言和附带格式变化。
-  // 24,000 字的一卷还要容纳同轮发言与标记。只约束输入目标，不截取已生成的回复。
+  // 单楼可独立成卷，归档批量不限制正文目标。
   const ceiling = output => {
     const n = Number(output);
-    return Number.isFinite(n) && n > 0 ? Math.min(20000, Math.max(1,Math.floor(n * 2 / 3))) : 20000;
+    return Number.isFinite(n) && n > 0 ? Math.max(1,Math.floor(n * 2 / 3)) : Number.MAX_SAFE_INTEGER;
   };
   function config(input) {
     const {wordMin:low,wordMax:high,wordLinked} = input || {};

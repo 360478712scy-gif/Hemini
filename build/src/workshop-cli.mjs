@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 const { cats: CATS, kinds: KINDS } = /* @shop-rules */{ cats: [], kinds: {} };
 const VERSION = /* @shop-version */'0';
 const SHELF = 'hemini-workshop.json', FORMAT = 'hemini-workshop-shelf-1', CONFIG = path.join(os.homedir(), '.hemini-workshop.json');
-const CAT_ALIAS = { style:1, craft:1, play:1, look:4, tool:5, kit:6, 文风:1, 写作增强:1, 故事玩法:1, 阅读美化:4, 功能扩展:5, 整套方案:6, 预设条目:1, 提示模板:1, 采样预设:1, 用户人设:2, 主题美化:4, 正则:4, 酒馆脚本:5, 面板扩展:5, 快速回复:5, 方案与组合:6 }, LIMIT = { name: 30, author: 12, summary: 58, about: 400, content: 20 * 1024 * 1024, sample: 1200, before: 800, changes: 80 }, TAGS = 8, TAG = 8, PARTS = 6, PART = 16, COVER = 4 * 1048576;
+const CAT_ALIAS = { style:1, craft:1, play:1, look:4, tool:5, kit:6, 文风:1, 写作增强:1, 故事玩法:1, 阅读美化:4, 功能扩展:5, 整套方案:6, 预设条目:1, 提示模板:1, 采样预设:1, 用户人设:2, 主题美化:4, 正则:4, 酒馆脚本:5, 面板扩展:5, 快速回复:5, 方案与组合:6 }, LIMIT = { name: 30, author: 12, summary: 58, about: 600, content: 20 * 1024 * 1024, sample: 1200, before: 800, changes: 80 }, TAGS = 8, TAG = 8, PARTS = 6, PART = 16, COVER = 4 * 1048576;
 const SITE = process.env.HEMINI_WORKSHOP || 'https://workshop.hemini.workers.dev', TERMS = 1, STATE = { live: '已上架', hold: '未通过检查', wait: '检查中', pulled: '已撤下' };
 const EXT = { png: 'png', jpg: 'jpg', jpeg: 'jpg', webp: 'webp', avif: 'avif' };
 
@@ -84,7 +84,7 @@ function gather(src, flag) {
     return v;
   };
   const json = (t, from) => { try { const v = JSON.parse(t); if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error(); return v; } catch { throw new Bad([{ field: 'work.json', message: from + ' 不是有效的 JSON。' }]); } };
-  const unpack = v => v.format === 'hemini-local-work-1' && v.work ? { name: v.work.name, author: v.work.author, summary: v.work.desc, content: v.work.sample, type: v.work.kind, category: CATS[v.work.cat], adult: v.work.adult, version: v.work.version, about: v.work.about, tags: v.work.keywords, includes: v.work.parts, changes: v.work.change, coverStyle: Number(v.work.art ?? 0) + 1, cover: v.work.upload, shots:v.work.shots, sample: v.work.trial, before: v.work.before } : v;
+  const unpack = v => v.format === 'hemini-local-work-1' && v.work ? { name: v.work.name, author: v.work.author, summary: v.work.desc, content: v.work.sample, type: v.work.kind, category: CATS[v.work.cat], adult: v.work.adult, version: v.work.version, about: v.work.about, tags: v.work.keywords, includes: v.work.parts, changes: v.work.change, coverStyle: Number(v.work.art ?? 0) + 1, cover: v.work.upload, shots:v.work.shots, requires:v.work.requires, sample: v.work.trial, before: v.work.before } : v;
   if(src==='-') raw=decode('标准输入',json(fs.readFileSync(0,'utf8'),'标准输入'));
   else if (src) {
     const p = path.resolve(src); if (!fs.existsSync(p)) throw new Bad([{ field: 'path', message: '找不到：' + p }]);
@@ -207,7 +207,9 @@ function inspect(g) {
   let cover = g.cover; if (cover) { const s = sniff(cover.buf); if (!s) { no('cover', '封面不是可用的图片，请使用 PNG、JPG、WebP 或 AVIF：' + cover.name); cover = null; } else if (cover.buf.length > COVER) { cover = shrink({ ...cover, ...s }); if (cover.buf.length > COVER) no('cover', `封面文件过大（${(cover.buf.length / 1048576).toFixed(1)} MB），请压缩至 4 MB 以内。`); } else cover = { ...cover, ...s }; if (cover?.w && cover.w > cover.h * 1.05) warn.push('封面是横版的，左右两边会被裁掉。建议使用 3:4 的竖版图片。'); else if (cover?.h && cover.h < 560) warn.push(`封面分辨率偏低（${cover.w}×${cover.h}），放大后可能模糊，建议高度不低于 800 像素。`); } else warn.push('没有封面，将使用自动封面。');
   if (['regex', 'world', 'kit', 'pack'].includes(kind)) { let v; try { v = JSON.parse(content); } catch { } if (!v || typeof v !== 'object') no('content', `${KINDS[kind]}需为 JSON 文件的内容。`); }
   if (!about) warn.push('没有详细说明（about），详情页只会显示简介。'); if (!tags.length) warn.push('没有标签（tags），别人不容易搜索到。');
-  if (bad.length) throw new Bad(bad); return { warn, cover, version, id: raw.id || '', work: { name, author, cat, kind, desc, about, content, sample, before, keywords: tags.join(' '), change, parts, adult: raw.adult === true || raw.adult === 'true', art: style - 1 } };
+  const req=raw.requires;
+  if(req!==undefined && (!Array.isArray(req)||req.length>12||new Set(req).size!==req.length||req.some(k=>typeof k!=='string'||!/^w[a-z0-9]{11}$/.test(k)||k===raw.id))) no('requires','请填写不同的前置作品编号，最多 12 件，不能包含作品自身。');
+  if (bad.length) throw new Bad(bad); return { warn, cover, version, id: raw.id || '', work: { name, author, cat, kind, desc, about, content, sample, before, ...(req===undefined?{}:{requires:req}), keywords: tags.join(' '), change, parts, adult: raw.adult === true || raw.adult === 'true', art: style - 1 } };
 }
 
 // ── 线上工坊 ──
@@ -236,7 +238,7 @@ function plainTiny() { const chunk = (t, d) => { const l = Buffer.alloc(4), x = 
 function tinyOf(cover) { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'hemini-tiny-')), a = path.join(d, 'a.' + cover.ext), o = path.join(d, 'o.png'); try { fs.writeFileSync(a, cover.buf); for (const [cmd, args] of [...(process.platform === 'darwin' ? [['sips', ['-s', 'format', 'png', '-z', '32', '24', a, '--out', o]]] : []), ['magick', [a, '-resize', '24x32!', o]], ['ffmpeg', ['-y', '-loglevel', 'error', '-i', a, '-vf', 'scale=24:32', o]]]) try { execFileSync(cmd, args, { stdio: 'ignore', timeout: 30000 }); const b = fs.readFileSync(o), s = sniff(b); if (s?.ext === 'png' && s.w <= 24 && s.h <= 40 && b.length < 8000) return b; } catch { } return plainTiny(); } finally { fs.rmSync(d, { recursive: true, force: true }); } }
 async function send(src, flag) {
   const g = gather(src, flag), r = inspect(g), w = r.work, c = cloud(); await c.ready(); if (w.kind === 'pack') w.parts = w.parts.length ? w.parts : (JSON.parse(w.content).items || []).map(p => String(p.name || '').slice(0, 16)).filter(Boolean).slice(0, 6);
-  const mine = (await c.call('GET', 'me')).works, id = /^w/.test(r.id) ? r.id : flag.new ? '' : mine.find(x => x.name === w.name && x.author === w.author && x.kind === w.kind)?.id || '', body = { name: w.name, author: w.author, cat: w.cat, kind: w.kind, summary: w.desc, about: w.about, content: w.content, sample: w.sample, before: w.before, change: w.change, parts: w.parts, keywords: w.keywords, adult: w.adult, art: w.art, version: r.version || undefined };
+  const mine = (await c.call('GET', 'me')).works, id = /^w/.test(r.id) ? r.id : flag.new ? '' : mine.find(x => x.name === w.name && x.author === w.author && x.kind === w.kind)?.id || '', body = { name: w.name, author: w.author, cat: w.cat, kind: w.kind, summary: w.desc, about: w.about, content: w.content, sample: w.sample, before: w.before, change: w.change, parts: w.parts, keywords: w.keywords, adult: w.adult, art: w.art, requires:w.requires, version: r.version || undefined };
   if (flag['dry-run']) { if(g.shots)body.shots=g.shots.map(s=>({key:crypto.createHash('sha1').update(s.buf).digest('hex'),caption:s.caption})); const v = await c.call('POST', 'check', { body }); return report(flag, { ...v, name: w.name, id }, r.warn, true); }
   if (r.cover) { let cv = shrink(r.cover); if (cv.buf.length > 700 * 1024) cv = shrink({ ...cv, h: 1300 }); if (cv.buf.length > 700 * 1024) throw new Bad([{ field: 'cover', message: '封面文件过大，请压缩至 700 KB 以内。' }]); const f = new FormData(); f.set('image', new Blob([cv.buf])); f.set('tiny', new Blob([tinyOf(cv)])); f.set('adult', w.adult ? '1' : '0'); body.cover = (await c.call('PUT', 'cover', { form: f })).cover; } else if (id) body.cover = mine.find(x => x.id === id)?.cover || '';
   if(g.shots) {
@@ -278,8 +280,10 @@ async function publish(src, flag) {
     const v = await load(store), old = r.id ? v.works.find(w => w.id === r.id) : flag.new ? null : v.works.find(w => w.name === r.work.name && w.author === r.work.author && w.kind === r.work.kind), id = old?.id || r.id || 'my-' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex'), now = new Date().toISOString();
     const next = { ...(old || {}), ...r.work, id, coverHash: hash };
     if(g.shots)next.shots=g.shots.map(s=>({file:'hemini-workshop-'+id+'-shot-'+s.hash+'.'+s.ext,caption:s.caption}));
+    const presentation = old && old.kind===next.kind && old.content===next.content && JSON.stringify(old.requires||[])===JSON.stringify(next.requires||[]);
+    if(presentation && !next.change)next.change=old.change||'';
     if (old && face(next) === face(old) && (!r.version || !newer(r.version, old.version))) return { same: true, id, version: old.version };
-    next.version = r.version && (!old || newer(r.version, old.version)) ? r.version : old ? bump(old.version) : '1.0.0'; next.created = old?.created || now; next.updated = now; next.by = 'cli'; const file = cover ? `hemini-workshop-${id}-${hash.slice(0, 6)}.${cover.ext}` : ''; next.cover = file;
+    next.version = r.version && (!old || newer(r.version, old.version)) ? r.version : presentation ? old.version : old ? bump(old.version) : '1.0.0'; next.created = old?.created || now; next.updated = now; next.by = 'cli'; const file = cover ? `hemini-workshop-${id}-${hash.slice(0, 6)}.${cover.ext}` : ''; next.cover = file;
     if (dry) return { dry: true, id, version: next.version, update: !!old }; if (cover && old?.cover !== file) await store.put(file, cover.buf);
     if(g.shots)for(const [i,s] of g.shots.entries())await store.put(next.shots[i].file,s.buf);
     v.works = [next, ...v.works.filter(w => w.id !== id)]; await save(store, v); await clearMedia(store, v, old); return { id, version: next.version, update: !!old };
@@ -366,7 +370,8 @@ const GUIDE = `Hemini 创意工坊 · 发布说明
                例 ["开场.png", {"file":"设置.jpg","caption":"手机端效果"}]
                省略时沿用原图，清空时传 []。
     coverStyle 自动封面的样式，1 到 6
-    version    版本号（三段式数字，如 1.0.0），省略时自动递增
+    requires   前置作品编号数组，最多 12 件。省略时沿用原有前置，清空时传 []。
+    version    三段式版本号，如 1.0.0。修改正文、类型或前置时自动递增。
     adult      成人向作品填 true
     id         作品编号，首次发布后自动写入；更新时保留，请勿自行填写
 

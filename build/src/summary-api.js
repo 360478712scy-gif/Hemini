@@ -1,4 +1,4 @@
-// 独立总结连接只处理归档。每种协议的地址和模型留在当前浏览器，密钥与启用凭据只在本页。
+// 独立总结连接只处理归档。每种协议的地址和模型留在当前浏览器，玩家可选择仅记住当前连接的密钥。
 function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool, getCtx) {
   const storageKey = 'hemini-archive-api-v1';
   const services = [
@@ -8,6 +8,7 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     ['claude','Anthropic Claude','https://api.anthropic.com/v1'],
   ];
   const presets = new Map();
+  let remembered = false, stored = true;
   let chosen = 'chat', active, revision = 0, pending;
   const fail = msg => new ArchiveError(msg, 'fatal');
   const same = (a,b) => a?.provider === b?.provider && a?.url === b?.url;
@@ -30,11 +31,18 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
       if (typeof p?.url !== 'string' || typeof p.model !== 'string') continue;
       try { presets.set(id, { provider:id, url:base(id,p.url), model:p.model }); } catch { }
     }
-    if (presets.has(saved.chosen)) chosen = saved.chosen;
+    if (presets.has(saved.chosen)) {
+      chosen = saved.chosen;
+      const current = presets.get(chosen), auth = saved.connection;
+      if (same(auth,current) && typeof auth?.key === 'string' && !/[\r\n]/.test(auth.key)) {
+        active = {...current, key:auth.key};
+        remembered = true;
+      }
+    }
   } catch { }
   function view(provider = chosen) {
     const current = presets.get(provider) || { provider, url:services.find(([id]) => provider === id)?.[2] || '', model:'' };
-    return { ...current, enabled:same(current,active), keyed:same(current,active) && !!active?.key, revision };
+    return { ...current, remember: remembered && same(current,active), stored, enabled:same(current,active), keyed:same(current,active) && !!active?.key, revision };
   }
   function details(form) {
     const c = { provider:form.provider, url:base(form.provider,form.url), model:String(form.model || '').trim() };
@@ -52,13 +60,25 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     chosen = c.provider;
     presets.set(chosen, { provider:chosen, url:c.url, model:c.model });
     active = c; revision++; cancelList();
-    try { W.localStorage.setItem(storageKey, JSON.stringify({ chosen, presets:Object.fromEntries(presets) })); } catch { }
+    persist(form.remember === true);
     return view();
   }
+  function persist(remember) {
+    remembered = remember;
+    const connection = remember && active ? { provider:active.provider, url:active.url, key:active.key } : undefined;
+    try {
+      W.localStorage.setItem(storageKey, JSON.stringify({ chosen, presets:Object.fromEntries(presets), connection }));
+      stored = true;
+    } catch {
+      remembered = stored = false;
+      try { W.localStorage.removeItem(storageKey); } catch { }
+    }
+  }
+  function forget() { dispose(); persist(false); return stored; }
   function cancelList() { pending?.abort(); pending = null; }
   // 已从酒馆列出模型的站点直接转发，避免再发一次会被浏览器拦下的总结。Responses 另用独立路径。
   const relayed = new Set();
-  function dispose() { cancelList(); active = null; relayed.clear(); revision++; }
+  function dispose() { cancelList(); active = null; remembered = false; relayed.clear(); revision++; }
   function serviceHeaders(c, body) {
     const headers = { Accept:'application/json' };
     if (body) headers['Content-Type'] = 'application/json';
@@ -213,7 +233,7 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     const res = await archiveTool.request(body,c.provider,signal,payload=>{
       if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
       return send(c,path,payload,signal,messages);
-    });
+    }, c);
     if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
     if (c.provider === 'responses' && res?.status && !['completed','incomplete'].includes(res.status))
       throw new ArchiveError('总结响应未完成。');
@@ -221,5 +241,5 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     if (!text) throw new ArchiveError('独立 API 未返回总结文字，请核对协议和模型。');
     return text;
   }
-  return { services, view, save, models, target, generate, dispose, cancelList };
+  return { services, view, save, models, target, generate, dispose, forget, cancelList };
 }

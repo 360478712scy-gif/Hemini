@@ -65,12 +65,10 @@ const heminiTheme = (() => {
       return;
     }
     if (!here) {
-      let r = await post('install', { url: SOURCE.repo });
-      if (r.status === 409) {                                     // 文件夹在，里面却不是能用的扩展：上次没下完留下的空壳，清掉重来
-        await post('delete', { extensionName: SOURCE.folder });
-        r = await post('install', { url: SOURCE.repo });
-      }
-      if (!r.ok) throw new Error('install ' + r.status);
+      const r = await post('install', { url: SOURCE.repo });
+      // 同名目录也可能是已安装或手动修改过的主题，不能删了重装。
+      if (r.status === 409) await look();
+      if (!r.ok && !(r.status === 409 && here)) throw new Error('install ' + r.status);
       here = true;
     }
     if (!(await wake())) { fresh = true; return; }

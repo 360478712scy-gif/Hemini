@@ -870,7 +870,7 @@ const PANEL_PATCHES = [
   ["  hemini_pov_third: false,\n", "  hemini_pov_third: false,\n  personaDescription: true,\n  hemini_pov_dual: false,\n" + WRITING_MODES.map(p => '  ' + p.id + ': false,\n').join('')],
   [
     "const PANEL_VER = '1.2';",
-    `const PRESET_VER = '${VER.version}';\nconst PANEL_VER = '${VER.panelVersion}';\nconst UPDATE_REPO = '${VER.repo}';\nconst UPDATE_BRANCH = '${VER.branch}';`,
+    `const PRESET_VER = '${VER.version}';\nconst PANEL_VER = '${VER.panelVersion}';\nconst UPDATE_REPO = '${VER.repo}';\nconst UPDATE_BRANCH = '${VER.branch}';\nconst UPDATE_PREVIOUS = ${JSON.stringify(VER.previous || null)};`,
   ],
   [
     "let externalGuideLauncher = null;",
@@ -1434,6 +1434,7 @@ panelScript.content = rename(panelScript.content);
 const workBase={name:VER.name+' '+VER.version,prompts:preset.prompts,prompt_order:preset.prompt_order};
 panelScript.content=panelScript.content.replace('/* @workshop-base */{}',()=>JSON.stringify(workBase));
 
+const sceneDisplay = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/scene-notes.regex.json'), 'utf8'));
 // 新手引导 + 自动更新模块：拼进设置面板脚本的尾部（同一个闭包里，跟着面板一起装卸）
 {
   const tail = '})();';
@@ -1449,7 +1450,8 @@ panelScript.content=panelScript.content.replace('/* @workshop-base */{}',()=>JSO
   const historyRules = Object.fromEntries(scripts.filter(r => r.promptOnly && !r.disabled).map(r =>
     [r.id, stamp(JSON.stringify([r.findRegex, r.replaceString, r.placement, r.minDepth, r.maxDepth, r.trimStrings]))]));
   // 出厂的样子：面板拿它判断一份预设有没有被人动过
-  const factory = { order: Object.fromEntries(preset.prompt_order.find(x => String(x.character_id) === '100001').order.map(x => [x.identifier, !!x.enabled])), regex: Object.fromEntries(preset.extensions.regex_scripts.map(r => [r.id, !r.disabled])),
+  // 场记显示规则在下方完成边界拼接后才放进成品，出厂表也要计入它。
+  const factory = { texts: Object.fromEntries(preset.prompts.map(p => [p.identifier, stamp(p.content)])), order: Object.fromEntries(preset.prompt_order.find(x => String(x.character_id) === '100001').order.map(x => [x.identifier, !!x.enabled])), regex: Object.fromEntries([sceneDisplay, ...preset.extensions.regex_scripts].map(r => [r.id, !r.disabled])),
     params: Object.fromEntries(['temperature', 'top_p', 'openai_max_tokens', 'openai_max_context', 'reasoning_effort'].map(k => [k, preset[k]])) };
   const source = name => read('src/' + name + '.js').trimEnd()
     .replace('/* @options-view */""', () => JSON.stringify(OPTIONS_VIEW))
@@ -1483,7 +1485,6 @@ if (problems.length) {
 }
 
 // 只供酒馆渲染，先于面板脚本加载，也不进入历史整理或角色卡请求。
-const sceneDisplay = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/scene-notes.regex.json'), 'utf8'));
 // 冷启动时沿用消息渲染钩子的续写边界，只允许在已识别的完整点评之后匹配。
 // $4 保留场记和点评之间的内容，$5 保留点评后到续写五栏之前的内容。
 if (!sceneDisplay.findRegex.includes(sceneGap)) throw new Error('场记间隔规则不一致');

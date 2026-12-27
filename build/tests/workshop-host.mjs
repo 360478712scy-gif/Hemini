@@ -36,7 +36,7 @@ const server=process.env.WORKSHOP_SERVER || 'http://127.0.0.1:18785';
 assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(server));
 const target=path.resolve(root,'../验证',platform+(mobile?'-mobile':'-desktop'));
 fs.mkdirSync(target,{recursive:true});
-const browser=await (platform==='webkit'?webkit:chromium).launch({headless:true});
+const browser=await (platform==='webkit'?webkit:chromium).launch({headless:true,...(platform==='chromium'&&process.env.HEMINI_CHROME?{channel:'chrome'}:{})});
 const page=await browser.newPage({viewport:mobile?{width:390,height:844}:{width:1480,height:910},...(mobile?{hasTouch:true,isMobile:true}:{}),reducedMotion:'reduce',serviceWorkers:'block'});
 page.setDefaultTimeout(10500);
 const errors=[],bad=[],messages=[],sent=[];
@@ -74,6 +74,7 @@ const center=async (locator,file)=>{
 const choose=async (name,v)=>{await file(v[0],v[1]);};
 const shop=async()=>{
  await page.evaluate(()=>window.__heminiPanelRuntime.openShop());await L('dialog.mall[open]').waitFor();await pause(780);
+ if (await L('.confirm-dlg[open] h2').textContent({timeout:120}).catch(()=> '') === '显示成人向作品吗？') await click('no');
 };
 const write=async()=>{await click('write');await L('form.write').waitFor();await pause(220);};
 const fill=async(name)=>{await L('[name=name]').fill(name);await L('[name=desc]').fill('隔离宿主测试的合成作品');await pause(180);};

@@ -11,7 +11,12 @@
   function restore() { const v = heminiWorks.prefs(); if (old === null) { old = {}; try { old = JSON.parse(W.localStorage.getItem(OLD)) || {}; } catch { } if (!v.moved) { v.moved = 1; if (old.author && old.author !== '旅人') v.author = clip(old.author, 12); v.adult ||= !!old.adult; } } return v; }
   const persist = () => { heminiWorks.keep(); heminiCloud.soon(); return true; };
   const voted = id => data.liked.includes(id), kept = id => data.saved.includes(id), had = id => heminiWorks.get(id), mine = x => !x.id || !!x.shelf || myIds.has(x.id);
-  const votes = x => x.likes || 0, weekly = x => x.week || 0, loads = x => x.downloads || 0, signed = () => data.author || heminiCloud.me.name || '旅人';
+  const votes = x => x.likes || 0, weekly = x => x.week || 0, loads = x => x.downloads || 0, signed = () => {
+    const me = heminiCloud.me || {};
+    const local = !data.authorOwner || data.authorOwner === me.id ? data.author : '';
+    const names = me.login ? [me.name, local, me.login] : [local, me.name];
+    return clip(names.find(s => s?.trim() && s.trim() !== '旅人')?.trim() || '旅人', 12);
+  };
 
   // ── 线上的作品 ──
   let wares = [], myWorks = [], myIds = new Set(), net = 'idle', shut = [], talkers = new Map(); const info = new Map();      // net：idle 还没读、load 正在读、ok、off 连不上；info：每件作品的正文和评价
@@ -25,13 +30,21 @@
   // 上次的清单留一份，连不上时先看着
   const spare = async t => { try { const c = await W.caches?.open('hemini-shop-1'); if (!c) return null; if (t) { await c.put('/hemini-catalog', new W.Response(t)); return t; } return await (await c.match('/hemini-catalog'))?.text() || null; } catch { return null; } };
   function lay(v) { wares = (v.works || []).map(c => fromCloud(c)).filter(known); shut = v.pulled || []; }
-  async function mineNow() { const me = heminiCloud.me; if (!me.token) return; try { const v = await heminiCloud.ask('GET', 'me'); myWorks = v.works.map(c => fromCloud(c)).filter(known); myIds = new Set(myWorks.map(x => x.id)); data.liked = v.likes; if (v.login !== me.login) me.login = v.login; for (const x of myWorks) if (x.state === 'live' && !wares.some(y => y.id === x.id)) wares.unshift(x); } catch (e) { if (e.code !== 'offline') console.warn('[Hemini 工坊]', e.message); } }
+  async function mineNow() { const me = heminiCloud.me; if (!me.token) return; const token = me.token, name = me.name;
+    try { const v = await heminiCloud.ask('GET', 'me');
+    if (token !== me.token || v.id !== me.id) return;
+    if (me.name === name && v.name && v.name !== '旅人') me.name = v.name;
+    myWorks = v.works.map(c => fromCloud(c)).filter(known); myIds = new Set(myWorks.map(x => x.id)); data.liked = v.likes; if (v.login !== me.login) me.login = v.login; for (const x of myWorks) if (x.state === 'live' && !wares.some(y => y.id === x.id)) wares.unshift(x); } catch (e) { if (e.code !== 'offline') console.warn('[Hemini 工坊]', e.message); } }
   async function stockUp() {
     if (net === 'load') return; const first = net === 'idle'; net = 'load'; try { const v = await heminiCloud.call('GET', 'catalog'); lay(v); net = 'ok'; spare(JSON.stringify(v)); await mineNow(); } catch (e) { net = 'off'; if (first && !wares.length) { const t = await spare(); if (t) try { lay(JSON.parse(t)); } catch { } } }
     const l = await heminiWorks.recall(shut); if (l.length && ui) ui.tell?.(l.length > 1 ? l.length + ' 件已安装的作品已被撤下，现已停用。' : '「' + l[0].name + '」已被撤下，现已停用。原因：' + l[0].pulled); if (ui) ui.redraw?.();
   }
   // 一件作品的正文和评价：打开它、要装它的时候才去取
-  async function open_(x, again) { if (x.shelf) return { shots:x.shots, content: x.content, about: x.about, sample: x.sample, before: x.before, change: x.change, parts: x.parts, talk: [], notes: [], hosts: [] }; if (!again && info.has(x.id) && info.get(x.id).version === x.version && info.get(x.id).hash === x.hash) return info.get(x.id); const v = await heminiCloud[myIds.has(x.id) ? 'ask' : 'call']('GET', 'works/' + x.id, { wait: 90000 }), c = fromCloud(v); if (!known(c) || c.id !== x.id || typeof v.body?.content !== 'string') throw new Error('作品数据格式不正确，请稍后重试。'); for (const k of ['version', 'hash', 'caps', 'name', 'author', 'desc', 'kind', 'size', 'pic', 'face', 'veil','shotCount','adult','cat','keywords','time']) x[k] = c[k]; const b = { ...v.body, version:v.version, shots:gallery.parse(v.shots,'cloud'), talk: v.talk || [], notes: v.notes || [], hosts: v.hosts || [], passed: v.passed || '', hash: v.hash }; info.set(x.id, b); return b; }
+  function currentDetails(x) {
+    const b = info.get(x.id);
+    return !!b && b.version === x.version && b.hash === x.hash && b.listedAt === x.time;
+  }
+  async function open_(x, again) { if (x.shelf) return { requires:x.requires, shots:x.shots, content: x.content, about: x.about, sample: x.sample, before: x.before, change: x.change, parts: x.parts, talk: [], notes: [], hosts: [] }; if (!again && currentDetails(x)) return info.get(x.id); const v = await heminiCloud[myIds.has(x.id) ? 'ask' : 'call']('GET', 'works/' + x.id, { wait: 90000 }), c = fromCloud(v); if (!known(c) || c.id !== x.id || typeof v.body?.content !== 'string') throw new Error('作品数据格式不正确，请稍后重试。'); for (const k of ['version', 'hash', 'caps', 'name', 'author', 'desc', 'kind', 'size', 'pic', 'face', 'veil','shotCount','adult','cat','keywords','time']) x[k] = c[k]; const b = { ...v.body, listedAt:c.time, version:v.version, shots:gallery.parse(v.shots,'cloud'), talk: v.talk || [], notes: v.notes || [], hosts: v.hosts || [], passed: v.passed || '', hash: v.hash }; info.set(x.id, b); return b; }
 
   // 待上架版本仅供作者编辑。不能把它存入详情缓存，否则安装时可能误用待审内容。
   async function forEdit(x) {
@@ -42,9 +55,15 @@
     return [next, { ...v.body, shots: gallery.parse(v.shots, 'cloud') }];
   }
 
-  const shown = () => wares.filter(x => data.adult || !x.adult), byVotes = (a, b) => votes(b) - votes(a) || b.time - a.time, byWeek = (a, b) => weekly(b) - weekly(a) || byVotes(a, b), byDay = (a, b) => b.time - a.time, byLoad = (a, b) => loads(b) - loads(a) || byVotes(a, b), SORT = { votes: byVotes, weekly: byWeek, recent: byDay, downloads: byLoad };
+  const requirements = v => Array.isArray(v) ? [...new Set(v.filter(id => typeof id === 'string' && /^w[a-z0-9]{11}$/.test(id)))].slice(0,12) : [];
+  const shown = () => wares.filter(x => !x.adult || data.adultAsked && data.adult), byVotes = (a, b) => votes(b) - votes(a) || b.time - a.time, byWeek = (a, b) => weekly(b) - weekly(a) || byVotes(a, b), byDay = (a, b) => b.time - a.time, byLoad = (a, b) => loads(b) - loads(a) || byVotes(a, b), SORT = { votes: byVotes, weekly: byWeek, recent: byDay, downloads: byLoad };
   const okCover = v => typeof v === 'string' && v.length < 1510000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v);
-  const stateOf = x => { const s = had(x.id); return !s ? '' : s.version !== x.version && x.state !== 'hold' ? 'old' : s.enabled ? 'on' : 'off'; }, stale = () => Object.keys(heminiWorks.items()).map(find).filter(x => x && stateOf(x) === 'old'), BADGE = { hold: '未通过检查', wait: '检查中', pulled: '已撤下' }, badge = x => x.shelf ? '仅本机' : BADGE[x.state] || '';
+  const newerVersion = (a,b) => {
+    const x=String(a).split('.').map(Number), y=String(b).split('.').map(Number);
+    return (x[0]-y[0] || x[1]-y[1] || x[2]-y[2] || 0)>0;
+  };
+  const olderWork = x => !x.shelf && had(x.id) && newerVersion(had(x.id).version,x.version);
+  const stateOf = x => { const s = had(x.id); return !s ? '' : newerVersion(x.version,s.version) && !x.gone && (!x.state || x.state === 'live') ? 'old' : s.enabled ? 'on' : 'off'; }, stale = () => Object.keys(heminiWorks.items()).map(find).filter(x => x && stateOf(x) === 'old'), BADGE = { hold: '未通过检查', wait: '检查中', pulled: '已撤下' }, badge = x => x.shelf ? '仅本机' : BADGE[x.state] || '';
   const ago = d => !d ? '今天' : d < 30 ? d + ' 天前' : Math.floor(d / 30) + ' 个月前';
   // 上周的名次：把这周新增的赞减掉再排一遍，差几位就是升了几位
   const moved = (l, was) => { const old = [...l].sort((a, b) => was(b) - was(a)); return x => old.indexOf(x) - l.indexOf(x); };
@@ -64,7 +83,7 @@
   // 清单可能是别的程序写的：长短、类型都重新过一遍，不合格的不收
   function asWork(x) {
     if (!x || typeof x !== 'object' || !/^my-[a-z0-9-]{3,40}$/.test(x.id) || !(x.cat > 0 && CATS[x.cat]) || typeof x.name !== 'string') return null; if (x.kind === 'visual') x = { ...x, kind: 'css' }; if (!Object.hasOwn(KINDS, x.kind)) return null; const t = Date.parse(x.updated) || 0, c = (k, n) => clip(x[k], n);
-    return { id: x.id, cat: heminiAssets.category(x.kind), kind: x.kind, by: x.by === 'cli' ? 'cli' : 'ui', name: c('name', 30) || '未命名作品', author: c('author', 12) || '旅人', desc: c('desc', 58), about: c('about', 400), content: typeof x.content === 'string' ? x.content : '', sample: c('sample', 1200), before: c('before', 800), keywords: c('keywords', 90), change: c('change', 80), version: /^\d+\.\d+\.\d+$/.test(x.version) ? x.version : '1.0.0', parts: (Array.isArray(x.parts) ? x.parts : []).slice(0, 6).map(p => clip(p, 16)), art: Math.abs(x.art | 0) % 6, autoCover: !!x.autoCover, adult: !!x.adult, cover: /^hemini-workshop-[\w-]+\.(?:png|jpe?g|webp|avif)$/.test(x.cover) ? x.cover : '', shots:gallery.parse(x.shots,'shelf'), time: t, days: Math.max(0, Math.floor((Date.now() - t) / 864e5)), likes: 0, week: 0, downloads: 0, caps: [], shelf: true };
+    return { id: x.id, cat: heminiAssets.category(x.kind), kind: x.kind, by: x.by === 'cli' ? 'cli' : 'ui', name: c('name', 30) || '未命名作品', author: c('author', 12) || '旅人', desc: c('desc', 58), about: c('about', 600), requires:requirements(x.requires), content: typeof x.content === 'string' ? x.content : '', sample: c('sample', 1200), before: c('before', 800), keywords: c('keywords', 90), change: c('change', 80), version: /^\d+\.\d+\.\d+$/.test(x.version) ? x.version : '1.0.0', parts: (Array.isArray(x.parts) ? x.parts : []).slice(0, 6).map(p => clip(p, 16)), art: Math.abs(x.art | 0) % 6, autoCover: !!x.autoCover, adult: !!x.adult, cover: /^hemini-workshop-[\w-]+\.(?:png|jpe?g|webp|avif)$/.test(x.cover) ? x.cover : '', shots:gallery.parse(x.shots,'shelf'), time: t, days: Math.max(0, Math.floor((Date.now() - t) / 864e5)), likes: 0, week: 0, downloads: 0, caps: [], shelf: true };
   }
   const accept = t => { const v = JSON.parse(t); if (v?.format !== FORMAT || !Array.isArray(v.works)) throw Error('作品清单的格式不对'); seen = t; sheet = v; stock = v.works.map(asWork).filter(Boolean); };
   // 读清单，返回有没有变化。还没有清单时先问一句在不在，免得控制台一直报找不到
@@ -118,12 +137,14 @@
       await change(l=>{
         const was=l.find(w=>w.id===id);
         // 草稿可能早于当前页面读到的版本。清单重新读取后再比对，冲突时两份都留。
-        if (old?.shelf && (!was || was.version!==old.version || (d.version && was.version!==d.version))) {
+        if (old?.shelf && (!was || was.version!==old.version || (old.time && Date.parse(was.updated)!==old.time) || (d.version && was.version!==d.version))) {
           changed=true; throw Error('作品版本已变化');
         }
-        return [{...was,id,name:d.name,author:d.author,cat:d.cat,kind:d.kind,desc:d.desc,about:d.about||'',content:d.sample,
-          sample:d.trial||'',before:d.before||'',keywords:d.keywords||'',change:d.change||'',parts:d.parts||[],adult:!!d.adult,
-          art:d.art|0,autoCover:!!d.autoCover,coverHash:cover===was?.cover?was?.coverHash:'',cover,shots,version:was?bump(was.version):old?.version&&!old.shelf?old.version:'1.0.0',
+        const refs = requirements(d.requires ?? was?.requires);
+        const presentation = was && was.kind === d.kind && was.content === d.sample && JSON.stringify(was.requires||[]) === JSON.stringify(refs);
+        return [{...was,id,requires:refs,name:d.name,author:d.author,cat:d.cat,kind:d.kind,desc:d.desc,about:d.about||'',content:d.sample,
+          sample:d.trial||'',before:d.before||'',keywords:d.keywords||'',change:d.change||(presentation && was.change)||'',parts:d.parts||[],adult:!!d.adult,
+          art:d.art|0,autoCover:!!d.autoCover,coverHash:cover===was?.cover?was?.coverHash:'',cover,shots,version:presentation?was.version:was?bump(was.version):old?.version&&!old.shelf?old.version:'1.0.0',
           created:was?.created||now,updated:now,by:'ui'},...l.filter(w=>w.id!==id)];
       });
     } catch(e) {

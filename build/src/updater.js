@@ -127,13 +127,21 @@ const updaterEngine = (() => {
   }
 
   function readAutoUpdate() {
-    return readBoolPref(UPDATE_AUTO_KEY, true);
+    return readBoolPref(UPDATE_AUTO_KEY, false);
   }
 
   function setAutoUpdate(on) {
     writeBoolPref(UPDATE_AUTO_KEY, !!on);
+    if (!on) {
+      clearTimeout(bootTimer);
+      clearTimeout(retryTimer);
+      bootTimer = retryTimer = null;
+      retryCount = 0;
+    }
+    if (readBoolPref(UPDATE_AUTO_KEY, !on) !== !!on)
+      notifyPanelToast('浏览器未能保存自动更新设置。', true);
     notifyPanelRefresh();
-    return !!on;
+    return readAutoUpdate();
   }
 
   function compareSemver(a, b) {
@@ -354,6 +362,13 @@ const updaterEngine = (() => {
   // 原地合并新版预设：更新全部 Hemini 提示词/正则/脚本，同时完整保留用户已调好的开关、采样参数、自定义条目与自定义正则
   // 撤掉的规则：e004 第三方线路文本兼容
   const GONE_RULES = new Set(['8c14a9f0-31b2-4e7a-9c11-01a5b7d2e004']), stillUsed = l => (Array.isArray(l) ? l : []).filter(r => !GONE_RULES.has(String(r?.id)));
+  // 手动导入时，新版和旧版的出厂正文可能不同。只读旧版自带的指纹表，不执行旧脚本。
+  function originalTexts(preset) {
+    if (preset?.hemini_originals) return preset.hemini_originals;
+    const script = preset?.extensions?.tavern_helper?.scripts?.find?.(x => x?.id === PANEL_SCRIPT_ID);
+    const raw = /^\s*const originals = (\{[^\n]+\});/m.exec(script?.content || '')?.[1];
+    try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }
+  }
   function mergePresetData(localPreset, remotePreset, localOai) {
     const userEnabled = readPromptEnabledMap(localPreset, localOai);
     const remotePrompts = cloneJson(remotePreset.prompts);
@@ -363,15 +378,22 @@ const updaterEngine = (() => {
         p.enabled = !!userEnabled[p.identifier];
       }
     }
-    const localPrompts = Array.isArray(localPreset && localPreset.prompts)
-      ? localPreset.prompts
-      : (Array.isArray(localOai && localOai.prompts) ? localOai.prompts : []);
-    // 面板只动态渲染本版原厂篇幅。玩家在酒馆手写的同名正文也应跨后续升级保留。
-    const wordId='hemini_word_count_2000';
-    const localWord=localPrompts.find(p=>p?.identifier===wordId);
-    const remoteWord=remotePrompts.find(p=>p?.identifier===wordId);
-    if (remoteWord && typeof localWord?.content==='string' && !HeminiAdvanced.factoryText(localWord) && !HeminiWords.outdated(localWord.content))
-      remoteWord.content=localWord.content;
+    // 实时对象和保存稿可能是两份。实时改动优先，保留只在保存稿里的自建条目。
+    const combine = (saved, live, key) => {
+      const base = Array.isArray(saved) ? saved : [];
+      return Array.isArray(live) && live.length ? keepPlacement(live, base, key) : base;
+    };
+    const localPrompts = combine(localPreset?.prompts, localOai?.prompts, 'identifier');
+    const original = originalTexts(localPreset);
+    const edited = p => {
+      if (typeof p?.content !== 'string') return false;
+      if (p.identifier === 'hemini_word_count_2000' && (HeminiAdvanced.factoryText(p) || HeminiWords.outdated(p.content))) return false;
+      if (Object.hasOwn(original, p.identifier)) return heminiStamp(p.content) !== original[p.identifier];
+      return p.identifier === 'hemini_word_count_2000' || (!!localOai && !!p.content && !HeminiAdvanced.factoryText(p));
+    };
+    const edits = new Map();
+    for (const p of [...(localPreset?.prompts || []), ...localPrompts]) if (edited(p)) edits.set(p.identifier, p.content);
+    for (const p of remotePrompts) if (edits.has(p.identifier)) p.content = edits.get(p.identifier);
     const customPrompts = [];
     for (const lp of localPrompts) {
       if (lp && lp.identifier && !remotePromptIds.has(lp.identifier)) {
@@ -416,9 +438,13 @@ const updaterEngine = (() => {
       return items;
     };
 
-    const localOrders = Array.isArray(localPreset && localPreset.prompt_order)
-      ? localPreset.prompt_order
-      : (Array.isArray(localOai && localOai.prompt_order) ? localOai.prompt_order : []);
+    const localOrders = (localPreset?.prompt_order || []).slice();
+    for (const po of localOai?.prompt_order || []) {
+      if (!Array.isArray(po?.order)) continue;
+      const i = localOrders.findIndex(row => String(row?.character_id) === String(po.character_id));
+      if (i < 0) localOrders.push(po);
+      else localOrders[i] = { ...po, order: combine(localOrders[i].order, po.order, 'identifier') };
+    }
     const localOrderByCid = new Map(localOrders.filter(po => po && Array.isArray(po.order)).map(po => [String(po.character_id), po.order]));
     const remoteOrders = cloneJson(remotePreset.prompt_order);
     const mergedOrders = [];
@@ -445,18 +471,16 @@ const updaterEngine = (() => {
     }
 
     // 合并正则：保留用户每个正则的开关状态与自定义非 Hemini 正则
-    const localRx = (localPreset && localPreset.extensions && Array.isArray(localPreset.extensions.regex_scripts))
-      ? localPreset.extensions.regex_scripts
-      : ((localOai && localOai.extensions && Array.isArray(localOai.extensions.regex_scripts)) ? localOai.extensions.regex_scripts : []);
-    const userRxDisabled = new Map();
-    for (const r of localRx) {
-      if (r && r.id) userRxDisabled.set(String(r.id), !!r.disabled);
-    }
+    const localRx = combine(localPreset?.extensions?.regex_scripts, localOai?.extensions?.regex_scripts, 'id');
+    const switches = list => new Map((list || []).filter(r => r?.id).map(r => [String(r.id), !!r.disabled]));
+    const userRxDisabled = switches(localRx), savedRxDisabled = switches(localPreset?.extensions?.regex_scripts);
     const remoteRx = cloneJson(remotePreset.extensions.regex_scripts);
     for (const r of remoteRx) {
-      if (r && r.id && userRxDisabled.has(String(r.id))) {
-        r.disabled = userRxDisabled.get(String(r.id));
-      }
+      const id = String(r?.id);
+      if (!userRxDisabled.has(id)) continue;
+      // 同一规则在两份里开关不同、其中一份还在出厂值时，沿用调过的那份。
+      const live = userRxDisabled.get(id);
+      r.disabled = live === !!r.disabled && savedRxDisabled.has(id) ? savedRxDisabled.get(id) : live;
     }
     const mergedRx = keepPlacement(remoteRx, stillUsed(localRx), 'id');
 
@@ -491,6 +515,10 @@ const updaterEngine = (() => {
         },
       },
     };
+    // 实时温度与 top_p 的字段名和预设文件不同，不能用旧文件覆盖滑块上的值。
+    if (localOai) for (const [key, live] of Object.entries({ temperature: 'temp_openai', top_p: 'top_p_openai', openai_max_tokens: 'openai_max_tokens', openai_max_context: 'openai_max_context', reasoning_effort: 'reasoning_effort', show_thoughts: 'show_thoughts' })) {
+      if (localOai[live] !== undefined && key in remotePreset) mergedPreset[key] = localOai[live];
+    }
     return { mergedPreset, mergedPrompts, mergedOrders, mergedRx, mergedScripts };
   }
 
@@ -541,8 +569,33 @@ const updaterEngine = (() => {
     };
   }
 
+  const previous = typeof UPDATE_PREVIOUS === 'object' && UPDATE_PREVIOUS &&
+    compareSemver(UPDATE_PREVIOUS.version, PRESET_VER) < 0 ? UPDATE_PREVIOUS : null;
+
+  // 新建副本，保留原来那份以及任何同名旧版本。沿用旧版也认识的本机开关。
+  async function rollbackCopy(pm, preset, changed, cancel) {
+    const names = pm.getPresetList().preset_names;
+    const used = new Set((Array.isArray(names) ? names : Object.keys(names)).map(s => s.toLowerCase()));
+    const base = 'Hemini-' + previous.version;
+    let name = base;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = base + ' (' + n + ')';
+    await pm.savePreset(name, preset, { skipUpdate: true });
+    if (changed()) return cancel();
+    setAutoUpdate(false);
+    if (readBoolPref(UPDATE_AUTO_KEY, true)) throw new Error('无法保存关闭自动更新的选择，已保留当前预设');
+    writeMeta({latestVer: newest() || PRESET_VER, lastCheckAt: Date.now()});
+    pm.updateList(name, preset);
+    busy = false;
+    phase = 'applied';
+    statusNote = '已另存为 ' + name + '，自动更新已关闭。';
+    if (!runtimeDisposed) notifyPanelRefresh();
+    return { ok:true, version:previous.version, name };
+  }
+
   async function applyManifest(manifest, opts) {
     const silent = !!(opts && opts.silent);
+    const rollback = !!opts?.rollback;
+    if (silent && !readAutoUpdate()) return { ok:true, skipped:true };
     if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
     if (!manifest) return { ok: false, reason: 'no_manifest' };
 
@@ -562,6 +615,8 @@ const updaterEngine = (() => {
 
     const epoch = selectionEpoch;
     const liveEnv = await adapter.load();
+    if (busy || runtimeDisposed) return { ok:false, reason:'busy' };
+    if (silent && !readAutoUpdate()) return { ok:true, skipped:true };
     if (!liveEnv || liveEnv.kind !== 'st' || !liveEnv.isHemini) {
       return { ok: false, reason: 'not_hemini' };
     }
@@ -596,6 +651,11 @@ const updaterEngine = (() => {
       // 下载要几秒到十几秒。这期间开始聊天或总结，就等空闲再装，换脚本会丢掉正在接收的正文。
       if (silent) {
         busy = false;
+        if (!readAutoUpdate()) {
+          phase = 'available';
+          notifyPanelRefresh();
+          return { ok:true, skipped:true };
+        }
         if (isBusyForSilentUpdate()) {
           phase = 'available';
           notifyPanelRefresh();
@@ -620,20 +680,18 @@ const updaterEngine = (() => {
         : null;
       const { mergedPreset, mergedPrompts, mergedOrders, mergedRx, mergedScripts } = mergePresetData(savedPreset, parsed, oai);
 
-      // 1. 同步内存中的实时 oai_settings
+      if (rollback) return await rollbackCopy(pm, mergedPreset, changed, cancel);
+
+      // 写入成功再替换缓存和正在编辑的内容，保存失败时用户还在原稿上。
+      await pm.savePreset(presetName, mergedPreset, { skipUpdate: true });
+      if (changed()) return cancel();
+      if (savedPreset && typeof savedPreset === 'object') Object.assign(savedPreset, mergedPreset);
+      // 同步内存中的实时 oai_settings
       oai.prompts = cloneJson(mergedPrompts);
       oai.prompt_order = cloneJson(mergedOrders);
       if (!oai.extensions || typeof oai.extensions !== 'object') oai.extensions = {};
       oai.extensions.regex_scripts = cloneJson(mergedRx);
       oai.extensions.tavern_helper = cloneJson(mergedPreset.extensions.tavern_helper);
-
-      // 2. 原地写入预设缓存对象并落盘到酒馆服务器
-      if (savedPreset && typeof savedPreset === 'object') {
-        Object.assign(savedPreset, mergedPreset);
-        await pm.savePreset(presetName, savedPreset, { skipUpdate: true });
-      } else if (presetName) {
-        await pm.savePreset(presetName, mergedPreset, { skipUpdate: true });
-      }
 
       // 3. 持久化客户端设置并刷新原生提示词管理器
       if (changed()) return cancel();
@@ -696,9 +754,9 @@ const updaterEngine = (() => {
       writeMeta({ lastError: msg });
       busy = false;
       phase = 'error';
-      statusNote = '更新失败：' + msg;
+      statusNote = (rollback ? '回退失败：' : '更新失败：') + msg;
       notifyPanelRefresh();
-      if (!silent) notifyPanelToast('更新失败：' + msg, true);
+      if (!silent) notifyPanelToast(statusNote, true);
       return { ok: false, error: msg };
     }
   }
@@ -706,6 +764,7 @@ const updaterEngine = (() => {
   async function checkForUpdate(opts) {
     if (WORKSHOP_TRIAL) { if (opts?.manual) W.toastr?.info('工坊体验版不检查正式更新。'); return {ok:true,skipped:true}; }
     const manual = !!(opts && opts.manual);
+    if (!manual && !readAutoUpdate()) return { ok:true, skipped:true };
     const allowSilentApply = !!(opts && opts.allowSilentApply);
     if (busy || runtimeDisposed) return { ok: false, reason: 'busy' };
 
@@ -777,7 +836,7 @@ const updaterEngine = (() => {
   }
 
   function scheduleSilentRetry() {
-    if (retryTimer || runtimeDisposed || retryCount >= 3) return;
+    if (!readAutoUpdate() || retryTimer || runtimeDisposed || retryCount >= 3) return;
     retryCount += 1;
     retryTimer = setTimeout(() => {
       retryTimer = null;
@@ -893,6 +952,8 @@ const updaterEngine = (() => {
       next ? '发现新版本 v' + next + '。安装时将校验文件，并保留已修改的开关和参数。' + (losing ? '该版本不含「工具正文」，更新后将移除此功能。' : '') :
       (phase === 'uptodate' ? '当前已是最新版本。' : '') + '上次检查：' + formatRelTime(meta.lastCheckAt) + '。';
     return {
+      rollback: previous && !WORKSHOP_TRIAL ? row('rollback', titleOf('rollback'), hintOf('rollback'),
+        press('rollbackUpdate', '回退到 v' + previous.version, 'plain sm', locked || busy)) : '',
       autoUpdate: row('autoUpdate', titleOf('autoUpdate'), hintOf('autoUpdate'), toggleSwitch('toggleAutoUpdate', readAutoUpdate(), titleOf('autoUpdate'), false)),
       updates: row('updates', titleOf('updates'), desc, '<div class="row-acts">' +
         (next ? press('applyUpdate', phase === 'applying' ? '更新中…' : losing ? '移除工具正文并更新' : '更新到 v' + next, 'primary', locked || busy) : '') +
@@ -908,7 +969,7 @@ const updaterEngine = (() => {
   function start() {
     watchImports();
     Promise.resolve(consumeJustUpdatedToast()).catch(() => { }).then(() => dropGone()).then(() => HeminiWords.heal(adapter.getST())).catch(err => console.warn('Hemini 更新篇幅条目', err)).then(() => settleName());      // 越早越好：改名会让酒馆助手把脚本重新加载一次，趁加载画面还盖着、或者刚更新完那一下，就看不出来
-    bootTimer = setTimeout(() => {
+    if (readAutoUpdate()) bootTimer = setTimeout(() => {
       bootTimer = null;
       if (runtimeDisposed) return;
       checkForUpdate({ manual: false, allowSilentApply: true });
@@ -922,6 +983,8 @@ const updaterEngine = (() => {
 
   return {
     start,
+    get previous() { return !WORKSHOP_TRIAL && previous?.version; },
+    rollbackNow: () => previous && !WORKSHOP_TRIAL && applyManifest(previous, { rollback:true }),
     checkNow: () => checkForUpdate({ manual: true, allowSilentApply: false }),
     applyNow: async () => {
       if (remoteManifest && compareSemver(remoteManifest.version, PRESET_VER) > 0) {
@@ -939,7 +1002,7 @@ const updaterEngine = (() => {
     brief,
     compareSemver,
     sha256Hex,
-    mergePresetData,
+    mergePresetData, originalTexts,
     wantedName,
     nameSettled,
     getState: () => ({ phase, busy, statusNote, remoteManifest, autoUpdate: readAutoUpdate(), version: PRESET_VER }),

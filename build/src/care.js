@@ -39,11 +39,51 @@ const heminiCare = (() => {
     again();
   }
 
+  // 等酒馆实际结束编辑或打开聊天。页面被卸载、玩家取消或切走时，放下原来的动作。
+  const pendingActions = new Set();
+  cleanupFns.push(() => { for (const cancel of pendingActions) cancel(); });
+  function whenChatChanges(done, valid, editor) {
+    if (done() || !valid()) return Promise.resolve(valid());
+    return new Promise(resolve => {
+      const c = st(), source = c.eventSource, event = (c.eventTypes || c.event_types)?.CHAT_CHANGED;
+      const finish = ok => {
+        observer?.disconnect(); pendingActions.delete(cancel);
+        editor?.removeEventListener('click', cancelled, true);
+        if (event) (source?.removeListener || source?.off)?.call(source, event, check);
+        resolve(ok);
+      };
+      const cancel = () => finish(false), cancelled = e => { if (e.target?.closest?.('.mes_edit_cancel')) cancel(); };
+      const check = () => { if (runtimeDisposed || !valid()) cancel(); else if (done()) finish(true); };
+      const observer = W.MutationObserver && new W.MutationObserver(check);
+      pendingActions.add(cancel);
+      editor?.addEventListener('click', cancelled, true);
+      observer?.observe(el('chat') || D.body, { subtree: true, childList: true });
+      if (event) source?.on?.(event, check);
+    });
+  }
+
   // ── 改完自己的话，顺手重写 ── 只在自己最后一句、后面最多一条回复时出现；和原来的对勾分开，各做各的
   function offerRewrite(mes) {
     const c = st(), id = +mes.getAttribute('mesid'), n = c?.chat?.length; if (!(id >= n - 2) || !c.chat[id]?.is_user || c.groupId || id === n - 2 && (c.chat[n - 1].is_user || c.chat[n - 1].is_system)) return; const area = mes.querySelector('.edit_textarea'); if (!area || mes.querySelector('.hemini-rewrite')) return;
     const h = D.createElement('div'); h.className = 'hemini-rewrite edit'; const root = h.attachShadow({ mode: 'open' }); h.classList.toggle('light-ink', detectHostLight()); root.innerHTML = '<style>' + NOTE_CSS + '</style><div class="rw"><button type="button" title="' + esc(T.cost) + '">' + esc(T.rewrite.do) + '</button>' + (id === n - 2 ? '<span>' + esc(able() ? T.rewrite.note : T.rewrite.gone) + '</span>' : '') + '</div>'; area.after(h);
-    root.querySelector('button').addEventListener('click', async e => { e.stopPropagation(); if (writing()) return say(T.rewrite.wait); e.currentTarget.disabled = true; const key = c.chatId; mes.querySelector('.mes_edit_done')?.click(); if (!await until(() => !editing(), 6000)) return; try { await st().saveChat?.(); } catch { } if (st().chatId !== key || writing()) return; again(); });
+    root.querySelector('button').addEventListener('click', async e => {
+      e.stopPropagation();
+      if (writing()) return say(T.rewrite.wait);
+      const button = e.currentTarget, done = mes.querySelector('.mes_edit_done');
+      if (!done) return;
+      const key = c.chatId, message = c.chat[id], last = c.chat.at(-1);
+      const same = () => {
+        const now = st();
+        return !runtimeDisposed && now?.chatId === key && now.chat?.length === n && now.chat[id] === message && now.chat.at(-1) === last && !writing();
+      };
+      button.disabled = true;
+      try {
+        done.click();
+        if (!await whenChatChanges(() => !area.isConnected || !editing(), same, mes) || !same() || editing()) return;
+        try { await st().saveChat?.(); } catch { }
+        if (same() && !editing()) again();
+      } finally { button.disabled = false; }
+    });
   }
   const onEdit = e => { const m = e.target?.closest?.('#chat .mes[is_user=true]'); if (m) for (const t of [30, 260]) setTimeout(() => { if (!runtimeDisposed && m.isConnected) offerRewrite(m); }, t); };
 
@@ -68,7 +108,7 @@ const heminiCare = (() => {
     const said = OWN.has(why) && tidy(words); heminiNote.show('fail', { tone: 'bad', text: title, sub: [tip, said && text(T.quote, { text: said })].filter(Boolean).join(' '), acts: acts.slice(0, 2) });
   }
 
-  // ── 没连上 ── 刷新以后酒馆不会自己重连，发送键也跟着消失。替玩家把酒馆自带的“自动连接”打开一次（只这一次，他再关掉就不管了），连不上时给一颗按钮
+  // ── 没连上 ── 自动连接沿用酒馆当前勾选；未开启时只提供手动连接入口。
   const off = () => { const c = st(); return c?.mainApi === 'openai' && c.onlineStatus === 'no_connection'; }, page = () => !!D.querySelector('#rm_api_block.openDrawer, #sys-settings-button .openDrawer'), typed = () => [...D.querySelectorAll('#rm_api_block input[id^="api_key_"], #rm_api_block input[type=password]')].some(i => i.value.trim()); let tries = 0, linking = false, muted = false;
   // 填齐了才试：半截的密钥、没确认过的反向代理都不碰
   async function filled() {
@@ -78,10 +118,16 @@ const heminiCare = (() => {
   async function link() { if (linking) return !off(); linking = true; try { el('api_button_openai')?.click(); await until(() => !off(), 9000, 200); } finally { linking = false; } if (off()) nag(); else heminiNote.hide('link'); return !off(); }
   function nag() { if (muted || !off() || !st()?.chatId || linking) return; heminiNote.show('link', { tone: 'bad', text: T.link.title, sub: T.link.sub, shut: () => { muted = true; }, acts: [{ t: T.link.again, stay: true, run: b => { b.disabled = true; b.textContent = T.link.busy; void link(); } }, { t: T.link.set, run: linkPage }] }); }
   async function wake() {
-    await pause(3200); if (runtimeDisposed || !off()) return; const b = box(), sw = el('auto-connect-checkbox'), ready = await filled();
-    if (ready && !b.auto && sw) { b.auto = 1; if (!sw.checked) { sw.checked = true; sw.dispatchEvent(new W.Event('input', { bubbles: true })); } keep(); }
-    // 自动连接是关着的，就是玩家自己关的
-    if (ready && sw?.checked) for (; tries < 3 && off() && !page() && !typed() && !runtimeDisposed; tries++) { if (await link()) return; await pause(4000 * (tries + 1)); } nag();
+    await pause(3200);
+    const auto = () => !runtimeDisposed && off() && el('auto-connect-checkbox')?.checked && !page() && !typed();
+    while (tries < 3 && auto()) {
+      // 检查连接配置或等待上一轮结果期间，玩家可能已经取消勾选。
+      if (!await filled() || !auto()) break;
+      tries++;
+      if (await link()) return;
+      if (tries < 3 && auto()) await pause(4000 * tries);
+    }
+    if (!runtimeDisposed) nag();
   }
 
   // ── 刷新，然后回到原来的聊天 ── 只用在我们自己发起的刷新上。记一张字条，用一次就撕；装了拓展包就由它来看这张字条
@@ -93,15 +139,57 @@ const heminiCare = (() => {
     let s = null; const read = () => { try { return JSON.parse(W.sessionStorage.getItem(SLIP) || 'null'); } catch { return null; } }; if (!read()) return; await pause(3000); s = read(); try { W.sessionStorage.removeItem(SLIP); } catch { } const c = st(); if (!s?.chat || Date.now() - s.at > 300000 || c.chatId || runtimeDisposed) return;
     try {
       if (s.group) { const m = await W.eval('import("/scripts/group-chats.js")'), g = c.groups?.find(x => x.id === s.group); if (!g?.chats?.includes(s.chat)) return; await m.openGroupById(s.group); if (st().chatId !== s.chat) await c.openGroupChat(s.group, s.chat); return; }
-      const i = c.characters.findIndex(x => x.avatar === s.avatar); if (i < 0) return; await c.selectCharacterById(i); if (!await until(() => st().chatId, 6000) || st().chatId === s.chat) return;
-      const r = await W.fetch('/api/characters/chats', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ avatar_url: s.avatar, simple: true }) }), list = r.ok ? Object.values(await r.json()) : []; if (list.some(x => String(x?.file_name || '').replace(/\.jsonl$/, '') === s.chat)) await c.openCharacterChat(s.chat);
+      const i = c.characters.findIndex(x => x.avatar === s.avatar); if (i < 0) return;
+      await c.selectCharacterById(i);
+      const same = () => { const now = st(); return !runtimeDisposed && !now?.groupId && now?.characters?.[now.characterId]?.avatar === s.avatar; };
+      if (!await whenChatChanges(() => !!st().chatId, same)) return;
+      const opened = st().chatId; if (!same() || opened === s.chat) return;
+      const r = await W.fetch('/api/characters/chats', { method: 'POST', headers: c.getRequestHeaders(), body: JSON.stringify({ avatar_url: s.avatar, simple: true }) }), list = r.ok ? Object.values(await r.json()) : [];
+      if (same() && st().chatId === opened && list.some(x => String(x?.file_name || '').replace(/\.jsonl$/, '') === s.chat)) await c.openCharacterChat(s.chat);
     } catch (err) { console.warn('Hemini 返回原聊天', err); }
   }
   // 存好、并且确认酒馆那边真的写进去了，才敢刷新
   async function saved(ok) { try { const m = await W.eval('import("/script.js")'); await m.saveSettings(); const r = await W.fetch('/api/settings/get', { method: 'POST', headers: st().getRequestHeaders(), body: '{}' }); return r.ok && !!ok(JSON.parse((await r.json()).settings).extension_settings || {}); } catch (err) { console.warn('Hemini', err); return false; } }
 
+  // 只在本版本起的新生成中计数，不查旧楼，不参与发包。酒馆按账号保存，101 即已提示。
+  function countReplies() {
+    const key = 'hemini-replies-since-1.2.16';
+    const types = new Set(['normal','regenerate','swipe','continue']);
+    let pending = null;
+    const reset = () => { pending = null; };
+    listen('CHAT_CHANGED', reset);
+    listen('OAI_PRESET_CHANGED_AFTER', reset);
+    listen('GENERATION_STOPPED', id => { if (id == null) reset(); });
+    listen('GENERATION_STARTED', (type, options, dry) => {
+      if (dry || !types.has(type || 'normal')) return;
+      reset();
+      const ctx = st(), store = ctx?.accountStorage || W.localStorage;
+      if (Number(store?.getItem(key)) >= 101) return;
+      const prompts = ctx?.chatCompletionSettings?.prompts;
+      if (!Array.isArray(prompts) || !CORE_SIGNATURE_IDS.every(id=>prompts.some(p=>p?.identifier===id))) return;
+      pending = {chat:ctx.chat, store, signal:options?.signal, prior:type==='continue' ? ctx.chat.at(-1)?.mes : null};
+    });
+    listen('MESSAGE_RECEIVED', (id,type) => {
+      if (!pending || (!types.has(type || 'normal') && type !== 'append' && type !== 'appendFinal')) return;
+      const ctx = st(), m = ctx?.chat?.[id], job = pending;
+      if (!m || job.chat !== ctx.chat || m.is_user || m.is_system || m.extra?.tool_invocations?.length) return;
+      reset();
+      if (job.signal?.aborted || ctx.streamingProcessor?.abortController?.signal?.aborted || !m.mes || m.mes === job.prior ||
+          !HeminiResponse.inspect(m.mes).bodyPresent) return;
+      const n = Number(job.store.getItem(key)) || 0;
+      if (n >= 101) return;
+      job.store.setItem(key, String(n + 1));
+      if (n !== 100) return;
+      heminiNote.show('like', {
+        text:'你已经用Hemini生成超过100次了！不考虑点个赞吗！',
+        acts:[{t:'点赞！', tip:'打开 Discord 帖子', run:()=>W.open('https://discord.com/channels/1134557553011998840/1583875287165177856','_blank','noopener,noreferrer')}]
+      });
+    });
+  }
+
   function start() {
     if (!D.addEventListener || !W.addEventListener) return;
+    countReplies();
     D.addEventListener('click', onClick, true); W.addEventListener('keydown', onKey, true); D.addEventListener('click', onEdit); D.addEventListener('dblclick', onEdit); cleanupFns.push(() => { D.removeEventListener('click', onClick, true); W.removeEventListener('keydown', onKey, true); D.removeEventListener('click', onEdit); D.removeEventListener('dblclick', onEdit); D.querySelectorAll('.hemini-rewrite').forEach(n => n.remove()); });
     listen('GENERATION_STARTED', (t, o, dry) => { if (!dry) heminiNote.hide('fail'); }); for (const n of ['CHAT_CHANGED', 'MESSAGE_DELETED']) listen(n, () => heminiNote.hide('fail')); listen('ONLINE_STATUS_CHANGED', () => { if (!off()) heminiNote.hide('link'); });
     listen('CHAT_CHANGED', () => { if (st()?.chatId) setTimeout(() => { if (!runtimeDisposed && !linking && tries === 0 && off() && Date.now() - born > 12000) nag(); }, 1500); else heminiNote.hide('link'); }); heminiErrorLog.onFail(fail);

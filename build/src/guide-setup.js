@@ -72,7 +72,7 @@
     });
     if (nativeReasoningView.available())
       add('native','reader',tourCopy.quickNative,'hideNativeReasoning',nativeReasoningView.isHidden());
-    add('auto','memory',tourCopy.quickAuto,'archive|auto',summaryEngine.readCfg().autoEnabled,summaryEngine.isBusy());
+    add('auto','memory',tourCopy.quickAuto,'archive|auto',summaryEngine.readCfg().autoEnabled);
     if (c) {
       for (const [key,page,desc,flag] of [
         ['retry','engine',tourCopy.quickRetry,'apologyRetry'],

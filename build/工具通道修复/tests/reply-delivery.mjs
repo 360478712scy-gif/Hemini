@@ -167,6 +167,22 @@ for(const mode of ['unpacked','duplicate','preface','external','mixed','aborted'
   assert.ok(!s.includes('草稿')&&!s.includes('has been registered'));
   assert.ok(s.includes('已采用的回复')&&s.includes('小雨'));
   assert.equal(s.split('最后一稿').length,2);x.end();
+  const clock='<clock>12:00</clock>';
+  for (const [content,later,restore] of [[' ',false,true],['\n',false,true],[clock,false,true],[clock,true,false],['已有正文',false,false]]) {
+    const pair=failed('h1','漏在工具里的正文');
+    pair[0].content=content;
+    const past=[{role:'user',content:'出发'},...pair];
+    if (later) past.push({role:'assistant',content:'最新定稿'});
+    const before=JSON.stringify(past), run=setup(false,{history:past,chat});
+    await run.send();
+    const sent=JSON.stringify(run.requests[0].messages);
+    assert.equal(sent.split('漏在工具里的正文').length,restore?2:1);
+    if (content===clock) assert(sent.includes(clock));
+    if (later) assert(sent.includes('最新定稿'));
+    if (content==='已有正文') assert(sent.includes(content));
+    assert.equal(JSON.stringify(past),before);
+    run.end();
+  }
 }
 console.log('本轮工具交付、临时入口释放、插件共存与旧存档回归通过。');
 
