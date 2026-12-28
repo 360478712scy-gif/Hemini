@@ -199,7 +199,7 @@ const HeminiHistory = (() => {
   // 插件、深度助手注入或系统合并会丢失来源标记。只认得与本聊天旧回复逐字对上的内容。
   // 对比时允许酒馆先去掉开头的思考和单独的选项，实际修改仍作用于最终请求副本。
   function verifiedHistory(rows,ctx,draft,settings,checklist) {
-    const candidate=checklist || (s=>typeof s==='string' && /<(?:html|style|script|UpdateVariable)\b/i.test(s));
+    const candidate=checklist || (s=>typeof s==='string' && /<(?:html|style|script|UpdateVariable|mind(?:_veil|_log)?)\b/i.test(s));
     const key=s=>s.replace(HeminiDisplay.planPattern,'')
       .replace(/^\s*<think(?:ing)?>[\s\S]*?<\/think(?:ing)?\s*>/i,'')
       .replace(/<options>[\s\S]*?<\/options\s*>/gi,'').replace(/\r?\n(?:[ \t]*\r?\n)+/g,'\n').trim();
@@ -284,9 +284,11 @@ const HeminiHistory = (() => {
       const clean = s => {
         const fixed=cfg.formatRepair && !Array.isArray(m.content) ? HeminiDisplay.boundaries(s) : s;
         repaired ||= fixed!==s;
-        if (latest && (verify || !repaired)) return s;
-        // 最新楼仅在补全后处理原本授权清理的思考和选项。状态、时间和其他结构不动。
-        return latest ? cleanText(fixed,false,new Set([...enabled].filter(k=>k==='001'||k==='002')),false,false)
+        const stripLatestMind = cfg.mindShield !== false && enabled.has('012') && /<mind(?:_veil|_log)?\b/i.test(fixed);
+        if (latest && (verify || !repaired) && !stripLatestMind) return s;
+        // 最新楼仅清理补全后的思考/选项，或在开启心声物理隔离时剥离上楼心声（012）。状态、时间和其他结构不动。
+        const latestCodes = new Set([...enabled].filter(k => (repaired && !verify && (k === '001' || k === '002')) || (stripLatestMind && k === '012')));
+        return latest ? cleanText(verify ? s : fixed,false,latestCodes,false,false)
           : cleanText(standard ? panels(fixed) : fixed,standard && oldClock,enabled,deep,standard && stateReady,standard,states);
       };
       const parts = Array.isArray(m.content);
@@ -344,5 +346,88 @@ const HeminiHistory = (() => {
       report.notes.push('本轮变量快照省去 ' + saved + ' 个排版空白，保留字段和值。');
     }
   }
-  return { clean, compactState, panels };
+  // 旧版有些回复只留在未注册工具的参数里。只读完整的可见正文，不修补残缺的 JSON。
+  function oldReply(raw) {
+    let value;
+    try { value = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.reply_text; }
+    catch { return ''; }
+    if (Array.isArray(value) && value.every(p => (p?.type === 'text' || p?.type === 'output_text') &&
+        !p.thought && typeof p.text === 'string')) value = value.map(p => p.text).join('');
+    return typeof value === 'string' && value.trim() ? value : '';
+  }
+  function restoreHistory(messages, chat, pluginActive = false) {
+    const name = 'hemini_reply', failure = 'Error: No tool with the name "' + name + '" has been registered.';
+    if (!Array.isArray(chat) || !Array.isArray(messages) ||
+        !messages.some(m => m?.role === 'tool' && m.content === failure)) return messages;
+    const ids = new Set();
+    function collect(list) {
+      if (!Array.isArray(list)) return;
+      for (const t of list) if (t?.id && t.name === name && t.error === true && t.result === failure) ids.add(t.id);
+    }
+    for (const m of chat) {
+      if (m?.is_system) collect(m.extra?.tool_invocations);
+      if (Array.isArray(m?.extra?.swipe_tool_calls))
+        for (const swipe of m.extra.swipe_tool_calls) collect(swipe?.tool_invocations);
+    }
+    if (!ids.size) return messages;
+
+    // 同一轮只取最后一份完整候选，后面已有正常回复时优先保留正常回复。
+    const out = [];
+    let saved, changed = false;
+    function flush() {
+      if (saved) out.splice(saved.at, saved.replace, saved.message);
+      saved = null;
+    }
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i], calls = m?.tool_calls;
+      if (m?.role === 'user') flush();
+      if (m?.role !== 'assistant') { out.push(m); continue; }
+      const content = typeof m.content === 'string' ? m.content.trim() : m.content;
+      if (content) saved = null;
+      if (!Array.isArray(calls) || !calls.some(c => ids.has(c?.id) && c.function?.name === name)) {
+        out.push(m); continue;
+      }
+      let end = i + 1;
+      while (messages[end]?.role === 'tool') end++;
+      const replies = messages.slice(i + 1, end);
+      const failed = calls.filter(c => ids.has(c?.id) && c.function?.name === name);
+      // 调用、回执和存档编号必须一一对应。混有插件调用时，保留插件原有的调用和回执顺序。
+      if (!failed.every(c => {
+        const matches = replies.filter(r => r.tool_call_id === c.id), r = matches[0];
+        return calls.filter(t => t?.id === c.id).length === 1 && matches.length === 1 &&
+          (!r.name || r.name === name) && r.content === failure;
+      })) { out.push(m); continue; }
+      const parts = failed.map(c => oldReply(c.function.arguments));
+      // 分段插件会把残缺的旧调用报错转成玩家发言。只在上面的调用、回执和
+      // 存档已一一对上时，略去无法读取的失败记录。原始楼层保持不变。
+      if (!pluginActive && parts.some(p => !p)) { out.push(m); continue; }
+      let body = '', last = '';
+      for (const part of parts) {
+        if (part === last || body.startsWith(part)) continue;
+        body = part.startsWith(body) ? part : body + part;
+        last = part;
+      }
+      const removed = new Set(failed.map(c => c.id));
+      const keep = calls.filter(c => !removed.has(c?.id));
+      const copy = { ...m };
+      if (keep.length) copy.tool_calls = keep;
+      else delete copy.tool_calls;
+      const at = out.length;
+      if (keep.length || content) out.push(copy);
+      out.push(...replies.filter(r => !removed.has(r.tool_call_id)));
+      const clock = typeof content === 'string' && /^<clock>[^<>]*<\/clock>$/i.test(content);
+      if (body && (!content || clock)) {
+        if (keep.length) saved = { at:out.length, replace:0, message:{ role:'assistant', content:body } };
+        else {
+          if (clock && !body.startsWith(content)) body = content + '\n' + body;
+          saved = { at, replace:clock ? 1 : 0, message:{ ...copy, content:body } };
+        }
+      }
+      changed = true;
+      i = end - 1;
+    }
+    flush();
+    return changed ? out : messages;
+  }
+  return { clean, compactState, panels, restoreHistory };
 })();

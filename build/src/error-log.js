@@ -67,7 +67,7 @@ const heminiErrorLog = (() => {
       .replace(/([?&](?:key|token|api_?key|access_?token|password|sig|signature)=)[^&\s"'<>\\]+/gi, '$1' + GONE);
   }
 
-  // 把各家的流式和整段返回拼成可读文字。只用于日志，不参与生成。
+  // 从已复制的回包中读取日志和结束标记，不修改返回给酒馆的内容。
   function readRaw(raw) {
     const o = { text:'', thought:'', tool:'', finish:'', native:'', usage:null, model:'', error:'', block:'', frames:0, broken:0, done:false, sse:false };
     const tools = new Map();
@@ -86,13 +86,16 @@ const heminiErrorLog = (() => {
       const use = j.usage || j.usageMetadata || j.message?.usage;
       if (use) o.usage = { ...o.usage, ...use };
       const c = Array.isArray(j.choices) ? j.choices[0] : null;
+      if (j.choices?.length > 1 || c?.index > 0 || j.candidates?.length > 1 || j.candidates?.[0]?.index > 0) o.multiple = true;
       if (c && !(c.index>0)) {
         const part = c.delta || c.message || {};
         if (part.images?.length || part.audio || part.function_call || part.refusal ||
             (Array.isArray(part.content) && part.content.some(x=>x?.type!=='text'))) o.nonText=true;
         o.text += words(part.content) || (typeof c.text === 'string' ? c.text : '');
         o.thought += words(part.reasoning_content ?? part.reasoning);
-        for (const [index,call] of (part.tool_calls || []).entries()) {
+        const calls = Array.isArray(part.tool_calls) ? part.tool_calls :
+          part.tool_calls?.function ? [part.tool_calls] : part.function_call ? [{function:part.function_call}] : [];
+        for (const [index,call] of calls.entries()) {
           if (!call) continue;
           const n = call.index ?? index, old = tools.get(n) || { name:'', args:'' };
           old.name ||= call.function?.name || '';
@@ -109,16 +112,20 @@ const heminiErrorLog = (() => {
         for (const p of g.content?.parts || []) if (typeof p?.text === 'string') o[p.thought ? 'thought' : 'text'] += p.text;
         if (g.finishReason) o.native = String(g.finishReason);
       }
-      // 与通道解包顺序一致。部分中转会同时附上原生回包和 OpenAI 副本。
-      if (!c) {
-        const blocks = j.responseContent?.parts ?? g?.content?.parts ?? j.content;
+      // 插件工具只记为中间步骤，不把它的参数算作正文。
+      if (!c?.message?.tool_calls?.length && !c?.delta?.tool_calls?.length) {
+        const blocks = j.responseContent?.parts ?? g?.content?.parts ?? j.content ?? j.output ??
+          (j.content_block ? [j.content_block] : []);
         if (Array.isArray(blocks)) for (const block of blocks) {
-          const call = block?.functionCall || (block?.type === 'tool_use' ? block : null);
+          const call = block?.functionCall || block?.function_call ||
+            (block?.type === 'tool_use' || block?.type === 'function_call' ? block : null);
           if (!call) continue;
-          const args = call.args ?? call.input;
+          const args = call.args ?? call.input ?? call.arguments;
           tools.set(tools.size, { name:call.name || '', args:typeof args === 'string' ? args : JSON.stringify(args ?? {}) });
         }
       }
+      if (j.message?.function_call || j.message?.tool_calls?.length || j.message?.tool_calls?.function ||
+          j.function_call || j.tool_calls?.length || j.tool_calls?.function || j.delta?.partial_json != null) o.hasTool = true;
       if (j.promptFeedback?.blockReason) o.block = [j.promptFeedback.blockReason, j.promptFeedback.blockReasonMessage].filter(Boolean).join(' · ');
       if (j.delta) { o.text += typeof j.delta.text === 'string' ? j.delta.text : ''; o.thought += typeof j.delta.thinking === 'string' ? j.delta.thinking : ''; }
       const stop = j.delta?.stop_reason || j.stop_reason;
@@ -140,14 +147,8 @@ const heminiErrorLog = (() => {
       try { take(JSON.parse(s)); o.done = true; } catch { o.broken++; }
     }
     o.tool = [...tools.values()].map(t => (t.name ? '工具 ' + t.name + '\n' : '') + t.args).join('\n');
-    const replies=[...tools].filter(([,t])=>t.name==='hemini_reply' || !t.name)
-      .sort(([a],[b])=>a-b).map(([,t])=>t.args);
-    if (replies.length) {
-      const result=HeminiToolBody.decodeReplies(replies);
-      if (result.body) o.body=result.body;
-      o.toolDone=result.complete && replies.length===tools.size;
-    }
-    o.story = o.body ?? o.text;
+    o.hasTool ||= !!tools.size || /^(?:tool_calls|function_call|tool_use)$/i.test(o.finish || o.native);
+    o.story = o.text;
     return o;
   }
 
@@ -165,14 +166,15 @@ const heminiErrorLog = (() => {
     if (o.block || [o.finish, o.native].some(x => blockedCode.test(x))) return 'blocked';
     if ([o.finish, o.native].some(x => lengthCode.test(x))) return 'length';
     if ((q.failed && !(q.aborted && closed)) || (o.sse && !closed)) return 'cut';
-    if (!o.story.trim() && !o.tool.trim()) return 'empty';
+    if (o.hasTool) return '';
+    if (!o.story.trim()) return 'empty';
     const r = HeminiResponse.inspect(o.story.slice(0, 5000), { pg: true });
     if (o.story.length < 5000) o.hasBody = r.bodyPresent;
     if (o.story.length < 5000 && (r.apologyOnly || r.explanationOnly || r.pgNotice || r.possibleRefusal)) return 'refusal';
     return '';
   }
   const turnKinds = { provider_blocked:'blocked', length_limit:'length', transport_error:'cut', possible_refusal:'refusal',
-    render_loss:'lost', malformed_output:'malformed', retry_timeout:'timeout', wait_timeout:'timeout' };
+    render_loss:'lost', malformed_output:'malformed' };
   function judgeTurn(t) {
     const o = t?.result;
     if (!o || !o.ended || o.stopped) return '';
@@ -189,18 +191,18 @@ const heminiErrorLog = (() => {
     return value;
   }
   function resultOf(q) {
-    if (q.out.refused && !q.out.body && (!q.kind || q.kind === 'refusal')) return 'refusal';
+    if (q.out.refused && (!q.kind || q.kind === 'refusal')) return 'refusal';
     if (q.kind) return q.kind;
     const o = q.out;
-    if (o.tool && !o.toolDone) return 'tool';
+    if (o.hasTool) return 'tool';
     if (!o.story.trim() || o.hasBody === false) return 'empty';
-    if (o.broken || !/^(stop|end_turn|stop_sequence|tool_calls|tool_use)$/i.test(o.finish || o.native)) return 'unknown';
+    if (o.broken || !/^(stop|end_turn|stop_sequence)$/i.test(o.finish || o.native)) return 'unknown';
     return 'ok';
   }
   function recordDelivery(c, stopped, final) {
     if (c.epoch !== epoch || c.reportId == null || !c.requests.length || c.type === 'impersonate') return;
     if (stopped || c.turn?.result?.stopped) { deliveries.delete(c.id); return; }
-    const first = c.requests[0], last = c.requests.at(c.keptOriginal ? -2 : -1);
+    const first = c.requests[0], last = c.requests.at(-1);
     const a = resultOf(first), b = resultOf(last);
     const detail = q => ({ requested: modelLabel(q.data?.model), model: modelLabel(q.out.model) || modelLabel(q.out.version), version: modelLabel(q.out.version), provider: modelLabel(q.out.provider) });
     // 原始请求的结束标记优先。界面层还能识别正文丢失和结构残缺。
@@ -278,12 +280,25 @@ const heminiErrorLog = (() => {
     q.copy = null; q.end = Date.now(); q.aborted = !!q.signal?.aborted || /^AbortError/.test(q.failed || '');
     try { settle(q); } catch { }
   }
-  // 只有协议已认领的主回合才登记。工具通道可能改包，所以在它改写前比对酒馆原始请求。
+  // 只认领本轮已登记的正文请求。
   // 身份仅由本次 fetch 的闭包传给日志，不写入请求。重发沿用身份，其他 fetch 无法复用。
+  const receipts = new WeakMap();
   function claim(t, data, processor) {
     if (!main || main.closed || main.stopped || main.type !== t.type) return;
     main.reportId = t.report?.id;
-    main.pending = { data, at: Date.now(), signal: data.stream ? processor?.abortController?.signal : null };
+    main.pending = { t, data, at: Date.now(), signal: data.stream ? processor?.abortController?.signal : null };
+  }
+  // 插件后启用时会在本层外面重新封装消息。本轮用量仍跟随原来的取消信号；
+  // 普通非流式没有公开信号，另核对插件格式、连接和原始玩家发言。只用于统计。
+  function pluginReceipt(pending, init) {
+    if (!heminiWire.managedByPlugin(pending.t) || init.method !== 'POST') return false;
+    const data = pending.data, sent = JSON.parse(init.body);
+    if (['type','model','chat_completion_source','custom_url','reverse_proxy','stream'].some(k => sent[k] !== data[k])) return false;
+    if (pending.signal) return true; // identify 已核对为同一条流
+    if (data.stream || !Array.isArray(sent.messages) ||
+        !/(?:xml_curtain_staging_contract|staged_json_segments_contract|json_stream_delivery_contract|\[TT-layout:)/.test(init.body)) return false;
+    const text = pending.t.scope.chat[pending.t.floor]?.mes?.trim();
+    return !!text && sent.messages.some(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes(text));
   }
   function identify(input, init) {
     const pending = main?.pending;
@@ -293,11 +308,11 @@ const heminiErrorLog = (() => {
       main.pending = null;
       return;
     }
-    if (pending.data.type) return;
-    main.implicit = true;
-    if ((pending.signal && pending.signal !== init.signal) || JSON.stringify(pending.data) !== init.body) return;
+    if (!pending.data.type) main.implicit = true;
+    if (pending.signal && pending.signal !== init.signal) return;
+    if (JSON.stringify(pending.data) !== init.body && !pluginReceipt(pending, init)) return;
     main.pending = null;
-    return main;
+    return { owner:main, t:pending.t, data:pending.data };
   }
   function onFetch(input, init, promise, identified) {
     const url = typeof input === 'string' ? input : input?.url || String(input);
@@ -306,16 +321,28 @@ const heminiErrorLog = (() => {
     try { q.data = JSON.parse(q.body) || {}; } catch { q.data = {}; }
     const lead = q.data.messages?.[0]?.content;
     if (typeof lead === 'string' && lead.startsWith('你是严谨的小说剧情档案员')) q.label = 'summary';
-    const owner = identified || (!main?.implicit && main);
+    const owner = identified?.owner || (!main?.implicit && main);
     // 后台请求不计入正文在途数，避免一个慢总结拖住已经结束的主轮日志。
     if (owner && !owner.closed && q.at - owner.at < 1800000 &&
         (q.label === 'retry' || (!q.label && (identified || Object.hasOwn(mains, q.data.type))))) {
       q.owner = owner; owner.open++; q.order = ++serial;
-      if (owner.pending?.data.type === q.data.type) owner.pending = null;
+      // 只有同一份请求及其内部重试能向本轮回填。按发送顺序覆盖，不能让慢到的早期回包盖过最终结果。
+      if (identified) receipts.set(identified.t, { data:identified.data, q });
     }
     // 必须赶在酒馆读取之前复制，所以在交还返回值前就登记。
     promise.then(res => { try { q.copy = res.clone(); } catch { } }, () => { });
     void follow(q, promise);
+  }
+  // 主轮结束和只读副本结算可能先后到达。只转交服务端实际给出的结束标记和用量。
+  function publishReceipt(c) {
+    if (runtimeDisposed || c !== main || c.closed || c.stopped || c.epoch !== epoch || !c.turn?.result?.ended || c.turn.result.stopped) return;
+    const receipt = receipts.get(c.turn), q = receipt?.q, o = q?.out;
+    if (!o || q.owner !== c) return;
+    receipts.delete(c.turn);
+    if (q.status < 200 || q.status >= 300 || q.data.n > 1 || o.multiple || o.hasTool || o.error || o.broken ||
+        ['stopped','cut','network','timeout'].includes(q.kind)) return;
+    const reason = HeminiResponse.finishReason(o.finish, o.native);
+    if (reason || o.usage) protocolEngine.reportTransport(receipt.data, { reason, usage:o.usage });
   }
   function settle(q) {
     const owner = q.owner;
@@ -330,6 +357,7 @@ const heminiErrorLog = (() => {
       // 接口直接报错的，后面不会再有转机，先告诉玩家，不等日志写完
       if (['http', 'network'].includes(q.kind) && !q.label) setTimeout(() => { if (main === owner && !owner.open && owner.requests.at(-1) === q) speak(owner, q.kind, q); }, 350);
       schedule(owner);
+      try { publishReceipt(owner); } catch { }
     } else if (q.kind && q.kind !== 'stopped') {
       void write({ id: newId(q.at), at: q.at, requests: [q], source: q.label === 'summary' ? '自动总结' : '后台请求（其他扩展或脚本）', light: q.label !== 'summary' });
     }
@@ -364,6 +392,7 @@ const heminiErrorLog = (() => {
       saved.clear(); saved.set(source, c);
     }
     schedule(c);
+    try { publishReceipt(c); } catch { }
   }
   async function finalize(c) {
     if (c.closed || c.open > 0) return;
@@ -371,8 +400,6 @@ const heminiErrorLog = (() => {
     if (c.turn?.result && !c.stopped) try { c.lost = lostFormats(c.turn); } catch { c.lost = []; }
     const last = c.requests.at(-1), bad = c.requests.filter(q => q.kind && q.kind !== 'stopped'), final = judgeTurn(c.turn);
     const stopped = c.stopped || last?.kind === 'stopped';
-    c.keptOriginal = !stopped && !final && c.requests.length > 1 &&
-      !!c.turn?.report?.channel?.keptOriginal && !!c.turn.result?.bodyPresent;
     try { recordDelivery(c, stopped, final); } catch { }
     if (!c.requests.length) {
       if (!notices.some(n => n.level === 'error' && n.at >= c.at) && !faults.some(f => f.at >= c.at)) return;
@@ -381,7 +408,7 @@ const heminiErrorLog = (() => {
     } else if (stopped && !last?.out.story.trim() && last.end - last.at >= 45000 && last.kind === 'stopped') c.kind = 'slow';
     // 请求那一层看到的原因更具体，回合只知道断了或没有正文。
     else if (final) c.kind = ['cut', 'empty'].includes(final) && last?.kind && last.kind !== 'stopped' ? last.kind : final;
-    else if (bad.length) { c.kind = bad.at(-1).kind; c.recovered = c.keptOriginal || (!stopped && !last.kind); }
+    else if (bad.length) { c.kind = bad.at(-1).kind; c.recovered = !stopped && !last.kind; }
     else if (c.lost?.length && c.turn.result.ended && !c.turn.result.stopped) c.kind = 'format';
     else return;
     c.source = '正文'; c.light = !!c.recovered || ['malformed', 'format'].includes(c.kind);
@@ -431,7 +458,7 @@ const heminiErrorLog = (() => {
     if (q.headers?.length) lines.push('返回头：' + q.headers.map(h => h.join('=')).join('  '));
     lines.push('', '── 模型输出 ──', o.story ? clip(o.story, TEXT_KEEP) : '（没有正文）');
     if (o.thought) lines.push('', '── 模型思考 ──', clip(o.thought, TEXT_KEEP));
-    if (o.tool && !o.toolDone) lines.push('', '── 工具参数原文 ──', clip(o.tool, TEXT_KEEP));
+    if (o.tool) lines.push('', '── 工具参数原文 ──', clip(o.tool, TEXT_KEEP));
     lines.push('', '── 原始返回 ──', q.raw ? clip(q.raw, RAW_KEEP) : '（空）');
     lines.push('', '── 发送的内容 ──');
     const same = (a, b) => { try { return JSON.stringify({ ...a.data, type: '' }) === JSON.stringify({ ...b.data, type: '' }); } catch { return false; } };
@@ -461,7 +488,7 @@ const heminiErrorLog = (() => {
     const max = key?.data.max_tokens ?? key?.data.max_completion_tokens;
     lines.push('Hemini 错误日志', '内容包含本次对话和角色设定原文，密钥已移除。请仅发送给可信任的人。');
     section('一、结论');
-    lines.push('问题：' + c.title, '结果：' + (c.keptOriginal ? '补发失败，已保留先前正常结束的回复' : c.recovered ? '自动重试后已恢复，玩家看到的是正常回复' : c.source === '正文' ? '玩家没有得到完整的正常回复' : '后台任务失败，不影响已有正文'),
+    lines.push('问题：' + c.title, '结果：' + (c.recovered ? '自动重试后已恢复，玩家看到的是正常回复' : c.source === '正文' ? '玩家没有得到完整的正常回复' : '后台任务失败，不影响已有正文'),
       '时间：' + day(c.at) + '（时区 UTC' + (n => (n >= 0 ? '+' : '') + n)(-new Date(c.at).getTimezoneOffset() / 60) + '）',
       '类型：' + c.source + (c.type ? ' · ' + (mains[c.type] || c.type) : ''));
     if (key) lines.push('连接：' + [key.data.chat_completion_source, key.data.model, key.data.stream ? '流式' : '非流式'].filter(Boolean).join(' · '));

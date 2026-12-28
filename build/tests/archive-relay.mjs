@@ -18,7 +18,7 @@ export async function testArchiveRelayCases(check) {
     }};
     storage.getItem=key=>storage.get(key);storage.setItem=(k,v)=>storage.set(k,v);
     const service=vm.runInNewContext(src+'\ncreateArchiveService',{W,URL,setTimeout,clearTimeout})(ArchiveError,
-      e=>new ArchiveError('http '+e.status),res=>res.text,{request:(body,p,signal,send)=>send(body)},()=>ctx);
+      e=>new ArchiveError('http '+e.status),res=>res.text,()=>ctx);
     service.save(form);
     const run=signal=>service.generate(turns,8192,signal||new AbortController().signal);
     return {service,log,run,storage};
@@ -39,7 +39,9 @@ export async function testArchiveRelayCases(check) {
   check(await h.run()==='ok'&&await h.run()==='ok'&&h.log.length===3,'手填模型时首次网络失败转发，后续直达同站酒馆转发');
   const forwarded=h.log[1];
   check(forwarded.body.custom_url===norm&&forwarded.body.model===form.model&&forwarded.body.max_tokens===8192&&
-    JSON.stringify(forwarded.body.messages)===JSON.stringify(turns),'保留中转子路径、归档模型、额度、消息');
+    JSON.stringify(forwarded.body.messages)===JSON.stringify(turns) &&
+    [normal.log[0],forwarded].every(({body})=>!body.tools && !body.tool_choice),
+    '归档直连和转发都不附带工具，保留中转子路径、归档模型、额度、消息');
   check(forwarded.init.headers['X-CSRF-Token']==='host-only' &&
     JSON.parse(forwarded.body.custom_include_headers).Authorization==='Bearer '+form.key &&
     !JSON.stringify([...h.storage]).includes(form.key),'转发只使用独立密钥且不落盘');

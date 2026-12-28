@@ -62,6 +62,8 @@ if (activeTeardown) {
   try { activeTeardown(true); } catch { }
 }
 await heminiWorks.ready();
+// 连点入口可能同时等工坊就绪。共用先打开的窗口，避免两个面板互相抢焦点。
+if (runtimeDisposed || activeTeardown) return;
 const TABS=heminiWorkLayer.tabs(), workLabels=new Map(), workDetail=new Map();
 const titleOf=key=>(workLabels.get(key)||PANEL_TEXT[key])?.[0]||key;
 const hintOf=key=>(workLabels.get(key)||PANEL_TEXT[key])?.[1]||'';

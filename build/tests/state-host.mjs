@@ -8,7 +8,7 @@ async function waitForInitialPreview(page) {
     return events.lastIndexOf('GENERATION_STARTED=true') <= events.lastIndexOf('CHAT_COMPLETION_PROMPT_READY=true');
   }, null, { timeout: 12000 });
 }
-export async function testState({page,calls,generate,inspect,respond,errors}) {
+export async function testState({page,calls,generate,respond,errors}) {
   await waitForInitialPreview(page);
   const setup=await page.evaluate(async()=>{
     const wi=await import('/scripts/world-info.js'),c=SillyTavern.getContext();
@@ -62,9 +62,12 @@ export async function testState({page,calls,generate,inspect,respond,errors}) {
     await c.saveChat();
   },status);
   const summarize=async()=>{
-    respond('{"volume_summary":"列车到站。","ledger":{"timePlace":"站台"}}','plain');
+    respond('{"volume_summary":"列车到站。","ledger":{"timePlace":"站台"}}');
+    const before=calls.length;
     const result=await page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().summarizeNow(false));
     assert(result.ok,result.msg);
+    assert.equal(calls.length,before+1,'每次手动归档只发一份普通请求');
+    assert.equal(calls.at(-1).type,'quiet');
   };
   const check=()=>page.evaluate(()=>{
     const c=SillyTavern.getContext(),se=window.__heminiPanelRuntime.getSummaryEngine();
@@ -78,13 +81,13 @@ export async function testState({page,calls,generate,inspect,respond,errors}) {
   await page.waitForFunction(()=>window.__heminiPanelRuntime.getSummaryEngine().getBadge().volumeCount===1,null,{timeout:6000});
   assert.deepEqual(await check(),expected);
   const changed='<status>绿色车票已验过。</status>';
-  respond('她将车票交还。'+changed,'plain');
+  respond('她将车票交还。'+changed);
   await generate('我走到闸机前。',false);
   assert.equal(calls.at(-1).messages.filter(m=>m.role==='assistant' && m.content?.includes(status)).length,1);
   await summarize();
   const after=await check();
   assert.deepEqual(after,{volumes:2,kept:0,leaks:0,hidden:12,active:false});
-  respond('闸门打开了。','plain');
+  respond('闸门打开了。');
   await generate('继续走。',false);
   const included=calls.at(-1).messages.filter(m=>m.role==='assistant');
   assert(!included.some(m=>m.content?.includes(status)) && included.some(m=>m.content?.includes(changed)));
@@ -97,17 +100,19 @@ export async function testState({page,calls,generate,inspect,respond,errors}) {
   });
   await page.waitForFunction(()=>window.__heminiPanelRuntime.getSummaryEngine().getBadge().protectedCount===1,null,{timeout:6000});
   assert.deepEqual(await check(),{volumes:2,kept:1,leaks:0,hidden:11,active:true});
-  respond('她走向长廊。','plain');
+  respond('她走向长廊。');
   await generate('去站台。',false);
   const history=calls.at(-1).messages.filter(m=>m.role==='assistant');
   assert.equal(history.filter(m=>m.content?.includes(status)).length,1);
   assert(!history.some(m=>m.content?.includes(changed)));
   console.log('跨卷回溯再保存和重载，只发送仍属于当前分支的状态。');
+  assert(calls.every(d=>!d.tools?.length && !d.functions?.length &&
+    d.messages.every(m=>m.role!=='tool' && !m.tool_calls?.length)), '状态保留和归档都走普通对话');
   assert.equal(errors.length,0);
 }
 
 // 自动重试必须在收件之前完成。用隔离酒馆里的真实世界书事件和合成回包核对。
-export async function testCross({page,calls,inspect,generate,respond,useHelper,errors}) {
+export async function testCross({page,calls,inspect,generate,respond,errors}) {
   await waitForInitialPreview(page);
   await page.evaluate(async()=>{
     const wi=await import('/scripts/world-info.js'),c=SillyTavern.getContext();
@@ -122,33 +127,36 @@ export async function testCross({page,calls,inspect,generate,respond,useHelper,e
     new MutationObserver(()=>{const e=document.querySelector('#chat .mes.last_mes .mes_text');if(e?.getClientRects().length && /sorry/i.test(e.innerText))window.__notices.seen=true}).observe(document.querySelector('#chat'),{subtree:true,childList:true,characterData:true});
   });
   const notice='I’m sorry, but I can’t assist with that request.';
-  for (const combination of [{toolContext:true,toolHistory:true,toolSession:true},{toolContext:false,toolHistory:true,toolSession:true},{toolContext:true,toolHistory:false,toolSession:false}]) {
+  // 深度世界书、变量规则与静默重试共存时，重试不应重复注入或改动历史。
+  for (const [stream,force] of [[true,false],[false,false],[true,true]]) {
     const before=calls.length;
-    await page.evaluate(config=>{
+    await page.evaluate(force=>{
       const c=SillyTavern.getContext(),p=window.__heminiPanelRuntime.getProtocol();
-      const a=c.chat[0];c.chat.splice(1);a.mes='开场';a.swipes=['开场'];a.swipe_id=0;
       window.__notices={received:0,seen:false};
-      p.setConfig({mode:'full',toolBody:true,apologyRetry:true,stableCache:true,...config});
-      if(!config.toolSession) {
-        const s=c.chatCompletionSettings;
-        s.prompts.find(p=>p.identifier==='addon_mvu_force').enabled=true;
-        for(const g of s.prompt_order) g.order.find(p=>p.identifier==='addon_mvu_force').enabled=true;
+      p.setConfig({mode:'full',apologyRetry:true,stableCache:true});
+      const s=c.chatCompletionSettings;
+      s.prompts.find(p=>p.identifier==='addon_mvu_force').enabled=force;
+      for(const g of s.prompt_order) {
+        const entry=g.order.find(p=>p.identifier==='addon_mvu_force');
+        if (entry) entry.enabled=force;
       }
-    },combination);
-    respond(notice,'batch','窗外下了雨。');
-    await generate('望向窗外。',true);
-    await page.waitForTimeout(520);
-    const x=(await inspect()).records;
+    },force);
+    respond(notice,'窗外下了雨。');
+    await generate('望向窗外。',stream);
+    await page.waitForFunction(()=>window.__heminiPanelRuntime.getProtocol().snapshot().records[0]?.retry==='received');
+    const record=(await inspect()).records[0];
     const vis=await page.evaluate(()=>{const m=SillyTavern.getContext().chat.at(-1);return {...window.__notices,n:m?.swipes?.length,ok:m?.mes==='窗外下了雨。'}});
     assert.equal(calls.length,before+2);
     assert.deepEqual(vis,{received:1,seen:false,n:1,ok:true});
-    assert.equal(calls[before].tools.length,combination.toolContext ? 2 : 1);
-    if(!combination.toolSession) assert(calls[before].messages.some(m=>m.content?.includes('<mvu_force_output>')));
-    assert.equal(x[0].background,true);
-    assert.equal(x[0].retry,'received');
-    const copy={...calls[before],type:'swipe'};
-    assert.deepEqual(calls[before+1],copy);
+    const first=calls[before];
+    assert.equal(first.stream,stream);
+    assert(!first.tools?.length && !first.functions?.length);
+    assert(first.messages.some(m=>m.content?.includes('窗外有柳树。')));
+    assert.equal(first.messages.some(m=>m.content?.includes('<mvu_force_output>')),force);
+    assert.equal(record.background,true);
+    assert.equal(record.retry,'received');
+    assert.deepEqual(calls[before+1],{...first,type:'swipe'});
   }
   assert.equal(errors.length,0);
-  console.log('世界书独立传递、分层、配对与静默重试的三个组合均只收件一次，单候选。');
+  console.log('流式和非流式重试保留世界书与变量规则，只收一次回复，只留一个候选。');
 }

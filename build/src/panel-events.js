@@ -142,11 +142,13 @@ function mutate(d, cmd, arg, arg2) {
 }
 
 function handleAction(act, el) {
-  if (!act || !draft || !env) return;
+  if (!act) return;
   const [cmd, arg, arg2] = act.split('|');
   if (cmd === 'close') return requestClose(tapped);
+  if (!draft || !env) return;
   if (cmd === 'tour') return tourAct(arg);
   tourSees('act ' + act);
+  if (cmd === 'look' && arg === 'pluginEntry') return handleAction('openAddon', el);
   if (cmd === 'look') { const r = rowBox.get(arg); if (narrowNow() && r?.kind !== 'go') { ui.side = true; return ui.at[ui.tab] === arg ? render({ card: true }) : lookAt(arg); } if (ui.at[ui.tab] === arg && r && r.acts?.[0] && (r.kind === 'switch' || r.kind === 'go')) return handleAction(r.acts[0], el); if (narrowNow()) ui.side = true; return lookAt(arg, { focus: true }); }
   if (cmd === 'nudge') return nudge(arg, Number(arg2));
   if (cmd === 'fold') { ui.folds.has(arg) ? ui.folds.delete(arg) : ui.folds.add(arg); return render(); }
@@ -170,6 +172,11 @@ function handleAction(act, el) {
     const part=workDetail.get(arg); if (!part||isLocked()) return;
     const done=cmd==='workSwitch'?heminiWorkLayer.change(arg):heminiWorkLayer.switchEntry(part.entry,cmd==='workReset');
     done.then(()=>{if(!disposed){workRows(); workSkin.textContent=heminiWorkLayer.skin; render({card:true});}}).catch(e=>showToast(e.message));
+    return;
+  }
+  if (cmd === 'openAddon') {
+    requestClose(tapped);
+    setTimeout(() => { if (!runtimeDisposed) heminiAddon.open(); }, 240);
     return;
   }
   if (cmd === 'openShop') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed) heminiShop.show(); }, 240); return; }
@@ -222,7 +229,7 @@ function handleAction(act, el) {
   if (cmd === 'protocol' && externalProtocol) {
     if (['mode', 'memory', 'clean', 'flag', 'defaults'].includes(arg)) remember(); heminiSound.play(['open', 'models'].includes(arg) ? 'window' : 'pick');
     externalProtocol.action(arg, arg2);
-    if (!['open', 'models', 'logSave', 'routeLayout'].includes(arg)) changed();
+    if (!['open', 'models', 'logSave'].includes(arg)) changed();
     return;
   }
   if (cmd === 'askReset') return openConfirm({

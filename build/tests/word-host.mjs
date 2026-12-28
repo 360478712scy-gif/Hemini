@@ -1,4 +1,4 @@
-// 隔离酒馆，走设置页和工具正文的完整链路。数值只影响字数规则，不得截短回复或额外重试。
+// 隔离酒馆，走设置页和酒馆原生回复的完整链路。数值只影响字数规则，不得截短回复或额外重试。
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -54,7 +54,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   console.log('双视角独立切换、撤销、保存重开、恢复默认以及插图搜索通过。');
   // 二、上下限：默认值、联动、差值不够、超出额度。填错时只提示，不写进去
   await own(); await range(1700,2400);
-  assert.match(await hint.innerText(),/20,000/);
+  assert.equal(await max.getAttribute('aria-invalid'),'false');
   await shot('24-回复篇幅');
   await page.setViewportSize({width:320,height:568}); await own(); await shot('25-回复篇幅-窄屏'); await panel.back();
   await page.setViewportSize({width:1240,height:868});
@@ -71,10 +71,10 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   await range(6000,8000); await linked(true);
   await max.fill('1000'); assert.match(await hint.innerText(),/差值/); await stored(6000,8000);
   await max.fill('8000');await range(6000,8000);
-  await min.fill('18500');assert.match(await hint.innerText(),/差值/);
-  await min.fill('18000');await range(18000,20000);
-  await link.click(); await linked(false); await min.fill('8000'); await range(8000,20000); await stored(8000,20000);
-  await max.fill('20001'); assert.match(await hint.innerText(),/最多可填 20000/); await stored(8000,20000);
+  // 旧版的 2 万字硬上限已取消，超出模型额度仅提示。无效数字仍不能落盘。
+  await min.fill('18500');await range(18500,20500);
+  await link.click(); await linked(false); await min.fill('8000'); await range(8000,20500); await stored(8000,20500);
+  await max.fill('0'); assert.match(await hint.innerText(),/上限请填正整数/); await stored(8000,20500);
   await max.fill('8000');await link.click();
   await min.fill('5000');await range(5000,5000);
   await link.click();await min.fill('4999');await range(4999,5000);
@@ -89,7 +89,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(await max.getAttribute('aria-invalid'),'false'); await stored(7000,10000);
   await panel.close(); respond('这是一次短回复。'); await generate('测试自选篇幅。',true);
   assert.match(words()[0].content,/目标约 8,500 字，常规范围 7,000～10,000 字/);
-  assert.match(JSON.parse(calls.at(-1).messages.at(-1).content).format_checklist,/7000～10000 字.*至少写满 7000 字/);
+  assert.match(words()[0].content,/稳步写足至 7,000～10,000 字区间，不草草收场，临近 10,000 字/);
   assert.equal(calls.at(-1).max_tokens,8192); await open(); await range(7000,10000);
   await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('65535');
   await panel.room('write'); await panel.look('words'); await panel.inCard('wordSize|mid').click(); await own(); await range(1700,2400); await stored(1700,2400);
@@ -103,12 +103,12 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   await open(); await range(1000,1800); await panel.close();
   respond('店员拿走了茶盘。');
   const custom=await generate('收起茶具。',true);
-  assert.equal(custom.channel.path,'tool');
+  assert.equal(custom.channel.path,'direct');
   assert.equal(calls.at(-1).max_tokens,65535);
   assert.equal(words().length,1);
   assert.match(words()[0].content,/目标约 1,400 字，常规范围 1,000～1,800 字/);
-  assert.match(words()[0].content,/本轮写满 1,000 字再收束，临近 1,800 字/);
-  assert.match(JSON.parse(calls.at(-1).messages.at(-1).content).format_checklist,/1000～1800 字.*至少写满 1000 字/);
+  assert.match(words()[0].content,/稳步写足至 1,000～1,800 字区间，不草草收场，临近 1,800 字/);
+  assert.deepEqual(custom.words,{min:1000,max:1800,target:1400});
   assert(!/2000字|2,400|三四千/.test(words()[0].content));
   assert.equal(await page.evaluate(()=>SillyTavern.getContext().chat.at(-1).mes),'店员拿走了茶盘。');
   await page.reload({waitUntil:'domcontentloaded'});
@@ -130,11 +130,11 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   await range(1000,1800);
   await panel.inCard('wordSize|mid').click(); await panel.saved(); await panel.close();
   await generate('再看看桌面。',true);
-  assert(String(words()[0]?.content || "").includes(original));   // 工具对话默认开着，各段规则并在一条里
+  assert.deepEqual(words().map(m=>m.content),[original]);
   assert.equal(errors.length,0);
-  console.log('联动、解除、零差值、超限、填错不写入、撤销退回默认和跨次保存通过。');
+  console.log('联动、解除、零差值、超过两万字、填错不写入、撤销退回默认和跨次保存通过。');
   console.log('篇幅的默认值、窄屏、换页保留、额度变化、上下限颠倒、全角输入和重开通过。');
-  console.log('工具正文收到自选篇幅，短回复照常入楼，刷新保留，关掉不发送，恢复默认后原规则逐字相同。');
+  console.log('普通请求收到自选篇幅，短回复照常入楼，刷新保留，关掉不发送，恢复默认后原规则逐字相同。');
 
   // 完整走一次自动归档。前面已有四轮短回复，两次长回复移出最近六条后，
   // 只凑到十二条旧消息，尚未达到手选的十四条。让真实收件事件触发计时器。
@@ -161,8 +161,9 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(calls.length,start+6);
   const quiet=calls.at(-1),summaryText=JSON.stringify(quiet.messages);
   assert.equal(quiet.type,'quiet');
-  assert.deepEqual(quiet.tools.map(t=>t.function.name),['hemini_archive']);
-  assert.equal(quiet.tool_choice,'required');
+  assert.equal(quiet.stream,false);
+  assert(calls.every(d=>!d.tools?.length && !d.functions?.length &&
+    d.messages.every(m=>m.role!=='tool'&&!m.tool_calls?.length)), '普通对话和归档都不附加工具或模拟工具历史');
   assert(!summaryText.includes('<length_target>'));
   assert(summaryText.includes('水'.repeat(8000))&&summaryText.includes('山'.repeat(8000)));
   assert(!summaryText.includes('一叶小舟驶来。'));

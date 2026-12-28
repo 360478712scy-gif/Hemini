@@ -31,7 +31,7 @@ const HeminiLayers = (() => {
         rows.some(({msg:m}) => !['user','assistant','system'].includes(m.role) ||
           typeof m.content!=='string' || Object.keys(m).some(k=>k!=='role' && k!=='content'))) return;
     const scope = heminiStamp(JSON.stringify([data.chat_completion_source,data.custom_url,data.model,data.custom_prompt_post_processing,
-      data.use_sysprompt,cfg.worldDelta,cfg.pluginSplit,cfg.stableCache,cfg.toolSession,cfg.world,cfg.depth,cfg.prefix]));
+      data.use_sysprompt,cfg.worldDelta,cfg.pluginSplit,cfg.stableCache,cfg.world,cfg.depth,cfg.prefix]));
     const prior = prev?.layers?.scope===scope ? prev.layers : null;
     const next = {scope};
     const counts = {same:0, added:0, changed:0, removed:0};
@@ -123,8 +123,7 @@ const HeminiLayers = (() => {
       }
       snap.layers = next;
       if (!cfg.stableCache || !snap.provider || data.messages.length>2048) return;
-      const mode = heminiStamp(JSON.stringify([snap.provider,data.tools,data.tool_choice,data.reasoning_effort,
-        !!snap.toolHistory,!!snap.toolForm,!!snap.toolContext,!!report.channel?.session]));
+      const mode = heminiStamp(JSON.stringify([snap.provider,data.tools,data.tool_choice,data.reasoning_effort]));
       const previous = prior?.mode===mode ? prior.signatures : null;
       const signatures = [];
       let common = 0, size = 0;

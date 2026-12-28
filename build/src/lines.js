@@ -1,12 +1,5 @@
 // 同一连接只换模型。地址、代理或密钥需要变动时，交给酒馆的「API 连接」核对。
 const heminiLines = (() => {
-  // 仅对酒馆原生 OpenRouter 接口有效。pinProvider 只接收待发副本，不碰连接设置。
-  function pinProvider(payload) {
-    const names = payload?.provider;
-    if (payload?.chat_completion_source !== 'openrouter' || !Array.isArray(names) || names.length !== 1 ||
-        typeof names[0] !== 'string' || !names[0].trim()) return payload;
-    return { ...payload, allow_fallbacks: false, use_fallback: false };
-  }
   const T = CARE_TEXT.line, { st, box, keep, text, say } = heminiCare;
   const cm = () => st()?.extensionSettings?.connectionManager;
   const list = () => {
@@ -113,5 +106,5 @@ const heminiLines = (() => {
       if (!runtimeDisposed) after?.();
     }, heminiPick.tint());
   }
-  return { status, menu, use, list, pinProvider, get busy() { return busy; } };
+  return { status, menu, use, list, get busy() { return busy; } };
 })();

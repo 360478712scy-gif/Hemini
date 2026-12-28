@@ -28,6 +28,12 @@ const useHelper = !!process.env.HEMINI_HELPER;
 settings.extension_settings.preset_allowed_regex = { openai: ['Hemini-Test'] };
 if (useHelper) settings.extension_settings.tavern_helper = { render: { enabled:true, allow_streaming:true }, script: { enabled: { presets: ['Hemini-Test'] },
   popuped: { presets: ['Hemini-Test'] } } };
+if (useHelper && process.env.HEMINI_DIRECT_TEST==='addon' && process.env.HEMINI_TEST_ADDON) {
+  const ts=settings.extension_settings.tavern_helper.script;
+  ts.scripts=[read(process.env.HEMINI_TEST_ADDON)]; ts.popuped.global=true; ts.enabled.global=true;
+}
+if (useHelper && process.env.HEMINI_DIRECT_TEST==='folds' && process.env.HEMINI_FOLD_NATIVE)
+  settings.extension_settings.tavern_helper.render.allow_streaming=false;
 if (process.env.HEMINI_CARD_TEST) {
   assert(useHelper, '状态栏回归测试需要安装酒馆助手');
   Object.assign(settings.extension_settings.tavern_helper.render, { allow_streaming:false, depth:0 });
@@ -108,6 +114,7 @@ try {
     const key = 'hemini-update-meta-v1';
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ lastCheckAt: Date.now() }));
   });
+  if (!process.env.HEMINI_TEST_TRANSITION) await page.addInitScript(()=>localStorage.setItem('hemini-addon-transition-v1','seen'));
   await page.addInitScript(vectorTest => {
     for (let v = 1; v <= 5; v++) localStorage.setItem('hemini-guide-seen-v' + v, '1');
     for (const k of ['bar-v1', 'shop-v1']) localStorage.setItem('hemini-guide-' + k, '1');
@@ -120,6 +127,9 @@ try {
     await page.setViewportSize({width:1470,height:923});
     await page.addInitScript(()=>localStorage.setItem('hemini-panel-theme-v3','light'));
   }
+  if (panelTest === 'direct') await page.addInitScript(() => {
+    localStorage.setItem('hemini-protocol-cfg-v1', JSON.stringify({ toolBody:true, lightRoute:true, toolSession:true, clean:'light', apologyRetry:false }));
+  });
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   // 首次启动酒馆会在临时目录编译前端。给冷启动单独的时间，后续交互仍限 12 秒。
   await page.waitForFunction(() => window.SillyTavern?.getContext?.()?.characters?.length > 0 && document.querySelector('#loader')?.offsetParent == null, null, {timeout:60000});
@@ -166,17 +176,20 @@ try {
     if (inside?.background) {
       assert(inside.retryAttempt>=1 && inside.retryAttempt<=5 && calls.length===before+1+inside.retryAttempt);
       const expected={...calls[before],type:''};
-      // PG 空正文补发会把必选工具收窄到原请求已有的正文工具，只允许这一处差异。
-      if (process.env.HEMINI_COMPAT_TEST==='thought-only' && expected.tool_choice==='required' && inside.retryAttempt===1)
-        expected.tool_choice={type:'function',function:{name:'hemini_reply'}};
       assert(calls.slice(before+1).every(d=>JSON.stringify({...d,type:''})===JSON.stringify(expected)),'每次重试的内容应与首次相同');
     } else assert.equal(calls.length, before + 1, '本轮没有恰好发出一次请求 ' + JSON.stringify([type, state]));
     await page.waitForTimeout(220);
     if (!process.env.HEMINI_SWITCH_TEST) return (await inspect()).records[0];
   }
   // @host-scenarios
-  const test = process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST || process.env.HEMINI_COMPAT_TEST ? null : await generate('敲敲木窗。');
-  if (process.env.HEMINI_IMPORT_TEST) {
+  const extra = process.env.HEMINI_DIRECT_TEST;
+  const test = extra || process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST || process.env.HEMINI_COMPAT_TEST ? null : await generate('敲敲木窗。');
+  if (extra) {
+    const load = { addon: () => import('./addon-host.mjs'), folds: () => import('./fold-host.mjs'), words: () => import('./word-host.mjs'), layers: () => import('./layers-host.mjs'),
+      state: () => import('./state-host.mjs'), cross: () => import('./state-host.mjs') };
+    const run = (await load[extra]())[{addon:'testAddon',folds:'testFolds',words:'testWords',layers:'testLayers',state:'testState',cross:'testCross'}[extra]];
+    await run({page,calls,errors,inspect,generate,respond(text,swipe=null){reply=text;candidate=swipe;}});
+  } else if (process.env.HEMINI_IMPORT_TEST) {
     assert(useHelper,'同名导入测试需要酒馆助手');
     const { testSameName }=await import('./same-name-host.mjs');
     await testSameName({page,data,preset,calls,errors});
@@ -210,6 +223,44 @@ try {
   } else if (process.env.HEMINI_ARCHIVE_TEST) {
     const { testArchiveService } = await import('./archive-service-host.mjs');
     await testArchiveService({page,errors});
+  } else if (panelTest === 'direct') {
+    const panel = panelSteps(page);
+    const config = (await inspect()).config;
+    assert.equal(config.clean, 'light');
+    for (const k of ['toolBody','lightRoute','toolSession']) assert(!(k in config));
+    const check = async (record, stream) => {
+      const packet = calls.at(-1);
+      assert.equal(packet.stream,stream);
+      assert.equal(record.channel.path,'direct');
+      assert(record.result.bodyPresent && record.result.rendered);
+      assert(!packet.tools?.length && !packet.tool_choice && !packet.functions?.length && !packet.function_call);
+      assert(!packet.messages.some(m=>m.role==='tool' || m.tool_calls || m.tool_call_id));
+      const chat = await page.evaluate(() => {
+        const chat = window.SillyTavern.getContext().chat;
+        return { text:chat.at(-1).mes, panels:chat.filter(m=>m.extra?.tool_invocations?.length).length };
+      });
+      assert.deepEqual(chat,{text:reply,panels:0});
+      console.log('直发',stream?'流式':'非流式',calls.length,'保存正文相同，工具卡',chat.panels);
+    };
+    await check(test,false);
+    reply = '茶盏落到桌上，窗外起了风。';
+    await check(await generate('推开木窗。',true),true);
+    assert.equal(calls.length,2);
+    await page.evaluate(async () => { const r=window.__heminiPanelRuntime; await Promise.all([r.open(),r.open()]); });
+    await page.locator(panel.HOST+' #hm-list .item[data-at]').first().waitFor();
+    assert.equal(await page.locator(panel.HOST).count(),1);
+    await panel.room('engine');
+    for(const key of ['toolBody','lightRoute','routeRefresh']) assert.equal(await panel.row(key).count(),0);
+    await panel.flip('protocol|flag|retrieval');
+    assert.equal((await inspect()).config.retrieval,false);
+    await panel.flip('protocol|flag|retrieval');
+    assert.equal((await inspect()).config.retrieval,true);
+    await panel.close();
+    await panel.open('engine');
+    await panel.close();
+    assert.equal(calls.length,2);
+    assert.deepEqual(errors,[]);
+    console.log('直出面板通过',mobile?'手机':'桌面','旧配置、重复打开、开关、关闭再打开。');
   } else if (panelTest === 'look') {
     const { testAppearance } = await import('./appearance-host.mjs');
     await testAppearance({page,calls,errors});
@@ -223,8 +274,6 @@ try {
   assert(test?.trusted && test.result.bodyPresent);
   assert(test.result.rendered && test.result.classification === 'missing_optional');
   const cardSource = '门边有一束干花。';
-  // 1.2.0 起工具正文默认开着，各段资料会并进一条工具消息；这一组查的是逐条消息，所以先关掉
-  await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: false }));
   await page.evaluate(source => {
     const ctx = window.SillyTavern.getContext();
     ctx.eventSource.once(ctx.eventTypes.GENERATE_AFTER_DATA, data => {
@@ -326,25 +375,16 @@ try {
     await panel.choose('clean', 'protocol|clean|' + clean);
     assert.equal((await inspect()).config.clean, clean);
   }
-  // 酒馆自己的函数调用开关不影响这两项，也不应被面板改写。
+  // Hemini 不接管酒馆自己的函数调用开关。
   await page.evaluate(() => {
-    window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: true, lightRoute: true });
     const box = document.querySelector('#openai_function_calling');
     box.checked = false;
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
-  await panel.room('engine'); await panel.look('toolBody');
+  await panel.room('engine');
   const callsBeforeSetting = calls.length;
-  assert.equal(await panel.inCard('protocol|enableCalling').count(), 0);
-  assert.doesNotMatch(await panel.card.innerText(), /未启用函数调用/);
-  for (const k of ['toolForms', 'toolSession', 'toolCoexist', 'toolContext', 'toolHistory', 'toolDirectives', 'forwardEffort'])
+  for (const k of ['toolBody','lightRoute','routeRefresh','toolForms','toolSession','toolCoexist','toolContext','toolHistory','toolDirectives','forwardEffort'])
     assert.equal(await panel.row(k).count(), 0);
-  await panel.flip('protocol|flag|lightRoute'); assert(!(await inspect()).config.lightRoute);
-  await panel.look('routeRefresh'); assert(await panel.inCard('protocol|routeLayout|next').isDisabled());
-  await panel.flip('protocol|flag|lightRoute'); assert((await inspect()).config.lightRoute);
-  await panel.flip('protocol|flag|toolBody'); assert(!(await inspect()).config.toolBody);
-  assert(await panel.inList('protocol|flag|lightRoute').isDisabled());
-  await panel.flip('protocol|flag|toolBody'); assert((await inspect()).config.toolBody);
   assert(!await page.evaluate(() => document.querySelector('#openai_function_calling').checked), '酒馆开关应维持关闭');
   assert.equal(calls.length, callsBeforeSetting);
   await panel.flip('protocol|flag|retrieval'); assert(!(await inspect()).config.retrieval);
@@ -358,10 +398,7 @@ try {
   assert.equal(await panel.on('r18bdsm'), false);
   await shot('06b-写作-500'); await bottom(panel.HOST + ' #hm-list');
   await view(390, 844); await checkPages('手机');
-  await panel.find('工具调用'); await shot('17-搜索-手机');
-  await panel.find('工具调用', 'toolBody');
-  assert.notEqual(await panel.row('toolBody').getAttribute('data-at'), null);
-  await page.evaluate(() => window.__heminiPanelRuntime.getProtocol().setConfig({ toolBody: false }));  // 后面的归档、旧卷查的是逐条消息
+  await panel.find('温度'); await shot('17-搜索-手机');
   await panel.find('温度'); await page.locator(panel.HOST + ' input[data-find]').press('Enter'); await page.waitForTimeout(400);
   assert.notEqual(await panel.row('temp').getAttribute('data-at'), null);
   await panel.look('temp'); assert(await panel.card.locator('[data-param="temperature"]').isVisible()); await shot('07-说明-手机');

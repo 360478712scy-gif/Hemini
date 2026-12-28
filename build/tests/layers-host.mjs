@@ -52,13 +52,12 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   await generate('抬头。');
   const recovered=calls.at(-1).messages.find(m=>m.role==='assistant' && m.content?.includes('檐下亮起灯。'));
   assert(recovered && (!recovered.content.includes('<think>') || recovered.content.includes('</think>')));
-  assert.equal((await view()).fold,1);
-  const fold=page.locator('#chat .mes.last_mes [data-hm-original]');
-  await fold.locator('summary').click();
-  await page.waitForFunction(()=>document.querySelector('#chat .mes.last_mes [data-hm-original]')?.textContent.includes('不确定边界'));
-  assert.equal((await view()).raw,uncertain);
+  const tail=await view();
+  assert.equal(tail.raw,uncertain);
   assert.equal(calls.length,before+1);
-  await fold.locator('summary').click();
+  assert((await page.locator('#chat .mes.last_mes .mes_text').innerText()).includes('不确定边界的下一段。'),
+    '缺失思考结尾仍显示下一段 '+JSON.stringify(tail));
+  console.log('未闭合的单行标记没有吞掉下一段，原消息逐字保留。');
   respond('车停了。\n<options>\n<option>看看窗外。</option>\n<option>开门。</option>\n<option>等一等。</option>');
   await generate('继续。',true);
   assert.equal((await view()).raw.includes('</options>'),false);
@@ -68,7 +67,7 @@ export async function testLayers({page, calls, inspect, generate, respond, error
     const buttons=root.locator('.opt');
     await buttons.first().waitFor({timeout:3000});
     assert.equal(await buttons.count(),3);
-    await root.locator('[data-mode=replace]').click({timeout:2000});
+    await root.locator('[data-mode=fill]').click({timeout:2000});
     await buttons.first().click({timeout:2000});
     const box=page.locator('#send_textarea');
     assert.equal(await box.inputValue(),'看看窗外。');
@@ -81,7 +80,7 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   assert.equal((await view()).raw.includes('</options>'),false);
   await clickRestored();
   assert.equal(errors.length,0);
-  console.log('显示修复实机通过，覆盖流式、缺失标签、原文折叠、选项、重载、开关和原消息保护。');
+  console.log('显示修复实机通过，覆盖流式、缺失标签、原文保留、选项、重载、开关和原消息保护。');
   // 在临时页面挂一条纯文本卡片正则，核对先修显示副本、再交还卡片的实际顺序。
   const scoped=await page.evaluate(async()=>{
     const c=SillyTavern.getContext(),st=await import('/script.js');
@@ -104,9 +103,11 @@ export async function testLayers({page, calls, inspect, generate, respond, error
         rendered.indexOf('雨停了。')<rendered.indexOf('【排版结束】') && rendered.indexOf('【排版结束】')<rendered.indexOf('往前走');
       rule.disabled=true;
       const disabled=run()===source, intact=msg.mes===source && c.streamingProcessor===sp;
-      msg.mes='<think>占位'+'\n'.repeat(85000);
+      const lines='\n'.repeat(85000), raw='<think>占位'+lines;
+      msg.mes=raw;
       const start=performance.now();
-      const blank=run()===msg.mes,elapsed=performance.now()-start;
+      const formatted=run(),elapsed=performance.now()-start;
+      const blank=formatted==='<think>占位</think>'+lines && msg.mes===raw;
       return {blank,elapsed,untrusted,wrapped:wrapped.includes('<now_plot>') && wrapped.includes('</now_plot>\n<action>'),
         ordered,disabled,intact};
     } finally {
@@ -127,7 +128,7 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   await shot('资料与前缀','stableCache');
   await panel.close();
   await page.evaluate(async()=>{
-    const c=SillyTavern.getContext(),p=window.__heminiPanelRuntime.getProtocol();
+    const c=SillyTavern.getContext();
     Object.assign(c.chatCompletionSettings,{chat_completion_source:'custom',custom_model:'pg-gemini-4-neon',
       custom_url:'http://127.0.0.1:1',custom_prompt_post_processing:'',openai_max_tokens:65535,openai_max_context:2000000});
     const wi=await import('/scripts/world-info.js'), st=await import('/script.js');
@@ -144,13 +145,12 @@ export async function testLayers({page, calls, inspect, generate, respond, error
     const m=c.chat[0];c.chat.splice(1);m.mes='桥边的早晨。';m.swipes=[m.mes];m.swipe_id=0;
     if(m.swipe_info)m.swipe_info=m.swipe_info.slice(0,1);
     await c.saveChat();
-    p.setConfig({toolSession:true,toolBody:true});
   });
   respond('伞面响了一声。');
   const first=await generate('去喵喵桥。',true);
   const audit=r=>JSON.stringify([r?.trusted,r?.notes,r?.channel,r?.worldDelta,r?.prefixMatch,r?.pluginRows,
     r?.layout?.map(l=>[l.source,l.chars]).filter(([n])=>!n.startsWith('hemini_')&&!n.startsWith('craft_'))]);
-  assert(first?.channel?.session,audit(first));
+  assert.equal(first?.channel?.path,'direct',audit(first));
   assert.equal(first.worldDelta?.initial,1,audit(first));
   assert.equal(first.pluginRows,2,audit(first));
   const firstBody=calls.at(-1).messages;
@@ -170,16 +170,21 @@ export async function testLayers({page, calls, inspect, generate, respond, error
   const secondBody=calls.at(-1).messages;
   assert(!JSON.stringify(secondBody).includes('檐铃旧注'));
   assert(secondBody.some(m=>m.content==='雨声未歇\n檐铃新注'));
-  const firstEnd=firstBody.findIndex(m=>m.tool_call_id==='hm_sync_1');
-  assert(firstEnd>0 && second.prefixMatch.common>=firstEnd+1);
+  // 原生对话前缀应包括第一轮玩家发言；下一条起，第二轮已有上一次真实回复。
+  const firstEnd=firstBody.findIndex(m=>m.role==='user' && m.content?.includes('去喵喵桥。'));
+  assert(firstEnd>0 && second.prefixMatch.common>=firstEnd+1,audit(second));
   assert.deepEqual(secondBody.slice(0,firstEnd+1),firstBody.slice(0,firstEnd+1));
+  assert(secondBody.some(m=>m.role==='assistant' && m.content?.includes('伞面响了一声。')));
   await page.evaluate(async()=>{
     const wi=await import('/scripts/world-info.js');
     wi.selected_world_info.splice(wi.selected_world_info.indexOf('LayersFixture'),1);
   });
+  respond('沿河走。');
   const third=await generate('去码头。',true);
   assert.equal(third.worldDelta?.removed,2,audit(third));
   assert(!/檐铃|雨声未歇|东街常驻/.test(JSON.stringify(calls.at(-1).messages)));
+  assert(calls.every(d=>!d.tools?.length && !d.functions?.length &&
+    d.messages.every(m=>m.role!=='tool' && !m.tool_calls?.length)), '原生对话不添加工具或模拟工具历史');
   assert(!errors.length);
-  console.log('实机资料检查通过，世界书刷新、撤下、2 类插件、分层对话连续发包，第二轮相同前缀',second.prefixMatch.common,'条。');
+  console.log('实机资料检查通过，世界书刷新、撤下、2 类插件、原生对话连续发包，第二轮相同前缀',second.prefixMatch.common,'条。');
 }

@@ -5,12 +5,12 @@ import { testArchiveRecovery } from './archive-recovery.mjs';
 import { sampleCases } from './recovery-cases.mjs';
 import { testRetry } from './retry.mjs';
 import { testStream } from './stream.mjs';
-import { checkRequestBaseline, checkLayeredRequests } from './request-baseline.mjs';
+import { checkRequestBaseline, checkDirectRequests } from './request-baseline.mjs';
 import vm from 'node:vm';
 import { performance } from 'node:perf_hooks';
 import { render } from './pipeline.mjs';
 
-export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset, check, extPrompts }) {
+export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset, version, check, extPrompts }) {
   const copy = structuredClone, sig = JSON.stringify;
   const events = 'GENERATION_STARTED GENERATION_AFTER_COMMANDS WORLDINFO_ENTRIES_LOADED WORLD_INFO_ACTIVATED CHAT_COMPLETION_PROMPT_READY GENERATE_AFTER_DATA CHAT_COMPLETION_SETTINGS_READY STREAM_TOKEN_RECEIVED MESSAGE_RECEIVED CHARACTER_MESSAGE_RENDERED GENERATION_STOPPED GENERATION_ENDED TOOL_CALLS_PERFORMED CHAT_CHANGED OAI_PRESET_CHANGED_AFTER MESSAGE_SWIPED MESSAGE_EDITED MESSAGE_UPDATED MESSAGE_SWIPE_DELETED MESSAGE_DELETED'.split(' ');
   events.push('MAIN_API_CHANGED', 'APP_READY');
@@ -50,25 +50,11 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   let semantic, repair;
   // 仅在测试沙箱里引出检索实例。正式脚本不公开连接和密钥。
   const observeModel = model => { semantic = model; };
-  // 原协议断言校验消息清理、归属、字数和旧版 PG 历史。用旧调用方的参数单独测这套接口。
-  // 新分层用独立实例，直接经过完整的主生成入口，分别核对带包装和不带包装的实际报文。
-  function legacyTransport(body) {
-    if (!body) return;
-    const configure = body.configure;
-    body.configure = (ctx, data, turn, draft, config, ...rest) => {
-      const { requireBody, ...legacy } = config;
-      return configure(ctx, data, turn, draft, legacy, ...rest);
-    };
-  }
   panelCode = panelCode.replace('const semantic = createSemanticSearch();', '$& observeModel(semantic);');
   panelCode = panelCode.replace('return { repair, boundaries, install, tidy, view,', 'observeRepair(repair); $&');
   const observeRepair = fn => { repair = fn; };
-  const startup = (legacy = false) => {
-    // 旧宿主只有安装了发包包装才补认重建请求。保留原绑定器和旧接口，用独立实例测这条旧契约。
-    const code = legacy ? panelCode
-      .replace('observeModel(semantic);', '$& legacyTransport(HeminiToolBody);')
-      .replace('const main=ticket &&', 'const main=heminiWire.ready && ticket &&') : panelCode;
-    vm.runInNewContext(code, { ...win, legacyTransport, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
+  const startup = () => {
+    vm.runInNewContext(panelCode, { ...win, observeModel, observeRepair, console, URL, TextEncoder, Uint8Array, Uint32Array, DataView, performance, Promise, Date:TestClock });
     return win.__heminiPanelRuntime;
   };
   const fetchBefore = win.fetch;
@@ -79,7 +65,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     return addStyle.call(head, node);
   };
   const styles = () => [...mountedStyles].filter(node => node.parentNode === head).length;
-  let rt = startup(true), api = rt.getProtocol(), se = rt.getSummaryEngine();
+  let rt = startup(), api = rt.getProtocol(), se = rt.getSummaryEngine();
   fire('APP_READY'); fire('CHAT_CHANGED');
   check(styles() === 1, '原生思考只挂一份局部显示规则');
   ctx.mainApi = 'textgenerationwebui'; fire('MAIN_API_CHANGED');
@@ -92,39 +78,23 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   api.setConfig({ mode: 'off' });
   check(styles() === 1, '原生模式不改变本地显示偏好');
   api.setConfig({ mode: 'full' });
-  const linkedTools = ['toolForms','toolContext','toolHistory','toolSession','toolCoexist','toolDirectives','forwardEffort'];
-  const linked = enabled => api.getConfig().toolBody === enabled && linkedTools.every(k => api.getConfig()[k] === enabled);
-  // 手动排版只属于当前聊天，在已命名的聊天切换后仍能恢复。
-  if (preset.function_calling) {
-    const oldCalling = oai.function_calling, before = JSON.stringify(ctx.chat);
-    oai.function_calling = false;
-    const layout = () => api.snapshot(true).routeLayout;
-    const change = (what='next') => api.action('routeLayout',what);
-    const select = id => { ctx.chatId=id; fire('CHAT_CHANGED'); };
-    check(layout()===0 && linked(true) && api.getConfig().lightRoute, '工具与防路由默认开启，手动排版仍从零开始');
-    change();
-    check(layout()===1 && oai.function_calling===false, '手动刷新不依赖或修改酒馆函数开关');
-    select('other-chat');
-    check(layout()===0,'换聊天不继承排版');
-    change(); change();
-    select('local');
-    check(layout()===1,'切回原聊天保留排版');
-    api.setConfig({toolBody:false}); change();
-    check(layout()===1 && linked(false) && api.getConfig().lightRoute,'工具关闭时保留防路由偏好，暂停手动刷新');
-    api.setConfig({toolBody:true,lightRoute:false}); change();
-    check(layout()===1 && linked(true),'防路由关闭时不改变本地排版');
-    api.setConfig({lightRoute:true});
-    for (let i=0;i<7;i++) change();
-    check(layout()===1,'七种排版循环，默认样式另行恢复');
-    change('restore');
-    check(layout()===0,'恢复默认清除本聊天选择');
-    select('other-chat');
-    check(layout()===2,'恢复默认不影响其他聊天');
-    api.setConfig({toolBody:false,lightRoute:false}); change('restore');
-    check(layout()===0,'关闭两个开关仍可恢复默认排版');
-    api.action('defaults'); select('local');
-    check(JSON.stringify(ctx.chat)===before && !saves && !rawCalls,'不改消息、不主动生成');
-    oai.function_calling=oldCalling;
+  const removedKeys = ['toolBody','lightRoute','toolForms','toolContext','toolHistory','toolSession','toolCoexist','toolDirectives','forwardEffort'];
+  const oldPreferences = Object.fromEntries(removedKeys.map(k=>[k,true]));
+  const noOldOptions = cfg => removedKeys.every(k=>!Object.hasOwn(cfg,k));
+  {
+    const before = sig(ctx.chat), original = sig(api.getConfig());
+    check(noOldOptions(api.getConfig()) && !Object.hasOwn(api.snapshot(true),'routeLayout'),'普通配置和聊天快照中没有正文工具和防路由');
+    for (const enabled of [true,false]) {
+      oai.function_calling = enabled;
+      api.setConfig(oldPreferences);
+      api.action('flag','toolBody');
+      api.action('flag','lightRoute');
+      api.action('routeLayout','next');
+      check(sig(api.getConfig())===original && oai.function_calling===enabled &&
+        ![...storage.keys()].some(k=>k.startsWith('hemini-route-v1-')), '旧方案和旧按钮不再生效，保留酒馆函数开关 '+enabled);
+    }
+    check(sig(ctx.chat)===before && !saves && !rawCalls,'旧设置不改消息、不主动生成');
+    oai.function_calling = preset.function_calling;
   }
   const state = () => api.snapshot(), latest = () => state().records[0];
   const prompt = id => oai.prompts.find(p => p.identifier === id);
@@ -213,6 +183,19 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   check(r0.messages[3].content === '旧正文<UpdateVariable>变更</UpdateVariable><StatusPlaceHolderImpl/><summary>旧摘要</summary>' &&
     r0.messages[4].content === old && r0.messages[5].content.includes('保留') && latest().cleaned === 1, '标准清理，保留用户、最近时间与未知变量');
   check(p0.chat[3].content === old && sig(ctx.chat) === saved && p0.before !== r0.messages && r0.messages[4] === p0.before[4], '仅按需复制被修改的历史消息');
+  // 心声物理隔离：最新一楼历史含 <mind>/<mind_veil>/<mind_log> 时，默认开启 mindShield 会从发送副本剥离，保留原聊天记录、时间栏和选项；关闭后保持最新楼原文。
+  {
+    const latestWithMind = '最新正文' + clock + '<mind>林知夏｜别让他发现</mind><mind_veil>林知夏｜钥匙藏在抽屉里</mind_veil><mind_log>林知夏：心照不宣</mind_log><options>保留</options>';
+    const mindRows = () => { const rows = def(); rows[5].content = latestWithMind; return rows; };
+    const pMind = prepare(mindRows()), mOut = pMind.send();
+    check(mOut.messages[5].content === '最新正文' + clock + '<options>保留</options>' &&
+      pMind.chat[5].content === latestWithMind && sig(ctx.chat) === saved,
+      '心声物理隔离默认开启时，发包前剥离最新历史楼心声块且保留时间栏、选项与原聊天');
+    api.setConfig({ mindShield: false });
+    const mOff = run(mindRows());
+    check(mOff.messages[5].content === latestWithMind, '关闭心声物理隔离后，保留最新历史楼心声原文');
+    api.setConfig({ mindShield: true });
+  }
   api.setConfig({ clean: 'off' }); const noClean = prepare(oldRows());
   check(noClean.send().messages === noClean.before, '关闭清理后原数组直通');
   api.setConfig({ clean: 'light' }); const light = run(oldRows()).messages[3].content;
@@ -860,7 +843,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const sequence = () => [builtin('main'), builtin('craft_character_stance_speech'), src('charDescription', '门前有棵槐树。'),
     src('newMainChat', '对话开始'), history(1, '第一句。'), history(2, '第二句。', 'user'),
     history(3, '第三句。'), history(4, '第四句。', 'user'), ...fixed.map(builtin), builtin('hemini_dynamic_guard')];
-  if (preset.function_calling) {
+  {
     const saved = Object.getOwnPropertyDescriptors(oai), canCall = ctx.canPerformToolCalls;
     const opts = { params: { ...pg, model: 'market/anko/gemini-4-helium' } };
     const cloned = (options = {}) => {
@@ -882,20 +865,21 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         ['makersuite','gemini-40',false],['makersuite','gemini-3.5-flash',false],
         ['custom','gemini-4-neon',false],['vertexai','gemini-4-neon',false]
       ]) {
-        for (const toolBody of [true,false]) {
-          reset(); oai.chat_completion_source = source; api.setConfig({toolBody});
+        for (const enabled of [true,false]) {
+          reset(); oai.chat_completion_source = source; oai.function_calling=enabled;
           const prior = oai.show_thoughts;
           const req = prepare(def(), { params:{chat_completion_source:source,model,include_reasoning:false,reasoning_effort:'low'} });
           req.send();
-          check(req.data.include_reasoning===expected && oai.show_thoughts===prior && req.data.reasoning_effort==='low',
-            '逐次处理 Gemini 4 的推理返回参数，保留强度与酒馆显示设置 · '+source+'/'+model+'/'+toolBody);
+          check(req.data.include_reasoning===expected && oai.show_thoughts===prior && req.data.reasoning_effort==='low' &&
+            !req.data.tools && !req.data.tool_choice && oai.function_calling===enabled,
+            '逐次处理 Gemini 4 的推理返回参数，保留强度与酒馆显示设置 · '+source+'/'+model+'/'+enabled);
         }
       }
       for (const source of ['custom','openai','makersuite','claude']) {
         reset(); oai.chat_completion_source = source; oai.function_calling = false;
         const req = cloned({params:{...opts.params,chat_completion_source:source}});
-        req.send();
-        check(latest()?.trusted && oai.function_calling === false, '关闭宿主函数调用仍可绑定完整复制的主请求 · '+source);
+        untouched(req, '酒馆函数调用关闭 · '+source);
+        check(oai.function_calling===false, '处理副本不改动酒馆函数开关 · '+source);
       }
       reset(); const changedSource = cloned({params:{...opts.params,chat_completion_source:'openai'}});
       oai.chat_completion_source = 'openai';
@@ -903,13 +887,11 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       Object.assign(oai, {chat_completion_source:'custom',function_calling:true});
       for (const type of ['normal','swipe','regenerate']) {
         reset();
-        const control = run(oldRows().map((r,i) => i === 4 ? {...r,name:'test_user'} : r), {...opts,type});
-        reset();
         const req = cloned({type}), repeated = copy(req.data);
-        check(sig(req.send().messages) === sig(control.messages) && latest()?.trusted && req.chat[3].content === old,
-          '唯一自定义主请求完整复制后恢复来源、保留原件 · ' + type);
+        untouched(req, type);
         fire('CHAT_COMPLETION_SETTINGS_READY', repeated);
-        check(state().records.length === 1 && repeated.messages[3].content === old, '相同消息只认领一次 · ' + type);
+        check(!latest() && repeated.messages[3].content===old && req.chat[3].content===old,
+          '不接管第三方复制的消息，不改动原件 · '+type);
       }
       for (const [name, mutate] of Object.entries({
         content: r => { r.data.messages[4].content += ' '; },
@@ -926,7 +908,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         wrongType: r => { r.data.type = 'swipe'; },
         quiet: r => { r.data.type = 'quiet'; },
         schema: r => { r.data.json_schema = {name:'mvu_json_patch'}; },
-        conflictingTool: r => { r.data.tools = [{type:'function',function:{name:'hemini_reply'}}]; },
+        pluginTool: r => { r.data.tools = [{type:'function',function:{name:'weather'}}]; },
         variableTool: r => { r.data.tools = [{type:'function',function:{name:'mvu_VariableUpdate'}}]; },
         malformedTools: r => { r.data.tools = {}; },
         noTools: r => { r.data.tool_choice = 'none'; },
@@ -963,9 +945,38 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     }
   }
   const origSettings = sig(oai);
-  if (preset.function_calling) {
-    checkRequestBaseline({ctx,oai,preset,reset,run,ai,user,api,history,src,sequence,pg,check});
-    check(sig(oai)===origSettings,'对照结束后宿主设置不变');
+  checkRequestBaseline({ctx,oai,preset,reset,run,ai,user,api,history,src,sequence,pg,check});
+  check(sig(oai)===origSettings,'对照结束后宿主设置不变');
+  // 某些旧对话只有工具参数里还存着正文。只在请求副本中还原，不覆盖旧楼或第三方调用。
+  {
+    const name='hemini_reply', failure='Error: No tool with the name "hemini_reply" has been registered.';
+    const body='她收起纸条。<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable>';
+    const plugin={id:'plugin',type:'function',function:{name:'weather',arguments:'{}'}};
+    for (const mode of ['旧楼','旧候选','混合插件','已有回复','缺失记录','残缺参数','回执不匹配']) {
+      reset();
+      const invocation={id:'old',name,error:true,result:failure};
+      const extra=mode==='旧候选' ? {swipe_tool_calls:[{tool_invocations:[invocation]}]} :
+        mode==='缺失记录' ? {} : {tool_invocations:[invocation]};
+      ctx.chat=[user('请收好纸条。'),{...ai(''),is_system:true,extra},user('接着呢？')];
+      const args=mode==='残缺参数' ? '{"reply_text":"未完' : sig({reply_text:body});
+      const call={id:'old',type:'function',function:{name,arguments:args}};
+      const mixed=mode==='混合插件', existing=mode==='已有回复';
+      const rows=[history(1,ctx.chat[0].mes,'user'),
+        history(2,'','assistant',{tool_calls:mixed?[call,plugin]:[call]}),
+        history(3,failure,'tool',{tool_call_id:mode==='回执不匹配'?'other':'old'})];
+      if (mixed) rows.push(history(4,'晴','tool',{tool_call_id:plugin.id}));
+      if (existing) rows.push(history(4,'已有正文。'));
+      rows.push(history(5,ctx.chat.at(-1).mes,'user'));
+      const original=sig(ctx.chat), req=prepare(rows,{params:pg}), before=sig(req.chat);
+      const data=req.send(), expected=[req.chat[0]];
+      if (mixed) expected.push({...req.chat[1],tool_calls:[plugin]},req.chat[3]);
+      expected.push({role:'assistant',content:existing?'已有正文。':body},req.chat.at(-1));
+      const unchanged=['缺失记录','残缺参数','回执不匹配'].includes(mode);
+      check(sig(data.messages)===(unchanged ? before : sig(expected)) && !data.tools && !data.tool_choice,
+        '只从有对应失败记录的完整旧参数找回正文 · '+mode);
+      check(sig(ctx.chat)===original && sig(req.chat)===before,'不改原聊天和宿主消息 · '+mode);
+    }
+    reset();
   }
   for(const side of ['quiet','impersonate']) {
     reset(); api.setConfig({wordMin:2800,wordMax:3500});
@@ -1146,7 +1157,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         activate(pace);
         const slow=()=>sequence().map(r=>r.identifier==='hemini_pace_normal'?builtin(pace):r);
         const req=run(slow(),{params:{...pg,max_tokens:65535}});
-        check(text(req).includes('7,000～10,000 字') && text(req).includes('写满 7,000 字') &&
+        check(text(req).includes('7,000～10,000 字') && text(req).includes('稳步写足至 7,000～10,000 字区间') &&
           text(req).includes('在本轮篇幅范围内写透当前一拍') && !text(req).includes('低于 2000 字') &&
           prompt(pace).content===source,pace+' 和自选长篇使用同一字数下限，仅修改发包副本');
         prompt(pace).content=source+'自定义节奏';
@@ -1190,6 +1201,15 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     check(latest().prefixed === fixed.length && order.length === next.length &&
       order.every((m, i) => m === next[i]) && p.before.every((m, i) => m === old[i]) &&
       sig(oai) === origSettings, type + ' 前移仅改发送副本上的顺序，不增加、删减或改写任何原文');
+  }
+  {
+    reset(); api.setConfig({ prefix: true });
+    const withAntiCeo = sequence();
+    const dictionPos = withAntiCeo.findIndex(r => r.identifier === 'hemini_modern_diction');
+    withAntiCeo.splice(dictionPos + 1, 0, builtin('hemini_anti_ceo'));
+    const pCeo = prepare(withAntiCeo, { params: pg, type: 'normal' });
+    pCeo.send();
+    check(latest().prefixed === fixed.length + 1, '防霸总化开启时同样兼容固定规则前移');
   }
   for (const [label, options, config, edit] of [
     ['手动关闭', {}, { prefix: false }], ['兼容模式', {}, { mode: 'lite' }],
@@ -1441,29 +1461,18 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   const once = listenerCount(), oldAPI = api;
   api.start(); api.start();
   check(listenerCount() === once, '同一个运行实例重复启动也不会重复监听');
-  if (preset.function_calling) {
-    api.action('defaults');
-    check(linked(true) && api.getConfig().lightRoute, '恢复默认时统一打开工具与防路由');
-    api.setConfig(Object.fromEntries(linkedTools.map(k=>[k,false])));
-    check(linked(true), '旧方案的独立子开关无法关闭工具功能');
-    api.setConfig({ toolBody:false, lightRoute:false, hooks:false, deepWorld:false, memory:'all' });
-    check(linked(false), '关闭工具同时关闭所有工具子项');
-    const oldCfg = JSON.parse(storage.get('hemini-protocol-cfg-v1'));
-    check(linkedTools.every(k=>!Object.hasOwn(oldCfg,k)), '保存时只记录总开关和独立防路由偏好');
-    storage.set('hemini-protocol-cfg-v1', JSON.stringify({...oldCfg,toolForms:true,toolContext:true,forwardEffort:true}));
-  } else {
-    storage.set('hemini-protocol-cfg-v1', '{');
-    api.setConfig({ budget: 960 });
-    check(JSON.parse(storage.get('hemini-protocol-cfg-v1') || '{}').budget === 960, '重新保存设置可覆盖损坏的配置');
-    storage.set('hemini-protocol-cfg-v1', '{"toolBody":false,"toolForms":false,"toolContext":true,"toolDirectives":true,"forwardEffort":true}');
-    api.setConfig({ budget: 1024 });
-    const cfg = JSON.parse(storage.get('hemini-protocol-cfg-v1'));
-    check(cfg.toolBody === false && cfg.toolForms === false && cfg.toolContext === true && cfg.toolDirectives === true && cfg.forwardEffort === true && cfg.budget === 1024, '缺少工具模块时保留原有偏好');
-  }
+  storage.set('hemini-protocol-cfg-v1', '{');
+  api.setConfig({ budget: 960 });
+  check(JSON.parse(storage.get('hemini-protocol-cfg-v1') || '{}').budget===960, '重新保存设置可覆盖损坏的配置');
+  api.action('defaults');
+  check(noOldOptions(api.getConfig()),'恢复默认后不会恢复旧工具设置');
+  api.setConfig({ ...oldPreferences, hooks:false, deepWorld:false, memory:'all' });
+  const oldCfg = JSON.parse(storage.get('hemini-protocol-cfg-v1'));
+  check(noOldOptions(oldCfg),'保存新设置不写入废弃的工具选项');
+  storage.set('hemini-protocol-cfg-v1', sig({...oldCfg,...oldPreferences}));
   rt = startup(); api = rt.getProtocol();
-  if (preset.function_calling) check(linked(false) && !api.getConfig().lightRoute, '重新加载保留两个已关闭的开关，忽略旧子项');
-  if (preset.function_calling) check(!api.getConfig().toolSession && !api.getConfig().hooks &&
-    !api.getConfig().deepWorld && api.getConfig().memory==='all', '新默认不覆盖已保存的关闭和完整档');
+  check(noOldOptions(api.getConfig()) && !api.getConfig().hooks &&
+    !api.getConfig().deepWorld && api.getConfig().memory==='all', '重载旧设置忽略工具和防路由，不改变已有偏好');
   check(styles() === 1, '设置脚本热重载不会残留上一份样式');
   check(listenerCount() === once && win.fetch === fetchBefore && !oldAPI.offerContext([{}], packet([])), '热重载无重复监听、不接管 fetch、旧接口失效');
   run(); check(state().records.length === 1, '重新加载只生成一份记录');
@@ -1474,39 +1483,54 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
   check(styles() === 0, '用户选择显示后重新加载会沿用这一选择');
   rt.dispose('test');
   // 新入口从完整成品另起两个实例。测试只使用合成回包，绝不访问网络。
-  if (preset.function_calling) {
+  {
     storage.clear();
     rt = startup(); api = rt.getProtocol();
     try {
       check(!win.Response && !win.Function && win.fetch === fetchBefore, '无网络包装的测试宿主保持原入口');
-      await checkLayeredRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check });
+      await checkDirectRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check });
     } finally {
       rt.dispose('test');
     }
     storage.clear();
-    storage.set('hemini-protocol-cfg-v1', JSON.stringify({toolBody:true,lightRoute:false,...Object.fromEntries(linkedTools.map(k=>[k,false]))}));
-    const props = [[win,'Function'],[win,'Response'],[win,'Headers'],[win,'fetch'],[ctx,'canPerformToolCalls'],[oai,'function_calling'],
+    storage.set('hemini-protocol-cfg-v1', sig(oldPreferences));
+    const props = [[win,'Function'],[win,'Response'],[win,'Headers'],[win,'fetch'],[ctx,'canPerformToolCalls'],
+      [ctx,'ToolManager'],[ctx,'registerFunctionTool'],[ctx,'unregisterFunctionTool'],[oai,'function_calling'],
       [oai,'chat_completion_source'],[oai,'squash_system_messages']].map(([obj,key]) => [obj,key,Object.getOwnPropertyDescriptor(obj,key)]);
     try {
-      const sent = [];
+      const sent = [], replies = [];
       const endpoint = '/api/backends/chat-completions/generate';
       Object.assign(win, { Function, Response, Headers, fetch: async (url,init) => {
         if (url !== endpoint) throw Error('测试禁止外联');
         sent.push(JSON.parse(init.body));
-        // 单发断言使用真实的工具回执。仅返回普通文字的补发由 reply-guard 独立验证。
-        return Response.json({choices:[{index:0, message:{role:'assistant',content:null,tool_calls:[
-          {type:'function',id:'mock-reply',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:'模拟回包'})}}
-        ]},finish_reason:'tool_calls'}]});
+        const packet=sent.at(-1);
+        const payload=packet.tools?.length && packet.tool_choice!=='none'
+          ? {tool_calls:[{index:0,type:'function',id:'external',function:{name:'weather',arguments:'{"city":"上海"}'}}]}
+          : {content:'模拟回包'};
+        const finish_reason=payload.tool_calls ? 'tool_calls' : 'stop';
+        const reply={choices:[{index:0,[packet.stream?'delta':'message']:{role:'assistant',...payload},finish_reason}]};
+        const raw = packet.stream ? 'data: '+sig(reply)+'\n\ndata: [DONE]\n\n' : sig(reply);
+        replies.push(raw);
+        return new Response(raw,{headers:{'Content-Type':packet.stream?'text/event-stream':'application/json'}});
       }});
+      const registered = [{name:'weather'}], registryChanges = [];
+      ctx.ToolManager={tools:registered};
+      ctx.registerFunctionTool = t=>registryChanges.push(['register',t]);
+      ctx.unregisterFunctionTool = name=>registryChanges.push(['unregister',name]);
       Object.assign(oai, { function_calling:true, chat_completion_source:'custom', squash_system_messages:false });
       ctx.canPerformToolCalls = () => true;
       rt = startup(); api = rt.getProtocol();
-      check(linked(true) && !api.getConfig().lightRoute, '重载时工具总开关优先于旧子项，不覆盖独立防路由选择');
-      await checkLayeredRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check,
+      check(noOldOptions(api.getConfig()) && oai.function_calling, '旧的开启偏好失效，酒馆函数调用仍可用');
+      const firstRequest=run(def(),{params:{...pg,stream:false}});
+      check(!firstRequest.tools && !firstRequest.tool_choice && !sig(firstRequest).includes('hemini_reply'),
+        '读入旧版配置后首个请求不带正文工具');
+      await checkDirectRequests({ ctx, oai, reset, prepare, ai, user, api, history, src, pg, check,
         send: async data => {
           const count=sent.length;
-          await win.fetch(endpoint,{method:'POST',body:sig(data)});
-          check(sent.length===count+1,'每个分层请求只发出一次');
+          const result = await win.fetch(endpoint,{method:'POST',body:sig(data)});
+          const raw = await result.text();
+          check(sent.length===count+1,'每个请求只发出一次');
+          check(raw===replies[count], '保留普通回复与第三方工具完整回包 · '+(data.stream?'流式':'非流式'));
           return sent.at(-1);
         }
       });
@@ -1517,61 +1541,59 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         run(rows, { params:{ ...pg, stream:false, tools:[], ...params } });
         return latest();
       };
-      const layoutNote = r => r.notes.some(n => n.includes('请求开头的排版'));
-      const modeNote = r => r.lcp?.providerChanged && !layoutNote(r) && r.notes.some(n => n.includes('工具正文通道'));
-      check(request().channel.path === 'pending', '排版比较在分层对话中开始');
-      api.action('routeLayout','next');
-      const fresh = request();
-      check(fresh.lcp?.providerChanged && layoutNote(fresh), '手动刷新排版提示缓存变化');
-      const same = request();
-      check(same.lcp && !same.lcp.providerChanged && !layoutNote(same), '沿用同一排版不会误报');
-      api.setConfig({lightRoute:false});
-      check(layoutNote(request()) && api.snapshot(true).routeLayout===1, '关闭防路由后实际发包恢复默认排版，保留聊天选择');
-      api.setConfig({lightRoute:true});
-      check(layoutNote(request()) && api.snapshot(true).routeLayout===1, '重新开启防路由恢复此前排版');
-      const search = request({ enable_web_search:true });
-      check(search.channel.path === 'pending' && !modeNote(search), '联网开关不再让主生成退出工具正文');
-      const opening = prepare([builtin('main'),history(1,'前文','assistant')],{params:{...pg,stream:false,tools:[]}});
-      opening.send();
-      check(latest().channel.layered && latest().channel.path==='pending' && !layoutNote(latest()), '助手结尾的开场仍使用分层，不误报排版变化');
-      check(!modeNote(request()), '开场和下轮发言使用同一分层通道');
-      const weather = {type:'function',function:{name:'weather',parameters:{type:'object',properties:{}}}};
-      const withPlugin = () => request({tools:[weather]});
-      const plugin = withPlugin();
-      check(plugin.channel.shared && modeNote(plugin), '空工具列表切换到插件共用不误报排版变化');
-      api.action('routeLayout','next');
-      check(layoutNote(withPlugin()), '共用插件工具时也能识别分层排版变化');
-      api.action('routeLayout','next');
-      check(modeNote(request()), '插件共用切回分层对话只提示通道切换');
-      api.action('routeLayout','restore');
-      check(layoutNote(request()), '恢复默认排版仍能识别编号零');
-      api.action('routeLayout','next'); request();
-      const media = request({},true);
-      check(media.metrics.media === 1 && !media.lcp && !layoutNote(media), '图片附件跳过字节比较和排版诊断');
-      api.setConfig({toolBody:false});
-      check(request().channel.path==='direct' && api.snapshot(true).routeLayout===1, '工具总开关关闭后直发，保留手动排版');
+      request();
+      const same=request();
+      check(same.lcp && !same.lcp.providerChanged, '相同请求不误报缓存前缀变化');
+      const media=request({},true);
+      check(media.metrics.media===1 && !media.lcp, '图片附件跳过字节比较');
+      const weather={type:'function',function:{name:'weather',parameters:{type:'object',properties:{}}}};
       oai.function_calling = false;
       ctx.canPerformToolCalls = () => false;
       for (const source of ['custom','openai','makersuite','claude']) {
         reset(); oai.chat_completion_source = source;
         const req = prepare(def(),{params:{...pg,stream:false,model:'test-model',chat_completion_source:source}});
         req.data.messages = copy(req.data.messages);
+        const before = sig(req.data);
         req.send();
-        check(latest()?.trusted && latest().channel.path === 'pending' && !oai.function_calling,
-          '主对话复制后仍可准备工具，保留酒馆开关 · '+source);
+        check(sig(req.data)===before && !oai.function_calling, '主对话副本不注入工具，保留酒馆开关 · '+source);
       }
       oai.chat_completion_source = 'custom';
       for (const post of ['merge','semi','strict']) {
         reset();
         const req = prepare(def(),{params:{...pg,stream:false,tools:[weather],tool_choice:'auto',custom_prompt_post_processing:post}});
         req.data.messages = copy(req.data.messages);
+        const before = sig(req.data);
         req.send();
-        check(latest()?.trusted && latest().channel.shared && req.data.custom_prompt_post_processing===post &&
-          req.data.tools[0]===weather && req.data.tool_choice==='auto', '复制后共用插件工具，不改宿主原件 · '+post);
+        check(sig(req.data)===before && req.data.tools[0]===weather && req.data.tool_choice==='auto',
+          '保留插件工具及酒馆消息合并设置 · '+post);
       }
+      check(!registryChanges.length && ctx.ToolManager.tools===registered && sig(registered)===sig([{name:'weather'}]),
+        '不注册正文工具，不卸载或改写第三方工具');
     } finally {
       rt.dispose('test');
       for (const [obj,key,prior] of props) if (prior) Object.defineProperty(obj,key,prior); else delete obj[key];
+    }
+  }
+  // 老版本升级后，必须连同启动时消费升级回执的路径一起验证。
+  {
+    const manager = ctx.getPresetManager, name='Hemini-1.0.0', writes=[];
+    const current={...copy(preset),preset_settings_openai:name,function_calling:false};
+    const stored=copy(current);
+    ctx.chatCompletionSettings=current;
+    ctx.getPresetManager=()=>({getSelectedPresetName:()=>name,getCompletionPresetByName:()=>stored,
+      savePreset:async (_,data)=>writes.push(data.function_calling)});
+    storage.clear();
+    storage.set('hemini-protocol-cfg-v1', sig(oldPreferences));
+    storage.set('hemini-just-updated-v1',sig({from:'1.0.0',to:version,at:TestClock.now()}));
+    try {
+      rt=startup();
+      await new Promise(resolve=>setImmediate(resolve));
+      check(!storage.has('hemini-just-updated-v1') && current.function_calling===false &&
+        stored.function_calling===false && !writes.includes(true), '消费旧版升级回执时不替玩家打开原生函数调用');
+    } finally {
+      rt.dispose('test');
+      ctx.getPresetManager=manager;
+      ctx.chatCompletionSettings=oai;
     }
   }
   // 拒答自动重试：新用户默认关；旧版里一直默认开着，用过旧版又没自己关掉的照旧开着。看完引导再打开一次，结果不能变

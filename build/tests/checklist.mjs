@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-// 只构造合成回复，包括故意混在普通文字、工具正文和角色卡页面内的同一清单。
+// 只构造合成回复，包括故意混在普通文字和角色卡页面内的同一清单。
 export const list = [
   '绝对禁止：长破折号（—）、其他横线替代。',
   '绝对禁止：对称否定句（不是A而是B / 并非 / 没有A只有B / 与其说A不如说B / 看似A实则B / 表面A实际B / 不A也不B / 没A也没B）。',
@@ -12,14 +12,12 @@ export const list = [
   '严禁替 User 编造未输入的台词或额外动作！小舟的台词只严格限于输入里的两段话。',
 ].map(x => '- **'+x+'**\n').join('');
 
-export async function hostCases({page,generate,respond,answer,fn,own,packets}) {
+export async function hostCases({page,generate,respond,answer,packets}) {
   const detail='木窗边的检票员伸手递来一张蓝色车票。';
   let previous='';
-  for (const stream of [false,true]) for (const kind of ['mixed','tool','plain']) {
-    const body=kind+Number(stream)+detail;
-    const mixed=kind==='mixed';
-    respond(d=>answer(d,kind==='plain'?[]:[fn(0,own,{reply_text:mixed?body:list+body})],
-      mixed?list:kind==='plain'?list+body:null));
+  for (const stream of [false,true]) {
+    const body='检票记录'+Number(stream)+detail;
+    respond(d=>answer(d,[],list+body));
     const n=packets.length;
     const record=await generate('检票'+n,stream);
     const result=await page.evaluate(body=>{
@@ -37,8 +35,9 @@ export async function hostCases({page,generate,respond,answer,fn,own,packets}) {
     const prior=messages.includes('绝对禁止：弱副词拐杖');
     if (previous && !messages.includes(previous)) throw Error('前一轮正文丢失');
     previous=body;
-    console.log({kind,stream,requests:packets.length-n,required:packets.at(-1).body.tools?.some(t=>t.function.name===own),path:record.channel?.path,prior,...result});
-    if (packets.length!==n+1 || !packets.at(-1).body.tools?.some(t=>t.function.name===own) || prior || Object.values(result).some(x=>!x)) throw Error('checklist host');
+    console.log({stream,requests:packets.length-n,path:record.channel?.path,prior,...result});
+    if (packets.length!==n+1 || packets.at(-1).body.tools?.length || record.channel?.path!=='direct' ||
+        prior || Object.values(result).some(x=>!x)) throw Error('checklist host');
   }
 }
 

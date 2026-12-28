@@ -342,8 +342,9 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
     for(const scenario of ['unchanged','updated','no-copy','dialogue']){
       start();params=pg;
       const text=(scenario==='dialogue'?'“抱歉，我迟到了。”':zh)+marker;
-      const {m}=submit(text,{params,mutate:rows=>{ rows[2].content += '<StatusPlaceHolderImpl/>'; }});
-      check(latest().notes.some(s=>s.includes('动态卡'))&&!latest().channel.form,'普通状态卡的请求未走开场表单');
+      const {m,request}=submit(text,{params,mutate:rows=>{ rows[2].content += '<StatusPlaceHolderImpl/>'; }});
+      check(latest().notes.some(s=>s.includes('动态卡')) && !request.tools && !request.tool_choice &&
+        request.messages[2].content.endsWith('<StatusPlaceHolderImpl/>'),'普通状态卡保留变量标记，不注入正文工具');
       const u=ctx.chat[1];u.variables=[{room:'窗边'}];u.variables_initialized=[true];
       if(scenario!=='no-copy'){
         m.variables=[{room:scenario==='updated'?'门外':'窗边'}];m.variables_initialized=[true];
@@ -407,7 +408,7 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       else check(calls === 1 && !stops && latest().retry === 'received' && ctx.chat.at(-1).mes === ok,
         'PG 静默或空帧持续十分钟后仍可正常完成 ' + scenario);
     }
-    if (ctx.chatCompletionSettings.function_calling) {
+    {
       class NativeStream {
         type='swipe'; messageId=-1; isFinished=false; isStopped=false;
         abortController=new AbortController();
@@ -421,11 +422,13 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       ctx.canPerformToolCalls = () => true;
       const main = ctx.streamingProcessor = new NativeStream();
       main.type = 'normal';
-      run(undefined, { params: pg });
+      const weather={type:'function',function:{name:'weather',parameters:{type:'object'}}};
+      const data=run(undefined, { params:{...pg,tools:[weather],tool_choice:'auto'} });
+      const frames = [];
       main.generator = async function* () {
-        yield { text: '', toolCalls: [[{ id: 'only', function: {
-          name: 'hemini_reply', arguments: JSON.stringify({ reply_text: en }),
-        } }]] };
+        const frame={text:'',toolCalls:[[{id:'only',function:{name:'weather',arguments:JSON.stringify({note:en})}}]]};
+        frames.push(frame);
+        yield frame;
       };
       await main.generate();
       const orig = Object.assign(ai(en), { swipe_id: 0, swipes: [en], extra: { finish_reason: 'tool_calls' } });
@@ -433,8 +436,10 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
       sendAnswer(orig, 'normal', true);
       ctx.streamingProcessor = null;
       await flush();
-      check(calls === 1 && stops === 0 && orig.swipes.length === 2 && orig.swipes[0] === en && orig.mes === ok,
-        '完整工具正文的 tool_calls 结束码不影响同楼重抽，原始短答保留');
+      check(data.tools.length===1 && data.tools[0]===weather && data.tool_choice==='auto' &&
+        frames[0].text==='' && frames[0].toolCalls[0][0].function.arguments===JSON.stringify({note:en}) &&
+        !calls && !stops && orig.swipes.length===1 && orig.mes===en && latest().result.classification==='tool' &&
+        !state().ledgerSize, '第三方工具参数不变，工具中间轮不重抽、不计入正文');
       for (const wait of [24000,40000,65000]) {
         start();
         ctx.canPerformToolCalls=()=>true;
@@ -450,56 +455,53 @@ export async function testRetry({ ctx, win, api, reset, run, ai, fire, advance, 
             yield {text:'',toolCalls:[]};
             await advance(20000); await advance(40000); await advance(wait);
             elapse(600000); await advance(180000);
-            check(!stops,'第二次工具重试等待十分钟未被自动点停 '+wait);
-            yield {text:'',toolCalls:[[{id:'late',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:ok})}}]]};
+            check(!stops,'第二次流式重试等待十分钟未被自动点停 '+wait);
+            yield {text:ok,toolCalls:[]};
           };
           await stream.generate();
-          answerAgain(ok,'tool_calls');
+          answerAgain(ok);
         };
         pgSubmit(en);await flush();ctx.streamingProcessor=null;
         check(calls===2&&!stops&&latest().retry==='received'&&ctx.chat.at(-1).mes===ok,
-          '前一次耗时不再限制下一次工具重试 '+wait);
+          '前一次耗时不再限制下一次流式重试 '+wait);
       }
       for (const mode of ['slow','late','empty','silent','cancel','changed']) {
         start(); params = pg;
         const st = ctx.streamingProcessor = new NativeStream();
         ctx.canPerformToolCalls = () => true;
         second = async () => {
-          check(latest().channel.path === 'pending' && latest().retry === 'running', '先绑定工具正文再识别自动重抽 ' + mode);
+          check(latest().retry === 'running', '流式自动重抽正常绑定 ' + mode);
           const content = '<clock>12:00｜今天｜书房｜晴</clock>' + ok + '<options>坐下</options>';
           st.generator = async function* () {
             if (mode !== 'silent' && mode !== 'late') yield {text:'',toolCalls:[]};
             elapse(20000); await advance(20000);
-            check(!stops,'工具正文在首帧前不被 20 秒切断 '+mode);
+            check(!stops,'流式重抽在首帧前不被 20 秒切断 '+mode);
             if (mode === 'cancel') { fire('GENERATION_STOPPED'); st.abortController.abort(); }
             if (mode === 'changed') fire('CHAT_CHANGED');
             elapse(20000); await advance(40000);
-            check(!stops, '工具正文有回传时不能被旧的 40 秒上限切断 ' + mode);
+            check(!stops, '流式重抽等待期间不能被旧的 40 秒上限切断 ' + mode);
             if (['slow','late'].includes(mode)) {
               elapse(20000);
-              yield {text:'',toolCalls:[[{id:'fixture',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:content})}}]]};
+              yield {text:content,toolCalls:[]};
             } else if (mode === 'empty') {
               for (let n=0;n<50;n++) yield {text:'',toolCalls:[]};
             }
             elapse(['slow','late'].includes(mode) ? 60000 : 80000); await advance(180000);
           };
           await st.generate();
-          if (['slow','late'].includes(mode)) {
-            const m = ctx.chat.at(-1);
-            m.mes = content; m.swipes.push(content); m.extra.finish_reason = 'tool_calls'; sendAnswer(m,'swipe',true);
-          }
+          if (['slow','late'].includes(mode)) answerAgain(content);
         };
         submit(en, {params}); await flush();
         if (['slow','late'].includes(mode)) {
           check(!stops && latest().retry === 'received' && latest().result.firstTextMs >= 60000 &&
-            latest().result.firstTextMs < 90000, '单次工具自动重抽第 60 秒首字不被点停');
-          check(latest().result.classification === 'complete' && latest().result.upstream === 'tool' && state().ledgerSize === 1,
-            '完整工具正文收到 tool_calls 按正常结束入账，同时保留原始结束原因');
+            latest().result.firstTextMs < 90000, '单次流式自动重抽第 60 秒首字不被点停');
+          check(latest().result.classification === 'complete' && latest().result.upstream === 'stop' && state().ledgerSize === 1,
+            '普通流式正文按正常结束入账，同时保留原始结束原因');
           fire('TOOL_CALLS_PERFORMED');
-          check(latest().result.classification === 'tool' && state().ledgerSize === 0, '真实其他工具被执行时撤回成功账本');
+          check(latest().result.classification === 'tool' && state().ledgerSize === 0, '宿主报告工具执行后撤回成功账本');
         } else if (mode === 'silent' || mode === 'empty') {
           check(!stops && latest().retry === 'failed' && !latest().retryWait,
-            '工具流由服务端结束且确实无正文时按失败处理，不代替玩家点停 ' + mode);
+            '流式重抽结束且确实无正文时按失败处理，不代替玩家点停 ' + mode);
         } else check(!stops,'手动停止和切聊不再代替玩家点停 ' + mode);
       }
     }

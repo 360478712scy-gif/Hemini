@@ -72,7 +72,7 @@ const HeminiWords = (() => {
         fmt(Math.round(target / parts / 50) * 50) + ' 字分配笔墨，连贯写成一篇。' : '';
       return `【单轮正文字数】
 - 玩家设置的纯小说正文目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。
-- 本轮写满 ${fmt(min)} 字再收束，临近 ${fmt(max)} 字在自然交互节点收笔。${plan}按当前节奏展开人物的动作、感受、环境变化与对话，关键选择留给玩家。`;
+- 稳步写足至 ${fmt(min)}～${fmt(max)} 字区间，不草草收场，临近 ${fmt(max)} 字即在需要玩家接话的自然交互节点收笔；${plan}按当前节奏展开人物动作、神态反应、环境变化与对话，关键选择留给玩家，也不在正文里插任何计数标记。`;
     }
     return `【单轮正文字数】
 - 仅计纯小说正文（不含思维链、时间栏、头像标记、选项与卡片变量/状态块），目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，正常交互尽量写足至区间内，不草草千字以内收场；临近 ${fmt(max)} 字在自然交互节点收笔。
@@ -104,7 +104,7 @@ const HeminiWords = (() => {
     const min = Number(range.min), max = Number(range.max);
     const matches = s => block === s || block === s.replace('、选项与卡片变量/状态块）','与卡片变量/状态块）');
     if (matches(render(min,max,true)))
-      return '本轮叙事与对白共 ' + min + '～' + max + ' 字，纯正文目标约 ' + targetFor(min,max) + ' 字，至少写满 ' + min + ' 字，附加格式另计';
+      return '本轮叙事与对白共 ' + min + '～' + max + ' 字，纯正文目标约 ' + targetFor(min,max) + ' 字，稳步写足至 ' + min + '～' + max + ' 字区间，临近上限在自然交互节点收笔，附加格式另计';
     if (!matches(render(min,max,false))) return '';
     return '纯正文目标约 ' + targetFor(min,max) + ' 字，常规 ' + min + '～' + max + ' 字，短回合例外按篇幅规则';
   }

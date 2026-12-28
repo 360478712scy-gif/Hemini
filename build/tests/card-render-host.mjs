@@ -1,5 +1,5 @@
 // 真实 SillyTavern + 酒馆助手，合成卡不含脚本。HEMINI_CARD_TEST=standard 走非流式助手渲染。
-// 工具通道修复/tests/check.mjs --card 可单独运行。本机生成端点仍由 host-check 拦截。
+// HEMINI_CARD_TEST=1 node tests/host-fixture.mjs 可单独运行。本机生成端点仍由 host-check 拦截。
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';

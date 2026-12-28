@@ -62,7 +62,11 @@
   function browse() {
     const items = list(), who = ui.maker && (shown().find(x => x.who === ui.maker)?.author || ''), saved = ui.v === 'saved', t = ui.term ? '搜索“' + esc(ui.term) + '”' : ui.maker ? esc(who) : saved ? '收藏' : ui.cat ? CATS[ui.cat] : '全部作品', all = ui.maker ? list({ ...ui, cat: 0, kind: '', term: '' }) : null;
     const s = all ? all.length + ' 件作品，共获得 ' + num(all.reduce((a, x) => a + votes(x), 0)) + ' 个赞' : items.length + ' 件作品', plain = !ui.term && !ui.maker;
-    return wire() + (ui.maker ? '<div class="crumb" data-key="crumb">' + act('back', ico('back') + '返回', 'bk') + '</div>' : '') + head(t, s, saved && !items.length && !ui.term && !ui.cat ? '' : order(), ui.maker && !ui.term ? face(who, 'huge') : '') + (saved && !data.saved.length ? '' : chips(ui.cat) + fine()) +
+    const addonHint = ui.addon && ui.cat === heminiAssets.category('script') && plain && !ui.kind
+      ? shut.some(x => x.id === heminiAddon.workId) ? 'Hemini破限暂时下架，当前无法下载'
+        : net === 'load' || net === 'idle' ? '正在查找 Hemini破限…' : '当前目录未找到 Hemini破限，可稍后刷新查看'
+      : s;
+    return wire() + (ui.maker ? '<div class="crumb" data-key="crumb">' + act('back', ico('back') + '返回', 'bk') + '</div>' : '') + head(t, addonHint, saved && !items.length && !ui.term && !ui.cat ? '' : order(), ui.maker && !ui.term ? face(who, 'huge') : '') + (saved && !data.saved.length ? '' : chips(ui.cat) + fine()) +
       (items.length ? grid(items) + (ui.cat && ui.v === 'browse' && plain && items.length < 12 ? shelf('more', '其他分类的热门作品', '', shown().filter(x => x.cat !== ui.cat).sort(byWeek).slice(0, 12)) : '') : ui.v === 'browse' && ui.cat && plain ? none('该分类暂无作品', '发布后会显示在这里。', '发布作品', 'write', 'c' + ui.cat) : ui.term || ui.cat ? none('没有匹配的作品', '可以更换关键词，或清除筛选条件。', '清除筛选', 'clear', 'find') : saved ? none(...EMPTY.saved) : none('暂无作品', '发布后会显示在这里。', '前往发布', 'write', 'pen'));
   }
   function rank() {

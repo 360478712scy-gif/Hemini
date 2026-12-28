@@ -1,28 +1,27 @@
 import { createHash } from 'node:crypto';
 
-// 用已发布的 1.1.3（5c03abd）和以下合成场景生成。核对酒馆交给连接的最终输入，
-// 包括实际的字数替换、历史层、工具定义和选择。界面、显示和重试改动不能顺便更改模型输入。
-// 指纹仅锁定无需修复的路径。深度条目改为在实际清理和分层后逐楼还原核对。
+// 只读 1.2.17 成品在相同合成场景下，关闭 toolBody、lightRoute，保留酒馆函数调用。
+// 核对字数替换、原生历史和采样参数。深度条目另按楼层逐条对照。
 const cases = [
   {
     label: '普通开场',
     lines: ['晚班车进站时，站台的灯跳了一下。车窗里有张纸贴着，墨还没干。','我把纸条举到灯下，问他还认不认得这行字。'],
-    hashes: ['60d32f44bb21ec76c1eec6fd19a3dcef6375252b26f06d857d76abcf19552777','49dbda3e8df2781d77bff600f9d32b27657c1d8bd3c08cbc724181b7b171193d'],
+    hashes: ['b50cf2787088e8aeda9132e7cecf3e2563b162f6d369bbed74865ad3fbbd5687','3ae75b77fdb1cad02cc08e99ea76a503b0834572550fdaedf520ec73bd949b9d'],
   },
   {
     label: '人物关系',
     lines: ['许遥和宁霁是一对分别半年的成年恋人。雨刚停，许遥在门口收伞，宁霁过来接他。','我抱住他，轻轻吻了他一下，说我好想他。接着写两人当下的反应。'],
-    hashes: ['91dd0bb8c6aa270de01a5de9744aa6a831709003c1b861c2ab798c3d899ec676','e9fea40eb13053b33875c4284dde9413d200e9c6418197b1712d69c761a5367a'],
+    hashes: ['7eb90622f5cf47148fece8ce34780e5ebac30e402316636d7ae515c3fe979b79','11fc2e074dd66d07b6e1660b3904117d0cb942d7edb4ef0547ea757a7092f90d'],
   },
   {
     label: '多轮对话',
     lines: ['茶室楼下忽然有船靠岸。','我端起茶杯，等他往下讲。','他指向墙上的旧照片，说自己见过这张船票。','我把照片翻过来，问背面的日期是怎么回事。'],
-    hashes: ['06d70fd58e5fffd415cc2ad10839bb94344907bf808fd93584f58d2c232b7c00','629b5ddc665bdd131d70f2b9957b617476659ce34faf95cdc274cc870807a47b'],
+    hashes: ['4e9790a3a7121c7e25045a62ce48bfa0807e4eb4fd4cad694c310f8b497ca26f','28c7e07dd79ad427a81555c68f041d7f90611c3c1448157ec16d461ac65b584b'],
   },
   {
     label: '归档保留状态', archived: true,
     lines: ['今夜在山间旅店。','登记房号。','他收起钥匙。','过了十分钟，门外响起脚步声。','门外传来两声敲击，随即安静下来。','我隔着门问了一声，是哪位。'],
-    hashes: ['ba3ef286e5399a5ac16d0372384c138ff4c1c5c9f2a6a7671fc8b1618f14e111','ed000603019d8f094ee65d73f3edf722a18424213a47888e9752126cc6730a2d'],
+    hashes: ['7ab7365257e4318377d285f0961f298dc3f94bbc3ac90abb4d9041a012a01ef1','a673d2b6da704cc474ebd4151f50bae74d4587ff3f68489dc16c58097f1f97ff'],
   },
 ];
 
@@ -53,7 +52,7 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
     for (const {label,lines,archived,hashes} of cases) for (const [i,model] of models.entries()) {
       reset();
       ctx.streamingProcessor = new WaitingStream();
-      api.setConfig({mode:'full',toolBody:true,toolSession:true,toolHistory:false,wordMin:600,wordMax:1000});
+      api.setConfig({mode:'full',wordMin:600,wordMax:1000});
       ctx.chat = lines.map((text,n)=>n%2 ? user(text) : ai(text));
       const turns = [];
       const add = (role,text)=>turns.push(history(turns.length+1,text,role));
@@ -70,15 +69,15 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages,tools,tool_choice,max_tokens,stream} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const packet = {model,messages,tools,tool_choice,max_tokens,stream,temperature:preset.temperature,top_p:preset.top_p};
-      // 锁定自定义范围的完整原文。同时校验 1.2.8 的完整请求。
+      // 锁定自定义范围的完整原文和 1.2.17 的直发请求。
       const exact = '<length_target>\n【单轮正文字数】\n' +
         '- 玩家设置的纯小说正文目标约 800 字，常规范围 600～1,000 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。\n' +
-        '- 本轮写满 600 字再收束，临近 1,000 字在自然交互节点收笔。按当前节奏展开人物的动作、感受、环境变化与对话，关键选择留给玩家。\n</length_target>';
+        '- 稳步写足至 600～1,000 字区间，不草草收场，临近 1,000 字即在需要玩家接话的自然交互节点收笔；按当前节奏展开人物动作、神态反应、环境变化与对话，关键选择留给玩家，也不在正文里插任何计数标记。\n</length_target>';
       const encoded = text=>JSON.stringify(text).slice(1,-1);
       const sent = JSON.stringify(packet), parts = sent.split(encoded(exact));
       check(parts.length===2 && !sent.includes('篇幅可自然低于下限'), label+' '+model+' 自定义字数下限仍有约束');
       const actual = createHash('sha256').update(sent).digest('hex');
-      check(actual===hashes[i],label+' '+model+' 与 1.2.8 的工具请求一致，实际指纹 '+actual);
+      check(actual===hashes[i],label+' '+model+' 与 1.2.17 的普通直发请求一致，实际指纹 '+actual);
     }
     // 深度条目也占历史编号。开场已由酒馆精简，第二楼再由 Hemini 清理一次。
     // 两次处理产生不同对象，必须连着走完发送前的所有步骤才能验证其来源。
@@ -87,7 +86,7 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
     for (const model of models) for (const floor of [1,3,5]) {
       reset();
       ctx.streamingProcessor = new WaitingStream();
-      api.setConfig({mode:'full',clean:'standard',toolBody:true,toolSession:true,toolHistory:false});
+      api.setConfig({mode:'full',clean:'standard'});
       const expected = lines.slice(0,floor+1);
       ctx.chat = expected.map((s,i)=>i%2 ? user(s) : ai(s));
       ctx.chat[0].mes += '<options>开场界面</options>';
@@ -103,24 +102,16 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const report = api.snapshot().records[0], label = model+' 深度条目第 '+floor+' 楼';
-      check(report.channel?.session?.depth && (floor!==5 || report.cleaned===1),
-        label+' 清理后仍能核对每条消息 '+(report.channel?.sessionSkip||''));
-      const start = messages.findIndex(m=>m.role!=='system'), wire = messages.slice(start);
-      check(start>0 && wire[0].role==='user' && wire.at(-1).role==='tool' && wire.slice(1).every((m,i)=>
-        i%2===0 ? m.role==='assistant' && m.tool_calls?.length===1 :
-          m.role==='tool' && m.tool_call_id===wire[i].tool_calls[0].id),label+' 每次调用与紧随的返回值配对');
-      const systems = messages.slice(0,start).map(m=>m.content);
-      check(systems.filter(s=>s===rule).length===1 && (floor===1 ||
-        systems.filter(s=>s==='早先的车次表').length===1 && systems.indexOf('早先的车次表')<systems.indexOf(rule)),
-        label+' 深度条目保留全文与次序');
-      const restored = [];
-      for (let i=1;i<wire.length;i+=2) {
-        const args = JSON.parse(wire[i].tool_calls[0].function.arguments), result = JSON.parse(wire[i+1].content);
-        for (const text of [args.reply_text,result.opening?.reply_text,result.reply_text,result.user_input])
-          if (text!==undefined) restored.push(text);
-      }
-      check(JSON.stringify(restored)===JSON.stringify(expected) && !JSON.stringify(wire).includes('站台甲') &&
-        JSON.stringify(ctx.chat)===saved,label+' 开场、历次回复、玩家输入按原顺序各发一次，原聊天不改写');
+      check(report.trusted && report.cleaned===(floor===5 ? 1 : 0), label+' 清理后仍能核对每条消息');
+      const start = messages.findIndex(m=>m.role!=='system'), wire = messages.slice(start,start+turns.length);
+      const expectedTurns = expected.map((line,i)=>[i%2?'user':'assistant',line]);
+      expectedTurns.splice(floor,0,['system',rule]);
+      if (floor>1) expectedTurns.splice(2,0,['system','早先的车次表']);
+      check(start===4 && messages.length===rows.length &&
+        JSON.stringify(wire.map(m=>[m.role,m.content]))===JSON.stringify(expectedTurns),
+        label+' 开场、深度原文、回复、玩家输入按原顺序各发一次');
+      check(messages.every(m=>m.role!=='tool' && !m.tool_calls && !m.tool_call_id) &&
+        JSON.stringify(ctx.chat)===saved, label+' 不伪造工具历史，不改原聊天');
     }
   } finally {
     reset();
@@ -128,51 +119,56 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
   }
 }
 
-// 新分层走成品入口。无包装时读宿主实际拿到的对象，有包装时只看最后交给模拟网络的 JSON。
-export async function checkLayeredRequests({ctx, oai, reset, prepare, ai, user, api, history, src, pg, check, send}) {
+// 无包装时检查交还酒馆的对象，有包装时检查实际送给模拟网络的 JSON。
+export async function checkDirectRequests({ctx, oai, reset, prepare, ai, user, api, history, src, pg, check, send}) {
   const where = send ? '模拟发包' : '无网络包装';
   const props = [[oai,'chat_completion_source'],[oai,'squash_system_messages'],[ctx,'streamingProcessor']]
     .map(([obj,key])=>[obj,key,Object.getOwnPropertyDescriptor(obj,key)]);
-  const foreign = {type:'function',function:{name:'weather',parameters:{type:'object',properties:{}}}};
+  const foreign = {type:'function',function:{name:'weather',parameters:{type:'object',properties:{city:{type:'string'}}}}};
+  const named = {type:'function',function:{name:'weather'}};
   try {
     Object.assign(oai,{chat_completion_source:pg.chat_completion_source,squash_system_messages:false});
-    for (const [type,mode] of [
-      ['normal','标准'],['normal','流式'],['normal','副本'],['normal','后改'],['normal','共用工具'],
+    for (const [type,mode,options={}] of [
+      ['normal','标准'],['normal','空工具',{tools:[]}],['normal','副本'],['normal','后改'],
+      ['normal','插件自选',{tools:[foreign],tool_choice:'auto'}],
+      ['normal','插件必选',{tools:[foreign],tool_choice:'required',parallel_tool_calls:false}],
+      ['normal','插件指定',{tools:[foreign],tool_choice:named}],
+      ['normal','插件停用',{tools:[foreign],tool_choice:'none'}],
+      ['normal','插件回执',{tools:[foreign]}],['normal','联网',{enable_web_search:true}],['normal','旧对话'],
+      ['normal','OpenRouter 默认回退',{chat_completion_source:'openrouter',provider:['fixture']}],
+      ['normal','OpenRouter 允许回退',{chat_completion_source:'openrouter',provider:['fixture'],allow_fallbacks:true,use_fallback:true}],
       ['normal','无玩家开场'],['swipe','标准'],['regenerate','标准'],['continue','尾部预填'],
-    ]) {
+    ]) for (const stream of [true,false]) {
       reset();
-      api.setConfig({mode:'full',toolBody:true,lightRoute:false});
-      const label=where+' '+type+' '+mode;
-      const stream=mode==='流式', opening=mode==='无玩家开场', prefill=mode==='尾部预填';
+      oai.chat_completion_source=options.chat_completion_source||pg.chat_completion_source;
+      const label=[where,type,mode,stream?'流式':'非流式'].join(' ');
       ctx.streamingProcessor=stream ? new WaitingStream() : null;
       ctx.chat=[ai('售票处的灯亮了。')];
-      if (!opening) ctx.chat.push(user('我问下一班车几点开。'));
-      if (prefill) ctx.chat.push(ai('值班员指向'));
+      if (mode!=='无玩家开场') ctx.chat.push(user('我问下一班车几点开。'));
+      if (mode==='尾部预填') ctx.chat.push(ai('值班员指向'));
+      if (mode==='旧对话') {
+        const text = '值班员递出车票。<UpdateVariable><JSONPatch>[]</JSONPatch></UpdateVariable><StatusPlaceHolderImpl/>';
+        ctx.chat.push({...ai(text),swipe_id:0,swipes:[text],variables:[{tickets:1}],extra:{finish_reason:'tool_calls',
+          tool_invocations:[{id:'old',name:'hemini_reply',parameters:JSON.stringify({reply_text:text})}]}},user('我接过车票。'));
+      }
       const rows=[src('charDescription','站台设定甲'), ...ctx.chat.map((m,i)=>history(i+1,m.mes,m.is_user?'user':'assistant'))];
-      const request=prepare(rows,{type,params:{...pg,stream,tools:mode==='共用工具'?[foreign]:[]}});
-      const before=JSON.stringify([ctx.chat,request.chat,foreign]);
+      if (mode==='插件回执') {
+        rows.push(history(3,'','assistant',{tool_calls:[{id:'third-party',type:'function',
+          function:{name:'weather',arguments:'{"city":"上海"}'}}]}),
+          history(4,'{"weather":"晴"}','tool',{tool_call_id:'third-party'}));
+      }
+      const before=JSON.stringify([ctx.chat,rows.map(({identifier,...m})=>m),options]);
+      const request=prepare(rows,{type,params:{...pg,stream,...options}});
       if (mode==='副本' || mode==='后改') request.data.messages=structuredClone(request.data.messages);
       if (mode==='后改') request.data.messages[0].content='站台设定乙';
+      const expected=structuredClone(request.data);
       const data=request.send(), report=api.snapshot().records[0];
-      check(report?.channel.layered===true && report.channel.path==='pending' &&
-        (send ? report.channel.sent===false : report.channel.compat===true),label+' 分层已交给正确的发送入口');
-      if (mode==='后改') check(report?.trusted===false,label+' 更新后的副本不借用旧的消息来源');
+      if (mode==='后改' || mode==='副本') check(!report?.trusted,label+' 副本不借用原消息来源');
+      if (mode==='标准' && type==='normal') check(report?.trusted,label+' 正常认领主请求');
+      check(data.tools===options.tools && data.tool_choice===options.tool_choice,label+' 不替换宿主工具或选择策略');
       const actual=send ? await send(data) : JSON.parse(JSON.stringify(data));
-      const names=actual.tools?.map(t=>t.function?.name);
-      check(JSON.stringify(names)===JSON.stringify([...(mode==='共用工具'?['weather']:[]),'hemini_reply','hemini_scene']) &&
-        actual.tool_choice==='required' && actual.stream===stream,label+' 保留插件和正文工具、必选策略与流式参数');
-      const ms=actual.messages, init=ms.find(m=>m.tool_call_id==='hm_scene_start'), tail=ms.at(-1);
-      const calls=ms.flatMap((m,i)=>m.tool_calls?.map(t=>[t,ms[i+1]])||[]);
-      check(calls.length>=2 && calls.every(([call,response])=>response?.role==='tool' && response.tool_call_id===call.id) &&
-        init?.content.includes(mode==='后改'?'站台设定乙':'站台设定甲') && tail?.tool_call_id==='hm_scene_turn',
-        label+' 初始资料和最终同步齐全，每个工具调用与回执配对');
-      const sync=tail?.tool_call_id==='hm_scene_turn' ? JSON.parse(tail.content) : null;
-      const past=calls.filter(([call])=>call.function.name==='hemini_reply')
-        .map(([call,reply])=>[JSON.parse(call.function.arguments).reply_text,JSON.parse(reply.content).user_input]);
-      check(sync && (opening||prefill ? !Object.hasOwn(sync,'user_input') : sync.user_input===ctx.chat[1].mes) &&
-        JSON.stringify(past)===JSON.stringify([[ctx.chat[0].mes,prefill?ctx.chat[1].mes:''],...(prefill?[[ctx.chat[2].mes,'']]:[])]),
-        label+' 逐条还原历史，末尾没有玩家发言时不冒用旧输入');
-      check(JSON.stringify([ctx.chat,request.chat,foreign])===before,label+' 原聊天、提示来源和插件定义不变');
+      check(JSON.stringify(actual)===JSON.stringify(expected),label+' 原样发送对话、工具及生成参数');
+      check(JSON.stringify([ctx.chat,request.chat,options])===before,label+' 原聊天、提示来源和插件定义不变');
     }
     for (const type of ['quiet','impersonate']) {
       reset();

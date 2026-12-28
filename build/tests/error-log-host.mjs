@@ -8,14 +8,12 @@ export async function testErrorLog({ page, errors, shots }) {
   let plan = [], sent = [];
   const rows = list => list.map(x => 'data: ' + (typeof x === 'string' ? x : JSON.stringify(x)) + '\n\n').join('');
   const plain = (text, end = 'stop') => rows([...text.match(/[\s\S]{1,8}/g) || []].map(content => ({ choices: [{ index: 0, delta: { content } }] }))) + (end ? rows([{ choices: [{ index: 0, delta: {}, finish_reason: end }], usage: { prompt_tokens: 900, completion_tokens: 30 } }, '[DONE]']) : '');
-  const tool = text => rows([{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'hemini_reply', arguments: '' } }] } }] },
-    ...JSON.stringify({ reply_text: text }).match(/[\s\S]{1,8}/g).map(x => ({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: x } }] } }] })), { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }, '[DONE]']);
   await page.route('**/api/backends/chat-completions/generate', async route => {
     const d = route.request().postDataJSON(), step = plan[Math.min(sent.length, plan.length - 1)];
     sent.push(d);
     if (step === 'abort') return route.abort('connectionreset');
     if (step.wait) await new Promise(r => setTimeout(r, step.wait));
-    try { await route.fulfill(step.json ? { status: step.status || 200, json: step.json } : { contentType: 'text/event-stream', body: step.body ?? (d.tools && step.end === undefined ? tool(step.text) : plain(step.text, step.end)) }); } catch { /* 玩家已点停。 */ }
+    try { await route.fulfill(step.json ? { status: step.status || 200, json: step.json } : { contentType: 'text/event-stream', body: step.body ?? plain(step.text, step.end) }); } catch { /* 玩家已点停。 */ }
   });
   const list = () => page.evaluate(async () => { const x = window.__heminiPanelRuntime; await x.errorLog.ready(); return x.errorLog.list(); });
   const turn = () => page.evaluate(() => window.__heminiPanelRuntime.getProtocol().snapshot().records[0]);
@@ -24,7 +22,7 @@ export async function testErrorLog({ page, errors, shots }) {
     plan = steps; sent = [];
     await page.evaluate(async ({ type, text, stream, model }) => {
       const st = await import('/script.js'), ctx = SillyTavern.getContext(), s = ctx.chatCompletionSettings;
-      if (/^(?:抗截断-|假流式-)?pg-/i.test(model)) Object.assign(s, { chat_completion_source: 'custom', custom_url: 'http://127.0.0.1:1', custom_model: model, custom_prompt_post_processing: '', function_calling: true });
+      if (/^(?:抗截断-|假流式-)?pg-/i.test(model)) Object.assign(s, { chat_completion_source: 'custom', custom_url: 'http://127.0.0.1:1', custom_model: model, custom_prompt_post_processing: '' });
       else Object.assign(s, { chat_completion_source: 'openai', openai_model: model });
       st.setOnlineStatus('fixture'); s.stream_openai = stream;
       if (type === 'normal') document.querySelector('#send_textarea').value = text;
@@ -48,19 +46,22 @@ export async function testErrorLog({ page, errors, shots }) {
     try {
       await play([{ status: 429, json: { error: { message: 'fixture error' } } }], { model: 'pg-gemini-4-neon', stream });
       assert.equal(sent.length, 1);
-      assert(!sent[0].type && sent[0].tools?.length);
+      assert(!sent[0].type && !sent[0].tools?.length);
       assert.deepEqual((await list()).map(l => l.source), ['正文'], '主轮删 type 后的来源');
     } finally { await page.evaluate(() => window.detachTypeTest()); }
   }
 
   // 一、道歉在后台重发，聊天里只有正常回复
-  for (const [name, opts] of [['普通流式', {}], ['普通非流式', { stream: false }], ['PG 工具正文', { model: 'pg-gemini-4-neon' }], ['带前缀的 PG 模型', { model: '抗截断-pg-gemini-4-neon' }]]) {
+  for (const [name, opts] of [['普通流式', {}], ['普通非流式', { stream: false }], ['PG 普通正文', { model: 'pg-gemini-4-neon' }], ['带前缀的 PG 模型', { model: '抗截断-pg-gemini-4-neon' }]]) {
     await tidy();
     const steps = opts.stream === false ? [no, '我无法生成此内容。', story].map(s => ({ json: { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: s } }] } })) : [{ text: no }, { text: '我无法生成此内容。' }, { text: story }];
     await play(steps, opts);
     const m = await last(), r = await turn();
     assert.equal(sent.length, 3, name + ' 发送次数'); assert(m.text.includes('她推开门') && !m.text.includes('无法') && m.swipes === 1, name + ' ' + JSON.stringify(m));
     assert.deepEqual([r.retry, r.retryAttempt, r.retryLimit], ['received', 2, 5], name);
+    assert(sent.every(d=>!d.tools?.length && d.tool_choice!=='required'),name);
+    assert.equal(r.result.upstream,'stop',name);
+    if (opts.stream!==false) assert.deepEqual(r.usage,{input:900,output:30},name);
     const receipt=await page.evaluate(async()=>{
       const protocol=window.__heminiPanelRuntime.getProtocol();
       await protocol.open('health');
@@ -72,7 +73,7 @@ export async function testErrorLog({ page, errors, shots }) {
     assert.deepEqual(receipt,{attempts:true,first:true,last:true},name+' 首次和最终结果应分别记录');
     const logs = await list(); assert(logs.length === 1 && logs[0].recovered && /道歉/.test(logs[0].title), name + ' 日志 ' + JSON.stringify(logs));
   }
-  console.log('道歉静默重发通过，覆盖普通流式、非流式、PG 工具正文和带前缀的模型，聊天只留下正常回复。');
+  console.log('道歉静默重发通过，覆盖普通流式、非流式、PG 普通正文和带前缀的模型，聊天只留下正常回复。');
 
   // 二、以前会被挡掉的情况
   await play([{ text: no }, { text: story }], { type: 'swipe' });
@@ -116,6 +117,7 @@ export async function testErrorLog({ page, errors, shots }) {
   for (const [title, step, opts] of cases) {
     await tidy(); await play([step], opts);
     const logs = await list(); assert.deepEqual(logs.map(x => x.title), [title], title + ' ' + JSON.stringify([logs, await toastText()]));
+    if (step.end==='length') assert.equal((await turn()).result.classification,'length_limit');
     const body = await page.evaluate(id => window.__heminiPanelRuntime.errorLog.text(id), logs[0].id);
     assert(body.includes('继续往下写。') && body.includes('开始生成') && body.includes('第三方扩展'), title + ' 内容不全');
     if (/429|没有连上|服务返回/.test(title)) assert(/弹窗（error）/.test(body), title + ' 缺少弹窗记录');

@@ -21,7 +21,8 @@ const PACE_ITEMS = [option('hemini_pace_very_slow', 'verySlow'), option('hemini_
 const STYLE_ITEMS = [option('none', 'styleOff'), option('style_1_bright_shuangwen', 'style1'), option('style_2_light_novel', 'style2'),
   option('style_3_witty_slice', 'style3'), option('style_4_ambiguous_tension', 'style4'), option('style_5_punchy_webnovel', 'style5')];
 const CRAFT_ITEMS = [option('hemini_word_count_2000', 'words'), option('hemini_high_dialogue', 'dialogue'),
-  option('craft_anti_cliche_kinematics', 'natural'), option('hemini_modern_diction', 'diction'), option('craft_character_stance_speech', 'persona')];
+  option('craft_anti_cliche_kinematics', 'natural'), option('hemini_modern_diction', 'diction'),
+  option('craft_character_stance_speech', 'persona'), option('hemini_anti_ceo', 'antiCeo')];
 const MIND_MODES = [option('off','mindOff'), option('end','mindEnd'), option('inline','mindInline'), option('veil','mindVeil')];
 const POV_MODES = [option('off','follow'), option('first','first'), option('second','second'), option('third','third'), option('director','director')];
 // 双语写作：四种外语各有长处和短处，选的时候一起写出来
@@ -67,6 +68,7 @@ const SCHEMES = [
       craft_anti_cliche_kinematics: true,
       hemini_modern_diction: true,
       craft_character_stance_speech: true,
+      hemini_anti_ceo: true,
       style_1_bright_shuangwen: false,
       style_2_light_novel: false,
       style_3_witty_slice: false,
@@ -164,18 +166,18 @@ TAB_OF_PROMPT.addon_story_summary = 'memory';
 
 // 搜索和「全部功能」共用各项在面板中的位置。写成 组名=键，没有组名的直接摆在页上。
 const finderGroups = {
-  write: 'schemes agency pace pov dual echo style words dialogue natural diction bilingual draftShow persona intimate intBase intChoices intBdsm intPref',
+  write: 'schemes agency pace pov dual echo style words dialogue natural diction bilingual draftShow persona antiCeo intimate intBase intChoices intBdsm intPref',
   reader: 'clock slate slateShow mind options faces faceList rx014 bodyFont bodyLine compat native rx016 rx003 rx018 rx013 rx015 rx005 rx019 rx017 rx009 rx010 rx011',
   memory: 'manual auto semantic batch keep long clean scenes brief rx001 rx012 rx002',
-  engine: 'effort slateOnly limit retry formatRepair reconnect errorLog receipt temp topP startCue protocol toolBody lightRoute routeRefresh mvu context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar prefix stableCache depth isolate protocolReset',
+  engine: 'effort slateOnly limit retry formatRepair reconnect errorLog receipt temp topP startCue protocol pluginEntry apiConnection mvu context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar mindShield prefix stableCache depth isolate protocolReset',
   wake: 'theme tavernLook sound nav bar wand float top account updates autoUpdate rollback packUpdate guide guideBar handbook restore',
 };
 // 从“哪里不对劲”直接找到该改哪一项。
 const FIXES = [
   ['模型代替主角发言', 'write', 'agency'], ['剧情推进过快或过慢', 'write', 'pace'], ['回复过长或过短', 'write', 'words'],
-  ['角色缺乏主见', 'write', 'persona'], ['用词重复，八股较多', 'write', 'natural'], ['回复中途中断', 'engine', 'limit'], ['响应时间过长', 'engine', 'effort'],
+  ['角色缺乏主见', 'write', 'persona'], ['角色动辄霸总训话或强压越界', 'write', 'antiCeo'], ['角色偷听前楼心声或变全知', 'engine', 'mindShield'], ['用词重复，八股较多', 'write', 'natural'], ['回复中途中断', 'engine', 'limit'], ['响应时间过长', 'engine', 'effort'],
   ['模型拒绝回答', 'engine', 'retry'], ['时间栏或选项显示为标签代码', 'engine', 'formatRepair'], ['与角色卡自带样式冲突', 'reader', 'compat'], ['角色卡状态栏未更新', 'engine', 'mvu'], ['长对话后遗忘剧情', 'memory', 'auto'], ['向作者反馈问题', 'engine', 'errorLog'],
 ];
 // 引导点名讲过的，和“用到时再看”的。
 const RARE_KEYS = new Set(('intBase intChoices intBdsm intPref rx016 rx003 rx018 rx013 rx015 rx005 rx019 rx017 rx009 rx010 rx011 brief rx001 rx012 rx002 temp topP startCue ' +
-  'toolBody lightRoute routeRefresh context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar prefix stableCache depth isolate protocolReset semantic scenes reconnect').split(' '));
+  'apiConnection context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar mindShield prefix stableCache depth isolate protocolReset semantic scenes reconnect').split(' '));

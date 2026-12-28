@@ -4,7 +4,7 @@ const HeminiResponse = (() => {
     waiting: '正在等待回复', streaming: '正在接收', received: '已收到正文', complete: '收到正文，上游正常结束',
     missing_optional: '有正文，附加模块不全', malformed_output: '标签残缺', render_loss: '正文可能被界面隐藏',
     length_limit: '已达到输出上限', transport_error: '连接或解析异常', user_stopped: '已停止生成',
-    wait_timeout: '等待正文超时', retry_timeout: '重试等待超时', provider_blocked: '服务端明确拦截', possible_refusal: '疑似文本拒答，请核对', empty: '未见有效正文',
+    provider_blocked: '服务端明确拦截', possible_refusal: '疑似文本拒答，请核对', empty: '未见有效正文',
     tool: '工具调用中间轮', unknown: '结束原因未知', superseded: '已切换生成任务',
   };
   const outcome = () => ({
@@ -571,14 +571,9 @@ const HeminiResponse = (() => {
     o.suspectedLoss = !copy.textContent.trim() && !copy.querySelector('img,iframe,video,audio,canvas,svg,button,input,textarea,select,object,embed');
   }
 
-  // 保留原始上游结束原因。只有本轮已解出完整正文，且没有其他工具待执行时才等价于 stop。
-  function completion(o, channel) {
-    return o.upstream === 'tool' && !o.tool && !o.failed && channel?.path === 'tool' && !channel.incomplete &&
-      !channel.external ? 'stop' : o.upstream;
-  }
-  function finish(o, channel) {
-    const reason = completion(o, channel);
-    o.classification = o.waitTimeout ? 'wait_timeout' : o.retryTimeout ? 'retry_timeout' : o.stopped ? 'user_stopped'
+  function finish(o) {
+    const reason = o.upstream;
+    o.classification = o.stopped ? 'user_stopped'
       : o.upstream === 'blocked' ? 'provider_blocked'
       : o.upstream === 'length' ? 'length_limit'
       : o.upstream === 'error' || o.upstream === 'disconnect' || o.failed ? 'transport_error'
@@ -592,5 +587,5 @@ const HeminiResponse = (() => {
       : reason === 'stop' ? 'complete' : 'received';
     return o;
   }
-  return { labels, outcome, evidence, finishReason, mayRefuse, cardLead, emptyBody, inspect, savedText:value=>inspect(value,{},true), serviceOnly, protectedReply, failedHistory, read, checkView, finish, completion, quoted, serviceLimit, serviceHeader, serviceText };
+  return { labels, outcome, evidence, finishReason, mayRefuse, cardLead, emptyBody, inspect, savedText:value=>inspect(value,{},true), serviceOnly, protectedReply, failedHistory, read, checkView, finish, quoted, serviceLimit, serviceHeader, serviceText };
 })();

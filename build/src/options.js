@@ -362,10 +362,52 @@ const heminiOptionVeil = (() => {
       cleanupFns.push(() => (es.removeListener || es.off).call(es, event, handler));
     }
   }
+  // 流式每次重排都会替换正文，有淡入时还会在原节点上移除 open。
+  // 仅记住手动展开的 Hemini 控件。按消息、候选、顺序和内容区分，酒馆助手的可见副本共用本楼状态。
+  const folds = 'details.custom-hm-slate,details.custom-hm-vo-veil';
+  let opened;
+  function rememberFold(e) {
+    const node = e.target.closest?.('summary')?.parentElement;
+    if (!node?.matches(folds) || e.defaultPrevented) return;
+    const body = node.closest('.mes_text,.TH-streaming');
+    const row = body?.closest('.mes[mesid]'), m = row && adapter.getST()?.chat?.[Number(row.getAttribute('mesid'))];
+    if (!m) return;
+    opened ??= new WeakMap();
+    if (!opened.has(m)) opened.set(m, new Map());
+    const map = opened.get(m), index = Array.from(body.querySelectorAll(folds)).indexOf(node);
+    const key = (m.swipe_id ?? 0) + '/' + index;
+    // summary 的原生切换在 click 分发结束时执行。这里不拦截点击，也不改写存档。
+    if (node.open) map.delete(key);
+    else map.set(key, heminiStamp(node.textContent));
+    if (!map.size) opened.delete(m);
+  }
+  function restoreFolds(changes) {
+    if (!opened) return;
+    const rows = new Set();
+    for (const {target,addedNodes} of changes) {
+      const row = target.closest?.('.mes[mesid]');
+      if (row) rows.add(row);
+      else if (target === chat) for (const n of addedNodes) if (n.matches?.('.mes[mesid]')) rows.add(n);
+    }
+    for (const row of rows) {
+      const m = adapter.getST()?.chat?.[Number(row.getAttribute('mesid'))], map = opened.get(m);
+      if (!map) continue;
+      for (const body of row.querySelectorAll(':scope > .mes_block > :is(.mes_text,.TH-streaming)')) {
+        const nodes = body.querySelectorAll(folds);
+        for (const [key, stamp] of map) {
+          const [swipe, index] = key.split('/'), node = nodes[index];
+          if (Number(swipe) === (m.swipe_id ?? 0) && node && !node.open && heminiStamp(node.textContent) === stamp) node.open = true;
+        }
+      }
+    }
+  }
   // 只复查被移除的面板或最后一楼助手显示副本的增减。普通逐字输出不用重复扫描选项。
   const chat = D.getElementById('chat');
   if (W.MutationObserver && chat) {
+    chat.addEventListener('click', rememberFold, true);
+    cleanupFns.push(() => chat.removeEventListener('click', rememberFold, true));
     observer = new W.MutationObserver(changes => {
+      restoreFolds(changes);
       if (typeof heminiChatCss !== 'undefined') heminiChatCss.cardLines(changes);
       for (const change of changes) {
         if (change.target === chat) {
@@ -383,7 +425,7 @@ const heminiOptionVeil = (() => {
         }
       }
     });
-    observer.observe(chat, { childList: true, subtree: true });
+    observer.observe(chat, { childList: true, subtree: true, attributeFilter: ['open'] });
   }
   cleanupFns.push(() => { clearTimeout(pending); cancelRepairs(); observer?.disconnect(); release(); heminiOptionVeil.drop(); });
   // 认出“这张卡自己要写选项”比进聊天晚一点，认出来以后再看一遍

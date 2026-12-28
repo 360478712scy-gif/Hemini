@@ -24,12 +24,11 @@ export async function testArchiveApi({page,errors,url}) {
       return route.fulfill({json:provider==='gemini'?{models:[{name:'models/'+name},{name:'models/embedding',supportedGenerationMethods:['embedContent']}]}:{data:[{id:name}]}});
     const text=JSON.stringify({volume_summary:'第'+n+'次交接',ledger:{inventory:'车票交给第'+n+'位乘客'},
       events:[{at:((n-1)*6+2)+'楼',key:'车票保管人',fact:'第'+n+'位乘客接手车票'}]});
-    const fn='hemini_archive', data=JSON.parse(text);
     const payload={
-      chat:{choices:[{message:{content:null,tool_calls:[{id:'call1',type:'function',function:{name:fn,arguments:text}}]},finish_reason:'tool_calls'}]},
-      responses:{status:'completed',output:[{type:'reasoning'},{type:'function_call',name:fn,arguments:text,status:'completed'}]},
-      gemini:{candidates:[{finishReason:'STOP',content:{parts:[{thought:true,text:'skip'},{functionCall:{name:fn,args:data}}]}}]},
-      claude:{stop_reason:'tool_use',content:[{type:'thinking',thinking:'skip'},{type:'tool_use',name:fn,input:data}]}
+      chat:{choices:[{message:{role:'assistant',content:text},finish_reason:'stop'}]},
+      responses:{status:'completed',output:[{type:'reasoning'},{type:'message',role:'assistant',content:[{type:'output_text',text}]}]},
+      gemini:{candidates:[{finishReason:'STOP',content:{parts:[{thought:true,text:'skip'},{text}]}}]},
+      claude:{stop_reason:'end_turn',content:[{type:'thinking',thinking:'skip'},{type:'text',text}]}
     };
     return route.fulfill({json:payload[provider]});
   });
@@ -104,12 +103,12 @@ export async function testArchiveApi({page,errors,url}) {
       assert(!row.headers.cookie&&!row.headers.referer);
       if(provider!=='gemini')assert.equal(row.body.model,name);
       assert(!JSON.stringify(row.body).includes(key));
-      const t=row.body.tools[0], fn=t.function || t.functionDeclarations?.[0] || t;
-      assert.equal(fn.name,'hemini_archive');
-      assert.deepEqual((fn.parameters||fn.input_schema).properties.events.items.required,['at','key','fact']);
-      if(provider==='gemini')assert.deepEqual(row.body.toolConfig.functionCallingConfig,{mode:'ANY',allowedFunctionNames:[fn.name]});
-      else if(provider==='claude')assert.deepEqual(row.body.tool_choice,{type:'tool',name:fn.name});
-      else assert.equal(row.body.tool_choice,'required');
+      const b=row.body;
+      assert(!b.tools && !b.tool_choice && !b.toolConfig);
+      const prompt= b.instructions ?? b.system ?? b.systemInstruction?.parts?.[0]?.text ?? b.messages?.[0]?.content;
+      assert.match(prompt,/volume_summary/);
+      assert.match(prompt,/ledger/);
+      assert.match(prompt,/events/);
       assert.equal(await main(),original);
       assert.equal(sent.length,(i+1)*2);
     }
@@ -143,6 +142,6 @@ export async function testArchiveApi({page,errors,url}) {
     assert.equal(await page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().api.view().enabled),false);
     assert.equal(await main(),original);
     assert(!errors.length,JSON.stringify(errors));
-    console.log('独立总结接口，四种协议仅返回工具参数、取模型、手填、归档、密钥隔离、仅在剧情档案中可设置通过',sizes);
+    console.log('独立总结接口，四种协议直发并解析 JSON 文字、取模型、手填、归档、密钥隔离、仅在剧情档案中可设置通过',sizes);
   } catch(e) { await shot('api-failure'); throw e; }
 }

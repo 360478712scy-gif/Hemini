@@ -128,6 +128,18 @@ function parameter(name, key, min, max, step, change, lock) {
 const parts = lock => { try { return externalProtocol?.parts(lock) || {}; } catch (err) { console.warn('Hemini', err?.name); return {}; } };
 const join = (from, keys) => keys.split(' ').map(k => from[k] || '').join('');
 
+function addonRow() {
+  const installed = heminiAddon.installed();
+  return row('pluginEntry', press('openAddon', installed ? '打开插件面板' : '前往创意工坊', 'plain sm', false),
+    { desc: installed ? '管理已安装的插件。请勿与双马尾同时启用。' : hintOf('pluginEntry') });
+}
+function connectionRow(lock) {
+  const line = heminiLines.status();
+  if (!line) return '';
+  const desc = (line.on ? '当前连接为「' + line.name + '」。' : '') + hintOf('apiConnection');
+  return row('apiConnection', press('switchLine', '切换连接', 'plain sm', lock || heminiLines.busy), { desc });
+}
+
 // 人物头像：开关管的是一对——让模型标出说话人的词条，和把标记换成头像的正则
 function facesRow(lock) {
   const on = !!draft.prompts.addon_speaker_mark && !!draft.regexes[rxOf('025')]; if (!env.regexAvailable) return '';
@@ -164,12 +176,12 @@ const PAGES = {
     const p = draft.prompts, fixed = lock || !env.canWriteParams, kit = parts(lock), cfg = externalProtocol?.getConfig?.() || {};
     const only = !!p.hemini_cot_full_mode || (env.canWriteParams && draft.params.reasoning_effort === 'min'), effort = normEffort(draft.params.reasoning_effort);
     const levels = [['auto', '自动', '由服务商决定。'], ['low', '低', '思考较少，响应更快。'], ['medium', '中', '兼顾质量与速度。'], ['high', '高', '思考更充分，适合复杂场景。'], ['max', '最高', '思考最充分，响应最慢，用量最高。']].map(([id, label, desc]) => ({ id, label, desc }));
-    const tools = 'toolBody lightRoute routeRefresh', lore = 'context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar', order = 'prefix stableCache depth isolate';
+    const lore = 'context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar mindShield', order = 'prefix stableCache depth isolate';
     return [{ title: '思考与输出', html: pick('re', 'effort', levels, only ? 'only' : effort, fixed, { note: only ? '当前为「仅使用思维链」，选择任意档位后将关闭该模式。' : '' }) + row('slateOnly', toggleSwitch('cotonly', only, titleOf('slateOnly'), lock)) + parameter('openai_max_tokens', 'limit', 1024, 65535, 1, 512, fixed) },
       { title: '异常处理', html: join(kit, 'retry formatRepair reconnect errorLog') },
-      { title: '发送方式', html: join(kit, 'protocol') + toggleRow('addon_mvu_force', 'mvu', lock) },
+      { title: '发送方式', html: addonRow() + join(kit, 'protocol') + connectionRow(lock) + toggleRow('addon_mvu_force', 'mvu', lock) },
       { title: titleOf('params'), fold: 'params', note: '温度 ' + draft.params.temperature.toFixed(2), html: parameter('temperature', 'temp', 0, 2, .01, .05, fixed) + parameter('top_p', 'topP', 0, 1, .01, .01, fixed) + toggleRow('hemini_dynamic_guard', 'startCue', lock) },
-      { title: '角色卡与世界书', fold: 'lore', note: countOn(cfg, lore.split(' ')), html: join(kit, lore) }, { title: '工具调用', fold: 'tools', note: cfg.mode !== 'full' ? '当前模式不可用' : !cfg.toolBody ? '全部关闭' : countOn(cfg, ['toolBody', 'lightRoute']), html: join(kit, tools) },
+      { title: '角色卡与世界书', fold: 'lore', note: countOn(cfg, lore.split(' ')), html: join(kit, lore) },
       { title: '排序与线路', fold: 'order', note: countOn(cfg, order.split(' ')), html: join(kit, order) + regexRow('004', lock) + join(kit, 'protocolReset') }];
   },
   wake(lock) {
@@ -244,19 +256,20 @@ function regexNotice() {
 // ── 全部功能 ── 搜索和说明书是同一页：不输入就是一本目录，输入就筛。只匹配界面文案和常见叫法，不读聊天。
 const aliases = {
   auto:'自动总结 自动成卷 记忆 失忆', semantic:'向量化 召回 重排 BGE 硅基流动 检索 API', float:'悬浮窗 悬浮按钮 悬浮球', bar:'底边栏 齿轮 快捷栏', top:'输入框 横条 快捷栏',
-  lightRoute:'防路由 线路 工具回执', routeRefresh:'刷新线路 更换 缓存 排版', schemes:'推荐 组合 一键 预设 均衡开局 自主扮演 直出正文 缓慢升温',
+  pluginEntry:'插件破限 蜀山 创意工坊 下载 插件面板', apiConnection:'切换连接 线路 模型 API', schemes:'推荐 组合 一键 预设 均衡开局 自主扮演 直出正文 缓慢升温',
   agency:'抢话 防抢话 半抢话 代写 控制 不代笔 轻度代笔 完整代笔 替我说话', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速', account:'登录 注册 云端 备份 换电脑 换设备 同步 恢复码 密码', dual:'双线 平行 视点 切换 重要角色', bilingual:'翻译 英文 日文 法文 韩文 英语 日语 法语 韩语 外语 中英 中日 中法 中韩 翻译腔 八股 古文 双语', draftShow:'底稿 原文 对照 英文 日文 折叠 隐藏', pov:'导演 上帝视角 旁观 编剧 我 你 他 她 视角 第一人称 第二人称 第三人称',
   echo:'复读 重复 开场 复述', style:'明快爽文 轻小说 松弛幽默 细腻暧昧 欢脱网文 笔调 文笔', intimate:'R18 成人 亲密 慢火温存 强势征服 狂野极限 档位', intBase:'R18 底座 成人', intChoices:'慢火温存 强势征服 狂野极限 混搭', intBdsm:'调教 束缚', intPref:'底栏 3 档',
   words:'字数 篇幅 长度 正文 上限 下限 范围 太长 太短', native:'英文 思考中 隐藏 推理', limit:'字数 截断 断掉 长度 token 上限', manual:'归档模型 副模型 总结模型 独立 API OpenAI Gemini Claude 失忆 总结 归档 账本 笔记 忘记 人物档案 剧情梗概 物品 约定',
-  toolBody:'工具调用 兼容 插件 正文 通道', updates:'版本 升级 检查', rollback:'回滚 还原 降级 退回 旧版 上一版 更新', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
+  updates:'版本 升级 检查', rollback:'回滚 还原 降级 退回 旧版 上一版 更新', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
   slateShow:'思维链 折叠 五栏 隐藏 COT', slate:'COT 五栏 思考 局势 因果 黑箱 活人 镜头', rx014:'正文美化 字体 排版', mvu:'变量 MVU 状态栏 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p', receipt:'诊断 原因 断流 缓存 用量 token 预览',
-  errorLog:'错误 日志 报错 截断 空回 反馈 导出', retry:'拒答 道歉 重试 拒绝', reconnect:'断流 续写 中断', prefix:'缓存 前移', context:'人物 世界书 动态角色资料', world:'世界书 后置', plugs:'扩展 插件 关闭 停用 禁用 恢复 冲突 卡顿 一键', sound:'声音 音效 静音 提示音', theme:'深色 浅色 黑 白 夜间 主题', tavernLook:'浮城 潮痕 美化 皮肤 同步配色 酒馆主题 安装主题 背景 界面',
-  options:'行动 建议 选择', clock:'时间 地点 天气 日期', natural:'八股 套话 AI味 数字 数值 报数', diction:'现代 白话 古文腔 翻译腔 语体', effort:'推理强度 思考 reasoning', slateOnly:'关闭思考 省钱 快', restore:'重置 默认 恢复', handbook:'帮助 说明 查找', guide:'教程 帮助', protocol:'满血 兼容 原生 协议', keep:'近期 原文', batch:'分卷',
+  errorLog:'错误 日志 报错 截断 空回 反馈 导出', mindShield:'心声 全知 防全知 隔离 内心 偷听', retry:'拒答 道歉 重试 拒绝', reconnect:'断流 续写 中断', prefix:'缓存 前移', context:'人物 世界书 动态角色资料', world:'世界书 后置', plugs:'扩展 插件 关闭 停用 禁用 恢复 冲突 卡顿 一键', sound:'声音 音效 静音 提示音', theme:'深色 浅色 黑 白 夜间 主题', tavernLook:'浮城 潮痕 美化 皮肤 同步配色 酒馆主题 安装主题 背景 界面',
+  options:'行动 建议 选择', clock:'时间 地点 天气 日期', natural:'八股 套话 AI味 数字 数值 报数', diction:'现代 白话 古文腔 翻译腔 语体', antiCeo:'霸总 支配 防支配 反支配 训话 占有 宠爱 压迫 强迫 边界', effort:'推理强度 思考 reasoning', slateOnly:'关闭思考 省钱 快', restore:'重置 默认 恢复', handbook:'帮助 说明 查找', guide:'教程 帮助', protocol:'满血 兼容 原生 协议', keep:'近期 原文', batch:'分卷',
 };
 function finderList() {
   const words = ui.query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const groups = TABS.map(tab => {
     const hits = [...(finderGroups[tab.key]||'').split(' ').filter(Boolean),...[...workDetail.keys()].filter(k=>workDetail.get(k).tab===tab.key)].filter(k => {
+      if (k === 'apiConnection' && !heminiLines.status()) return false;
       if (!env.regexAvailable && (/^rx/.test(k) || k === 'slateShow')) return false;
       if ((k === 'native' && !nativeReasoningView.available()) || (k === 'rollback' && !externalUpdater?.previous) || (['updates', 'autoUpdate'].includes(k) && !externalUpdater) || (k === 'packUpdate' && !heminiTheme.pack.shown)) return false;
       const text = [tab.label, titleOf(k), aliases[k], hintOf(k), moreOf(k)].join(' ').toLowerCase();
@@ -284,7 +297,7 @@ function sampleState(d = draft) {
   const agency = getAgency(p), pace = getPace(p), level = quickR18Level(p), info = wordStatus(d);
   return {
     name: personaName(), style: getStyle(p), agency, pace, agencyName: AGENCY_ITEMS.find(x => x.id === agency)?.label, paceName: PACE_ITEMS.find(x => x.id === pace)?.label,
-    lang: getLang(p), draftShow: getDraftShow(d.regexes), pov: getPovMode(p), echo: !!p.hemini_echo_player, dual: !!p.hemini_pov_dual, dialogue: !!p.hemini_high_dialogue, natural: !!p.craft_anti_cliche_kinematics, diction: !!p.hemini_modern_diction, persona: !!p.craft_character_stance_speech,
+    lang: getLang(p), draftShow: getDraftShow(d.regexes), pov: getPovMode(p), echo: !!p.hemini_echo_player, dual: !!p.hemini_pov_dual, dialogue: !!p.hemini_high_dialogue, natural: !!p.craft_anti_cliche_kinematics, diction: !!p.hemini_modern_diction, persona: !!p.craft_character_stance_speech, antiCeo: !!p.hemini_anti_ceo,
     words: !p[HeminiWords.id] ? null : d.own ? (w => w ? [+w.min, +w.max] : [1700, 2400])(HeminiWords.read(d.own.content)) : wordRangeUnavailable() || !info.patch ? [1700, 2400] : [info.patch.wordMin, info.patch.wordMax],
     clock: !!p.addon_scene_clock, slate: !!p.hemini_slate_cot, slateShow: getCotDisplay(d.regexes) === 'hide' ? 'hide' : 'fold', mind: getMindMode(p) === 'multi' ? 'end' : getMindMode(p), options: !!p.addon_guided_options,
     level, bdsm: level === 3 ? !!p.hemini_r18_bdsm : !!d.bdsmPref,

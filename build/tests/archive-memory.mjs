@@ -25,9 +25,10 @@ export async function testArchiveMemory({se,ctx,oai,win,storage,check,reset,fire
     {
       const failure='抱歉，我无法满足这个请求。', role='“抱歉，我无法满足这个请求。”他说。';
       start(['先前的有效输入一',failure,'先前的有效输入二',role]);
-      let input='';
-      ctx.generateRaw=async arg=>{input=arg.prompt; return JSON.stringify({volume_summary:'合成回忆',ledger:{}});};
-      const ok=(await archive()).ok;
+      const requests=[];
+      ctx.generateRaw=async arg=>{requests.push(arg); return JSON.stringify({volume_summary:'合成回忆',ledger:{}});};
+      const ok=(await archive()).ok, input=requests[0]?.prompt||'';
+      verify(requests.length===1 && !requests[0].tools && !requests[0].tool_choice,'跟随主模型的归档只发一次普通请求');
       verify(ok && input.includes('先前的有效输入一') && input.includes(role) && input.split(failure).length===2,
         '纯服务提示不送入归档，保留玩家发言和角色原话');
       verify(ok && ctx.chat[2].mes===failure && !ctx.chat[2].is_system && !sum().volumes[0].hiddenIds.includes(2),
@@ -209,13 +210,14 @@ export async function testArchiveMemory({se,ctx,oai,win,storage,check,reset,fire
     let posts=[];
     win.fetch=async(url,o)=>{posts.push(JSON.parse(o.body));return {ok:false,status:400,json:async()=>({error:{message:'tools are not supported'}})}};
     const refused=await archive();
-    verify(!refused.ok&&posts.length===2&&posts[0].tools[0].function.name==='hemini_archive'&&posts[0].tool_choice==='required'&&
-      !posts[1].tools && !posts[1].tool_choice && !sum()?.volumes?.length&&!ctx.chat[1].is_system,'服务明确不支持工具时只改一次协议，故障不吞原文');
+    verify(!refused.ok && posts.length===1 && !posts[0].tools && !posts[0].tool_choice &&
+      !sum()?.volumes?.length && !ctx.chat[1].is_system,'独立归档直接请求 JSON，接口拒绝时不补发、不隐藏原文');
     win.fetch=async(url,o)=>{posts.push(JSON.parse(o.body));return {ok:true,json:async()=>({choices:[{message:{content:json}}]})}};
     const followup=await archive();
     const restored = sum()?.volumes?.[0];
-    verify(followup.ok && posts.length===3 && !posts[2].tools && restored?.summary === '测试纪要' &&
-      restored.hiddenIds.length && restored.hiddenIds.every(i=>ctx.chat[i].is_system && JSON.stringify(posts[2]).includes('[第 '+i+' 楼')),'同一独立连接记住格式，直接用普通请求归档');
+    verify(followup.ok && posts.length===2 && !posts[1].tools && !posts[1].tool_choice && restored?.summary === '测试纪要' &&
+      restored.hiddenIds.length && restored.hiddenIds.every(i=>ctx.chat[i].is_system && JSON.stringify(posts[1]).includes('[第 '+i+' 楼')),
+      '再次归档只发一次普通请求，按 JSON 纪要隐藏对应楼层');
     let cached;
     win.fetch=async(url,o)=>{cached={url,headers:o.headers};return {ok:true,json:async()=>({data:[{id:'a'},{id:'b'}]})}};
     verify((await se.api.models({...form,url:'https://new.invalid/v1',key:''})).length===2&&!cached.headers.Authorization,'换地址不沿用之前的密钥');

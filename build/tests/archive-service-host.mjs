@@ -5,14 +5,11 @@ export async function testArchiveService({page,errors}) {
   const sent = [], name = 'gemini-3.5-flash';
   const answer = (n,end='stop') => ({json:{choices:[{finish_reason:end,
     message:{role:'assistant',content:JSON.stringify({volume_summary:'站台纪要'+n,ledger:{inventory:'票据'+n}})}}]}});
-  const tool = (n,reason='tool_calls')=>({json:{choices:[{finish_reason:reason,message:{role:'assistant',content:null,
-    tool_calls:[{id:'archive_'+n,type:'function',function:{name:'hemini_archive',arguments:answer(n).json.choices[0].message.content}}]}}]}});
-  const checkTool = data=>{
-    assert.equal(data.tool_choice,'required');
-    assert.deepEqual(data.tools.map(t=>t.function.name),['hemini_archive']);
-    assert.deepEqual(data.tools[0].function.parameters.required,['volume_summary','ledger','events']);
+  const checkJson = data => {
+    assert(!data.tools?.length && !data.tool_choice && !data.toolConfig);
+    assert.match(JSON.stringify(data.messages), /volume_summary/);
   };
-  let reply=tool(1);
+  let reply=answer(1);
   await page.route('**/api/backends/chat-completions/generate',async route=>{
     sent.push(route.request().postDataJSON());
     if (reply==='abort') return route.abort('failed');
@@ -50,7 +47,7 @@ export async function testArchiveService({page,errors}) {
     assert.equal(sent.length,before+1);
     const data=sent.at(-1);
     assert(data.model===name && data.stream===false && data.messages.length===2);
-    checkTool(data);
+    checkJson(data);
     assert(!data.messages[1].content.includes('车次29'));
     return await status();
   };
@@ -63,7 +60,7 @@ export async function testArchiveService({page,errors}) {
   const sampleErr = message=>({json:{error:{message}}});
   const generic='请核对模型配置、返回格式或聊天是否变化';
   const cases=[
-    [sampleErr('Bad Request: tools are not supported'),/不支持工具/],
+    [sampleErr('Bad Request: tools are not supported'),/拒绝|参数/],
     [sampleErr('Bad Request'),/拒绝|参数|请求无效|请求有误/],
     [sampleErr('Too Many Requests'),/频繁|限流|稍后/],
     [sampleErr('Prompt was blocked due to : SAFETY'),/拦截了总结输入/],
@@ -71,8 +68,8 @@ export async function testArchiveService({page,errors}) {
     [sampleErr('Provider error with dummy-token-654'),/后台/],
     [sampleErr('context_length_exceeded'),/减少每卷消息数/],
     [answer(2,'length'),/输出上限/],
-    [tool(2,'length'),/输出上限/],
-    [tool(2,'content_filter'),/过滤了总结输出/],
+    [{body:'null',contentType:'application/json'},/未返回文本/],
+    [sampleErr('Bad Request: tool_choice is unsupported'),/拒绝|参数/],
     [{json:{...answer(2,'length').json,usage:{completion_tokens_details:{reasoning_tokens:2378}}}},/思考用了 2378 Token/],
     [{json:{...answer(2).json,status:'incomplete',incomplete_details:{reason:'max_output_tokens'},usageMetadata:{thoughtsTokenCount:8191}}},/思考用了 8191 Token/],
     [{json:{...answer(2).json,status:'incomplete'}},/中断/],
@@ -124,6 +121,7 @@ export async function testArchiveService({page,errors}) {
     reply=value;
     const result=await page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().summarizeNow(false));
     assert.equal(sent.length,n+1);
+    checkJson(sent.at(-1));
     assert(!result.ok && expected.test(result.msg) && !result.msg.includes('X-Archive'),result.msg);
     assert.deepEqual(await snapshot(),saved);
     return sent.at(-1);
@@ -133,7 +131,6 @@ export async function testArchiveService({page,errors}) {
     for(const [reason,msg] of [['length',/输出上限/],[' MAX_TOKENS ',/输出上限/],['safety',/过滤了总结输出/],
       ['content_filter',/过滤了总结输出/],['blocklist',/过滤了总结输出/],['recitation',/过滤了总结输出/],['refusal',/拒绝生成/]]){
       const d=await attempt(answer(2,reason),msg);
-      checkTool(d);
       assert.equal(d.max_tokens,mode==='main'?65535:16384);
       if(mode==='profile'){
         assert.equal(d.model,'pg-gemini-helium');
@@ -183,13 +180,13 @@ export async function testArchiveService({page,errors}) {
   assert(!(await auto()).ok);
   assert.equal(sent.length,before+2,'接着失败就先让过，不逐轮扣费');
   assert.deepEqual(await snapshot(),saved);
-  reply=tool(2);
+  reply=answer(2);
   await page.evaluate(()=>window.__heminiPanelRuntime.getSummaryEngine().updateCfg({customModel:'fixture-backup'}));
   assert.equal(sent.length,before+2,'改设置时不后台请求');
   assert((await auto()).ok,'换总结模型后下一次自动归档能继续');
   assert.equal(sent.length,before+3);
   assert.equal(sent.at(-1).model,'fixture-backup');
-  checkTool(sent.at(-1));
+  checkJson(sent.at(-1));
   assert(!sent.at(-1).messages[1].content.includes('车次29'));
   const result=await snapshot();
   assert.deepEqual(result.volumes,[[1,14],[15,28]]);
@@ -197,5 +194,5 @@ export async function testArchiveService({page,errors}) {
   assert.equal(result.total,35);
   assert.deepEqual(result.hidden,Array.from({length:28},(_,i)=>i+1));
   assert.equal(errors.length,0);
-  console.log('归档回归通过。三条连接的归档工具、截断保护、参数隔离、思考档和额度通过。切换模型后第二卷成功，开场与最近六条保留。');
+  console.log('归档回归通过。三条连接的 JSON 直发、截断保护、参数隔离、思考档和额度通过。切换模型后第二卷成功，开场与最近六条保留。');
 }

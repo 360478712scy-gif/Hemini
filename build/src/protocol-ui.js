@@ -7,8 +7,8 @@ function createProtocolUI(semantic) {
   const reasons = { unknown: '未提供', stop: '正常结束', length: '达到上限', blocked: '服务端拦截',
     error: '连接异常', disconnect: '连接中断', tool: '调用工具' };
   const retryLabels = { running: '正在同楼重抽', received: '已收到新回复', repeat: '重试次数已用完，仍未收到正文',
-    pending: '等待酒馆完成上一轮', budget: '等待时间不足，保留已有回复',
-    interrupted: '重试已中断', failed: '未收到可用的新回复', timeout: '未收到文字，已停止重试' };
+    pending: '等待酒馆完成上一轮',
+    interrupted: '重试已中断', failed: '未收到可用的新回复' };
   const part = { clock: '时间栏', options: '选项', think: '思考块', thinking: '思考块', mind: '心声',
     mind_veil: '遮盖心声', mind_log: '独白', updatevariable: '变量更新', events: '事件' };
   const role = { system: '设定', user: '用户', assistant: '角色', tool: '工具', other: '其他' };
@@ -17,7 +17,7 @@ function createProtocolUI(semantic) {
     scenario: '场景', dialogueExamples: '对话示例', worldInfoBefore: '前置世界书', worldInfoAfter: '后置世界书',
     newMainChat: '对话起点', newChat: '对话起点', hemini_memory_summary: '剧情档案',
     hemini_slate_cot: '思维链', hemini_cot_full_mode: '完整思维链', hemini_dynamic_guard: '正文标记',
-    hemini_high_dialogue: '对白', craft_character_stance_speech: '人物立场', craft_anti_cliche_kinematics: '自然文笔', hemini_modern_diction: '现代白话',
+    hemini_high_dialogue: '对白', craft_character_stance_speech: '人物立场', craft_anti_cliche_kinematics: '自然文笔', hemini_modern_diction: '现代白话', hemini_anti_ceo: '防霸总化',
     addon_guided_options: '行动选项', addon_scene_clock: '时间栏', addon_speaker_mark: '人物头像', addon_story_summary: '剧情摘要', addon_mvu_force: '状态栏、插图与 MVU 同步', hemini_pov_dual: '双视角',
     hemini_echo_player: '复述玩家对话', hemini_word_count_2000: '篇幅',
   };
@@ -27,21 +27,11 @@ function createProtocolUI(semantic) {
   let api, host, root, releaseTheme, restoreFocus, tab = 'health', index = 0;
   const serviceLabel = o => o?.apologyOnly ? HeminiRetryCopy.apology :
     o?.explanationOnly ? HeminiRetryCopy.explanation : o?.pgNotice ? HeminiRetryCopy.notice : '';
-  const label = r => r?.retry === 'timeout' ? '重试等待超时' :
-    (r?.result?.classification==='possible_refusal' && serviceLabel(r.result)) ||
+  const label = r => (r?.result?.classification==='possible_refusal' && serviceLabel(r.result)) ||
     HeminiResponse.labels[r?.result?.classification] || '等待发言';
   function channelName(r) {
-    const c = r?.channel;
-    if (!c) return '';
-    const direct = c.stream ? '直出流式' : '普通直出';
-    if (c.path === 'direct') return c.reason ? '已回退到酒馆原通道 · ' + c.reason : direct;
-    if (c.path === 'pending' && c.sent === false) return '工具调用 · 等待酒馆发包';
-    if (c.path === 'pending') return c.updates ? '工具调用 · 正在接收文字' : '工具调用 · 等待文字';
-    if (c.path === 'tool') return '工具调用 · ' + (!c.updates ? '未收到可用正文' : c.incomplete ? '部分收到' : c.updates > 1 ? '分次到达' : '整段到达');
-    if (c.path === 'text' && c.shared && !c.incomplete) return '与插件共用工具 · 模型返回普通文字';
-    if (c.path === 'text') return c.incomplete ? '已请求工具 · 未收到可用回复' : '已请求工具 · 只收到普通文字';
-    if (c.path === 'external') return '酒馆原通道 · 其他工具接管';
-    return c.path === 'stopped' ? '工具调用 · 已停止' : '工具调用 · 接收中断';
+    if (r?.result?.classification === 'tool' || r?.result?.upstream === 'tool') return '酒馆工具';
+    return r?.channel ? (r.channel.stream ? '直出流式' : '普通直出') : '';
   }
   const btn = (cmd, text, cls = 'quiet', attr = '') => '<button type="button" class="' + cls + '" data-p="' + esc(cmd) + '" ' + attr + '>' + esc(text) + '</button>';
   const head = title => '<div class="sec-lbl">' + esc(title) + '</div>';
@@ -54,11 +44,9 @@ function createProtocolUI(semantic) {
   const group = (...parts) => '<div class="p-caption">' + parts.filter(Boolean).map(s => '<span>' + esc(s) + '</span>').join('') + '</div>';
   const sw = (name, value, title, locked) => toggleSwitch(name, value, title, locked).replace('data-act=', 'data-p=');
 
-  const oldScriptNotice = () => HeminiToolBody?.legacyActive(adapter.getST()) ?
-    '旧版独立脚本仍在运行，可能接管当前预设。请在本轮回复结束后刷新酒馆。' : '';
   // 每项设置各给一行，摆在哪一页、收在哪一组由面板决定。用不了的时候说明缺什么，不留一个灰按钮让人猜。
   function parts(locked) {
-    const { config: c, canRepair, routeLayout } = api.snapshot(true);
+    const { config: c, canRepair } = api.snapshot(true);
     const full = c.mode === 'full', off = c.mode === 'off';
     const needFull = '需将「消息整理」设为「满血」。';
     const row = (key, desc, control, stack) => '<div class="set-row' + (stack ? ' stack' : '') + '" data-setting="' + key + '">' +
@@ -94,21 +82,7 @@ function createProtocolUI(semantic) {
       retrieval: flag('retrieval', 'retrieval', full && c.context, full ? '需先开启「角色资料筛选」。' : needFull),
       protocolReset: row('protocolReset', hintOf('protocolReset'), action('defaults', '重置')),
     };
-    for (const key of Object.keys(HeminiAdvanced.switches)) if (key !== 'retrieval') out[key] = flag(key);
-    if (Object.hasOwn(c, 'toolBody')) {
-      out.toolBody = flag('toolBody');
-      const needBody = !full ? needFull : !c.toolBody ? '请先开启「工具调用」。' : '';
-      out.lightRoute = flag('lightRoute', 'lightRoute', !needBody, needBody);
-      const disabled = needBody || (!c.lightRoute ? '请先开启「防路由」。' : routeLayout == null ? '请先打开单人聊天。' : '');
-      const label = routeLayout ? '排版 ' + routeLayout : routeLayout == null ? '未选择聊天' : '默认';
-      const line = heminiLines.status();
-      const connectionHint = line?.on ? '当前连接为「' + line.name + '」。' : line ? '' : '可在酒馆的「API 连接」中添加其他连接。';
-      out.routeRefresh = row('routeRefresh', connectionHint + (disabled ? disabled + '随后可更换排版。' : hintOf('routeRefresh')),
-        '<div data-layout="' + esc(label) + '"><div class="row-acts">' +
-        '<button type="button" class="plain sm" data-act="switchLine"' + (locked || !line || heminiLines.busy ? ' disabled' : '') + '>切换连接</button>' +
-        action('routeLayout|next', '更换排版', !!disabled) +
-        (routeLayout ? action('routeLayout|restore', '恢复默认') : '') + '</div></div>', true);
-    }
+    for (const key of Object.keys(HeminiAdvanced.switches)) if (key !== 'retrieval') out[key] = key === 'mindShield' ? flag(key,key,true) : flag(key);
     return out;
   }
   const logLine = () => {
@@ -117,14 +91,14 @@ function createProtocolUI(semantic) {
   };
   // 右页用的一张小结：上一条回复怎么样，这一轮发了些什么。
   function brief() {
-    const { records, config: c, connected } = api.snapshot(), r = records[0], old = oldScriptNotice();
+    const { records, config: c, connected } = api.snapshot(), r = records[0];
     const off = c.mode === 'off';
-    const bad = ['length_limit', 'transport_error', 'wait_timeout', 'retry_timeout', 'provider_blocked', 'possible_refusal', 'empty', 'malformed_output', 'render_loss'].includes(r?.result?.classification);
+    const bad = ['length_limit', 'transport_error', 'provider_blocked', 'possible_refusal', 'empty', 'malformed_output', 'render_loss'].includes(r?.result?.classification);
     return {
-      mode: c.mode, config: c, connected, notice: old, has: !!r, bad,
-      title: old ? '旧版脚本还在运行' : !connected || off ? '使用酒馆默认方式发送' : r ? label(r) : '暂无记录',
-      text: old || (!connected ? '当前酒馆未提供所需接口。' : off ? '「消息整理」为「原生」，暂无记录。' :
-        r ? [channelName(r), r.retry ? retryLabels[r.retry] : ''].filter(Boolean).join('，') : '发送消息后，此处将显示发送方式、接收结果和重试情况。'),
+      mode: c.mode, config: c, connected, has: !!r, bad,
+      title: !connected || off ? '使用酒馆默认方式发送' : r ? label(r) : '暂无记录',
+      text: !connected ? '当前酒馆未提供所需接口。' : off ? '「消息整理」为「原生」，暂无记录。' :
+        r ? [channelName(r), r.retry ? retryLabels[r.retry] : ''].filter(Boolean).join('，') : '发送消息后，此处将显示发送方式、接收结果和重试情况。',
       meter: r && !off && r.metrics ? meter(r) : '',
       logs: heminiErrorLog.list().slice(0, 3),
     };
@@ -159,7 +133,7 @@ function createProtocolUI(semantic) {
     const { row, counts: n } = s;
     const labels = { ok:'收到正文', blocked:'服务商拦截', refusal:'疑似文本拒答', http:'接口错误', network:'连接失败',
       service:'服务错误', timeout:'超时', cut:'断流', length:'达到上限', empty:'空回复', lost:'显示异常',
-      malformed:'格式异常', tool:'工具未完成正文', unknown:'未确认结束', stopped:'已停止' };
+      malformed:'格式异常', tool:'酒馆工具调用', unknown:'未确认结束', stopped:'已停止' };
     const change = (a,b) => a === b ? b || '未提供' : (a || '未提供') + ' → ' + (b || '未提供');
     const titles = { model:'模型', version:'版本', provider:'服务商' };
     const drift = (s.changed || []).map(d => field('上次 → 本次 · ' + titles[d.key], change(d.a, d.b))).join('');
@@ -180,18 +154,16 @@ function createProtocolUI(semantic) {
     const o = r.result, m = r.metrics, first = r.lcp?.first;
     // 结束标记说明连接是否传完，不能单凭 stop 判断写出了正文。
     const uncertain = o.classification==='possible_refusal' && !serviceLabel(o);
-    const ended = HeminiResponse.completion(o,r.channel)==='stop';
-    const partial = r.channel?.incomplete && !o.stopped && ['unknown','tool','stop'].includes(o.upstream);
-    const endText = r.channel?.emptyStop && ended ? '接口正常结束，但没返回正文' : partial ? (r.channel.path==='error' ? '流式传输或解析中断' : '工具回包不完整') :
-      !ended ? reasons[o.upstream] : serviceLabel(o) ? '仅收到服务提示，未收到正文' :
-      uncertain ? '服务已结束回复，请核对原文' : o.upstream==='tool' ? '工具已回传完整数据' : reasons[o.upstream];
+    const endText = o.upstream !== 'stop' ? reasons[o.upstream] || reasons.unknown :
+      serviceLabel(o) ? '仅收到服务提示，未收到正文' : uncertain ? '服务已结束回复，请核对原文' :
+      o.classification === 'empty' ? '接口正常结束，但没返回正文' : reasons.stop;
     const retryText = uncertain && r.retry==='received' ? '疑似拒答，已保留原回复' : retryLabels[r.retry];
     const seconds = ms => ms < 100 ? '不足 0.1 秒' : (ms / 1000).toFixed(1) + ' 秒';
     const flag = o.upstream === 'blocked' || o.possibleRefusal ? '' : o.bodyPresent ? '<span class="tag teal">有正文</span>' : o.recoveredChars ?
       '<span class="tag">临时显示</span>' : o.bodyPresent === false ? '<span class="tag">未见正文</span>' : '';
     const result = o.classification === 'missing_optional' ? '缺少' + o.missing.map(k => part[k] || k).join('、') : label(r);
     return '<div class="p-status"><h3>' + esc(result) + '</h3>' + (['received', 'complete', 'empty'].includes(o.classification) ? '' : flag) + '</div>' +
-      group(channelName(r), r.effort ? '已附上思考强度 ' + r.effort : '') +
+      group(channelName(r)) +
       (o.slateMissing && o.ended && !o.stopped && !o.failed ? note('本轮已发送五栏要求，回复中没有完整的五栏。') : '') +
       (o.variableBlock || o.variableRecord ? group(
         o.variableBlock === 'incomplete' ? 'MVU · 变量块未闭合' : o.variableBlock ? 'MVU · 已收到变量块' : 'MVU',
@@ -200,29 +172,15 @@ function createProtocolUI(semantic) {
         note('尚未确认 MVU 处理了这条回复。已有记录可能是初始值。请等解析结束，若最新回复的状态仍不对，可点击「重新处理变量」。') : '') +
       (o.variableProcessing && !o.variableRecord && o.ended && !o.stopped && !o.failed ?
         note('MVU 已开始处理。若解析结束后最新回复仍没有记录，可点击「重新处理变量」。') : '') +
-      (r.channel?.session ? group('分层对话 · 已使用', (r.channel.session.opening ? '含开场 · ' : '') +
-        '历史 ' + r.channel.session.archived + ' 组' + (r.channel.session.live ? ' · 已同步世界书' : '')) :
-        r.channel?.sessionSkip ? group('分层对话 · 本轮未使用', r.channel.sessionSkip) : '') +
-      (r.channel?.pairs ? group('对话配对 · ' + r.channel.pairs + ' 组', '保留原提示词位置') :
-        r.channel?.pairSkip ? group('对话配对 · 本轮未使用', r.channel.pairSkip) : '') +
-      (r.channel?.formHistory ? group('开场表单 · 已精简历史', '保留原页面') : '') +
-      (r.channel?.form ? group('开场表单 · 已识别提交', '保留原页面') :
-        r.channel?.sources && !r.channel.session ? group('本轮世界书 · 单独传递', '保留原对话') : '') +
-      (o.upstream === 'blocked' ? note((r.channel?.filtered ? '上游返回了内容过滤标记（content_filter）。' : '上游返回了拦截标记。') +
-        (r.background ? '已保留最后收到的提示或文字。' : r.retry ? '原回复保留在候选中。' : '已保留收到的内容。')) :
-        r.channel?.path === 'text' && !r.channel.incomplete && !r.channel.shared ? note('本轮已要求使用正文工具。酒馆没有识别到对应参数，已保留普通文字。') : '') +
-      (r.channel?.path === 'pending' && r.channel.sent !== false && !r.channel.updates ?
-        note('有些连接会在完成时一次交回全文。中途断开时，只能保留已经收到的文字。') : '') +
+      (o.upstream === 'blocked' ? note((o.contentFilter ? '上游返回了内容过滤标记（content_filter）。' : '上游返回了拦截标记。') +
+        (r.background ? '已保留最后收到的提示或文字。' : r.retry ? '原回复保留在候选中。' : '已保留收到的内容。')) : '') +
       group('结束原因 · ' + endText,
         o.streamChars == null ? '' : '流式接收 ' + o.streamChars + ' 字符',
         o.storedChars == null ? '' : '已存 ' + o.storedChars + ' 字符') +
       delivery(r) +
       (o.firstFrameMs != null ? group('首段数据 ' + seconds(o.firstFrameMs),
         o.firstTextMs == null ? '未收到流式文字' : '首段文字 ' + seconds(o.firstTextMs)) : '') +
-      (r.channel?.envelope ? group('已还原整包回复',r.channel.envelope==='json' ? '接口直接返回了整包 JSON' : '流式连接收到了一条完整消息') : '') +
-      (r.channel?.coalesced ? group('已合并 ' + r.channel.coalesced + ' 次空白刷新',
-        '共收到 ' + r.channel.frames + ' 段数据') : '') +
-      (r.retry ? field(r.attempts?.[0]?.reason==='empty' ? '空回补发' : r.attempts?.[0]?.reason==='missingTool' ? '工具补发' : '拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
+      (r.retry ? field(r.attempts?.[0]?.reason==='empty' ? '空回补发' : '拒答重试', (r.retryAttempt ? r.retryAttempt + ' / ' + r.retryLimit + ' · ' : '') +
         (r.retryWait ? '等待 ' + r.retryWait + ' 秒 · ' : '') + retryText) :
         r.retrySkip ? field('拒答重试', r.retrySkip) :
         o.ended && o.contentFilter && !o.apologyOnly && !o.pgNotice && !o.explanationOnly ?
@@ -311,12 +269,11 @@ function createProtocolUI(semantic) {
     root.querySelector('.hd-meta').textContent = tab === 'logs' ? '本地记录 · 最近十份' : '本地记录 · 最近三次';
     const unfolded = keep ? [...body.querySelectorAll('details[open]')].map(d => d.querySelector('summary')?.textContent) : [];
     for (const b of root.querySelectorAll('.p-tabs button')) b.setAttribute('aria-pressed', String(b.dataset.p === 'tab|' + tab));
-    const warning = tab === 'health' ? oldScriptNotice() : '';
-    body.innerHTML = (warning ? note(warning) : '') + (tab === 'logs' ? logs() : tab === 'packet' ? packet(r, state) :
+    body.innerHTML = tab === 'logs' ? logs() : tab === 'packet' ? packet(r, state) :
       tab === 'routing' ? routing(r, state) : r ? health(r) :
       '<div class="p-status"><h3>' + (state.config.mode === 'off' ? '原生发送' : '等待发言') + '</h3></div>' +
       note(state.config.mode === 'off' ? '协议已暂停。' : state.connected ?
-        '下一轮会显示正文接收情况和消息变化。' : '当前客户端沿用原生发送。'));
+        '下一轮会显示正文接收情况和消息变化。' : '当前客户端沿用原生发送。');
     const pre = body.querySelector('pre');
     if (pre && r?.preview) pre.textContent = JSON.stringify(r.preview, null, 2);
     for (const d of body.querySelectorAll('details')) if (unfolded.includes(d.querySelector('summary')?.textContent)) d.open = true;

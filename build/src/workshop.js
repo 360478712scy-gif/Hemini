@@ -36,27 +36,49 @@ const heminiShop = (() => {
   const FRAME = () => '<div class="still" aria-hidden="true"></div><canvas class="street" aria-hidden="true"></canvas><div class="shade" aria-hidden="true"></div><main class="page"><div class="in" data-home></div><div class="in" data-rest hidden></div></main><nav class="rail" aria-label="工坊分区"></nav>' +
     '<header class="top"><div class="brand" aria-hidden="true">' + svgIcon('emblem') + '<b>HEMINI</b><i></i><span>创意工坊</span></div><div class="seek"><label>' + ico('find') + '<input type="search" class="seek-in" maxlength="60" placeholder="搜索作品、作者或标签" aria-label="搜索作品、作者或标签"><kbd aria-hidden="true">/</kbd></label><div class="hint" hidden></div></div><div class="tools">' + act('write', ico('pen') + '<span>发布作品</span>', 'tool') + act('panel', svgIcon('emblem') + '<span>Hemini 设置</span>', 'tool') + '</div><button type="button" class="x" data-act="close" aria-label="关闭"></button></header>';
 
+  // 同一酒馆可以轮流登录不同工坊账号。访客与各账号分别记住选择，不跟随作品同步。
+  const viewerId = () => heminiCloud.me.login && heminiCloud.me.id ? 'u-' + heminiCloud.me.id : 'guest';
+  function readChoice() {
+    const value = data.visibility?.[viewerId()];
+    data.adultAsked = typeof value === 'boolean';
+    data.adult = value === true;
+  }
+  function rememberChoice(value) {
+    data.visibility = { ...data.visibility, [viewerId()]:value };
+    readChoice(); persist();
+  }
+  async function showAddon() {
+    data = restore(); readChoice();
+    if (!data.adult) {
+      const ctx = adapter.getST(), title = '该插件是成人向作品，是否打开成人向作品显示？';
+      const hint = '打开后，工坊也会显示其他成人向作品。可在工坊设置中关闭。';
+      const ok = ctx?.Popup?.show?.confirm
+        ? await ctx.Popup.show.confirm(title, hint, { okButton:'已满 18 岁，打开显示', cancelButton:'取消' }) === (ctx.POPUP_RESULT?.AFFIRMATIVE ?? 1)
+        : W.confirm(title + '\n' + hint);
+      if (!ok || runtimeDisposed) return;
+      rememberChoice(true);
+    }
+    show({ v:'browse', addon:true });
+  }
   function show(to = {}) {
     if (ui?.leaving) ui.end(); if (ui || runtimeDisposed) return; if (activeTeardown) try { activeTeardown(false); } catch { }
-    // 同一酒馆可以轮流登录不同工坊账号。访客与各账号分别记住选择，不跟随作品同步。
-    const viewerId = () => heminiCloud.me.login && heminiCloud.me.id ? 'u-' + heminiCloud.me.id : 'guest';
-    function readChoice() {
-      const value = data.visibility?.[viewerId()];
-      data.adultAsked = typeof value === 'boolean';
-      data.adult = value === true;
-    }
-    function rememberChoice(value) {
-      data.visibility = { ...data.visibility, [viewerId()]:value };
-      readChoice(); persist();
-    }
     data = restore(); readChoice(); readSavedTheme(); const back = seatNow(), host = D.createElement('div'); host.id = 'hemini-shop-host'; const root = dressUp(host), day = host.classList.contains('light-ink');
     const dlg = D.createElement('dialog'); dlg.className = 'mall' + (day ? ' day' : ''); dlg.setAttribute('aria-label', '创意工坊'); dlg.tabIndex = -1; dlg.innerHTML = FRAME();
     const ask = D.createElement('dialog'); ask.className = 'confirm-dlg'; ask.setAttribute('aria-label', '确认操作'); const note = D.createElement('div'); note.className = 'hm-toast'; note.setAttribute('role', 'status'); note.hidden = true; try { note.setAttribute('popover', 'manual'); } catch { }
     const viewer = gallery.viewer(dlg), file = D.createElement('input'); file.type = 'file'; file.hidden = true; root.append(dlg, ask, note, file); heminiLayer().append(host);
     const $ = s => dlg.querySelector(s), page = $('.page'), homeBox = $('[data-home]'), restBox = $('[data-rest]'), rail = $('.rail'), seek = $('.seek-in'), hint = $('.hint'), calm = () => heminiFx.calm(), hover = W.matchMedia?.('(hover: hover)').matches;
-    ui = { v: Object.hasOwn(PAGE, to.v || '') && to.v !== 'write' && to.v !== 'work' ? to.v : 'home', root: to.root || 'home', cat: 0, kind: '', order: 'votes', term: '', id: '', maker: '', side: 'after', draft: null, slide: {}, spin: 0, trail: [], many: BATCH, open: new Map(), folds: new Set(), host };
+    ui = { v: Object.hasOwn(PAGE, to.v || '') && to.v !== 'write' && to.v !== 'work' ? to.v : 'home', root: to.root || 'home', cat: to.addon ? heminiAssets.category('script') : 0, addon: !!to.addon, kind: '', order: 'votes', term: '', id: '', maker: '', side: 'after', draft: null, slide: {}, spin: 0, trail: [], many: BATCH, open: new Map(), folds: new Set(), host };
     let body = homeBox, part = !calm(), gone = false, hush = 0, yes = null, decline = null, timer = 0, at = 0, cases = [], ring = null, turn = null, coach = null; const wait = (fn, ms) => setTimeout(() => { if (!gone) fn(); }, ms);
-    ui.tell = t => { if (!gone) toast(t, true); }; ui.redraw = () => { if (gone || ui.draft) return; if (ui.v === 'work' && !find(ui.id) && net !== 'load') goto('home'); else draw(); };
+    // 上架后只按工坊编号打开详情。等清单时如果玩家已转去别处，留在新页面。
+    function locateAddon() {
+      if (!ui.addon || !heminiAddon.workId || ui.v !== 'browse' || ui.term || ui.kind || ui.cat !== heminiAssets.category('script')) return false;
+      const item = shown().find(x => x.id === heminiAddon.workId);
+      if (!item) return false;
+      ui.addon = false;
+      open(item.id);
+      return true;
+    }
+    ui.tell = t => { if (!gone) toast(t, true); }; ui.redraw = () => { if (gone || ui.draft || locateAddon()) return; if (ui.v === 'work' && !find(ui.id) && net !== 'load') goto('home'); else draw(); };
 
     // ── 街景 ──
     const scene = url(STREET[day ? 'day' : 'night']), street = heminiStreet.create($('.street'), { src: scene, day, calm, fail: () => $('.street')?.remove(), ready: () => $('.street')?.setAttribute('data-on', '') }); $('.still').style.backgroundImage = 'url("' + scene + '")';
@@ -155,6 +177,7 @@ const heminiShop = (() => {
     // ── 走动 ── 每一页记住从哪儿来、翻到了哪儿，返回时放回原处
     const snap = () => ({ v: ui.v, cat: ui.cat, kind: ui.kind, order: ui.order, term: ui.term, id: ui.id, maker: ui.maker, root: ui.root, many: ui.many, scroll: page.scrollTop });
     function visit(to, { keep = true, sound = 'page', top = 0, still = false } = {}) {
+      ui.addon = false;
       releaseFlight(); if (to.v !== 'installed') ui.keptOrder = null; keepDraft(); if (keep && ui.v !== 'write') { ui.trail.push(snap()); if (ui.trail.length > 30) ui.trail.shift(); } part = false; Object.assign(ui, { needs:null, draft: null, was: null, cat: 0, kind: '', many: BATCH, order: 'votes', term: '', id: '', maker: '', side: 'after', acct: '', acctHeld: null, acctWhy: '', acctBad: '', lost: '' }, to);
       ui.open.clear(); ui.folds.clear(); if (to.v === 'work') ui.folds.add('p0'); hint.hidden = true; if (sound) heminiSound.play(sound); draw({ turned: !still }); if (still) body.classList.remove('turn'); page.scrollTop = top; measure(); gaze();
     }
@@ -585,7 +608,7 @@ const heminiShop = (() => {
     if (!heminiCloud.agreed) wait(() => terms(() => wait(visibilityChoice, 100)), calm() ? 60 : 900);
     else if (!data.adultAsked) wait(visibilityChoice, calm() ? 50 : 760);
     else invite();
-    stockUp(); peek(); heminiSound.play('open'); if (calm()) return;
+    locateAddon(); stockUp(); peek(); heminiSound.play('open'); if (calm()) return;
     street.enter(); ring?.unfold(); wait(() => pulse(1100), 120); const p = from || { x: W.innerWidth / 2, y: W.innerHeight / 2 }, R = Math.hypot(Math.max(p.x, W.innerWidth - p.x), Math.max(p.y, W.innerHeight - p.y)) + 20, o = { duration: 760, easing: 'cubic-bezier(.45,0,.12,1)' };
     dlg.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'ease-out' });
     const gate = D.createElement('i'); gate.className = 'gate'; gate.style.cssText = 'left:' + (p.x - 320) + 'px;top:' + (p.y - 320) + 'px'; dlg.append(gate); const shut = () => gate.remove(); const halo = [{ transform: 'scale(0)', opacity: 1 }, { transform: 'scale(' + (R / 320).toFixed(4) + ')', opacity: 0 }];
@@ -604,6 +627,31 @@ const heminiShop = (() => {
     pack: () => { const v = restore(); return { v: 1, saved: v.saved, marks: v.marks || {}, items: Object.fromEntries(Object.values(heminiWorks.items()).filter(x => !x.id.startsWith('my-')).map(x => [x.id, { version: x.version, name: x.name, at: x.at }])) }; },
     merge: far => { const v = restore(), t = { ...v.marks }; for (const [id, at] of Object.entries(far?.marks || {})) if (Number.isFinite(at) && Math.abs(at) > Math.abs(t[id] || 0)) t[id] = at; v.marks = Object.fromEntries(Object.entries(t).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 600)); v.saved = [...new Set([...v.saved, ...(Array.isArray(far?.saved) ? far.saved : [])])].filter(id => /^[a-z0-9-]{4,24}$/.test(id) && !(t[id] < 0)); heminiWorks.keep(); }
   }); cleanupFns.push(heminiKits.onChange(() => heminiCloud.soon()));
-  return { show, get open() { return !!ui; } };
+  return { show, get open() { return !!ui; }, showAddon };
 })();
 runtimeHandle.openShop = () => heminiShop.show();
+
+// 专用插件独立安装。上架时只需填入创意工坊分配的正式作品编号。
+const heminiAddon = (() => {
+  const workId = 'w7di3jm2knzy';
+  const entry = () => D.getElementById('tt-repro-open') || D.getElementById('tt-repro-quick');
+  function hasScript(list) {
+    return Array.isArray(list) && list.some(s => s?.type === 'folder' ? hasScript(s.scripts)
+      : s?.id === 'hemini-'+workId+'-0-0' || s?.id === '5a29ecf0-bd74-4181-bda6-2a8f537c11bc' ||
+        (typeof s?.content === 'string' && s.content.includes('tt-repro.instance') && s.content.includes('tt-repro-panel')));
+  }
+  function installed() {
+    if (entry() || typeof W[Symbol.for('tt-repro.instance')] === 'function' || (workId && heminiWorks.get(workId))) return true;
+    const ctx = adapter.getST(), settings = ctx?.extensionSettings;
+    if (hasScript(settings?.tavern_helper?.script?.scripts)) return true;
+    return ctx?.getExtensionManifest?.('tt-repro')?.display_name === 'Hemini破限';
+  }
+  function open() {
+    if (runtimeDisposed) return;
+    const button = entry();
+    if (button) return button.click();
+    if (!installed() || heminiWorks.get(workId)?.pulled) return heminiShop.showAddon();
+    W.toastr?.info('已安装，请在酒馆助手的全局脚本或扩展管理中启用 Hemini破限。', 'Hemini');
+  }
+  return { workId, installed, open };
+})();

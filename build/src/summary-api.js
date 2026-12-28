@@ -1,5 +1,5 @@
 // 独立总结连接只处理归档。每种协议的地址和模型留在当前浏览器，玩家可选择仅记住当前连接的密钥。
-function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool, getCtx) {
+function createArchiveService(ArchiveError, serviceFailure, extract, getCtx) {
   const storageKey = 'hemini-archive-api-v1';
   const services = [
     ['chat','OpenAI 兼容','https://api.openai.com/v1'],
@@ -109,16 +109,11 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
     if (!body) {
       payload = custom();
     } else if (gemini || c.provider === 'claude') {
-      // 酒馆原生接口接收聊天格式，再由后端翻译成 Gemini 或 Claude；仍只允许提交归档。
+      // 酒馆原生接口接收聊天格式，再由后端翻译成 Gemini 或 Claude。
       payload = {chat_completion_source:gemini ? 'makersuite' : 'claude',
         reverse_proxy:gemini ? c.url.replace(/\/v1(?:beta)?$/i,'') : c.url, proxy_password:c.key,
         messages, model:c.model, max_tokens:gemini ? body.generationConfig.maxOutputTokens : body.max_tokens,
         stream:false, use_sysprompt:true, show_thoughts:false};
-      const fn = gemini ? body.tools?.[0]?.functionDeclarations?.[0] : body.tools?.[0];
-      if (fn) {
-        payload.tools = [{type:'function',function:{name:fn.name,description:fn.description,parameters:fn.parameters || fn.input_schema}}];
-        payload.tool_choice = gemini ? {type:'function',function:{name:fn.name}} : 'any';
-      }
     } else {
       payload = {...body, ...custom()};
     }
@@ -230,10 +225,7 @@ function createArchiveService(ArchiveError, serviceFailure, extract, archiveTool
         body = { model, messages, stream:false,
           [/^https:\/\/api\.openai\.com\//.test(c.url) ? 'max_completion_tokens' : 'max_tokens']:cap };
     }
-    const res = await archiveTool.request(body,c.provider,signal,payload=>{
-      if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
-      return send(c,path,payload,signal,messages);
-    }, c);
+    const res = await send(c,path,body,signal,messages);
     if (active !== c || signal?.aborted) throw new ArchiveError('总结连接已更换。','stale');
     if (c.provider === 'responses' && res?.status && !['completed','incomplete'].includes(res.status))
       throw new ArchiveError('总结响应未完成。');

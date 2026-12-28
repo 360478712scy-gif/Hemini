@@ -193,6 +193,24 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     check(po.order[i + 1] && po.order[i + 1].identifier === 'addon_scene_clock', `预设：prompt_order(${po.character_id}) 里时间栏位置不对`);
   }
   check(preset.prompts.find((x) => x.identifier === 'main').content.includes('<clock>'), '预设：总纲没提到时间栏');
+  // 独立防霸总化开关：默认开启、位于现代白话之后、零防御禁词且已接入面板与前移白名单
+  {
+    const antiCeo = preset.prompts.find((x) => x.identifier === 'hemini_anti_ceo');
+    const dictionIdx = preset.prompts.findIndex((x) => x.identifier === 'hemini_modern_diction');
+    const defensiveRe = /严禁|禁止|绝不|不得|铁律|红线|警告|不许|必须|务必|切勿|严防|死则|绝对/;
+    check(!!antiCeo && antiCeo.enabled === true && antiCeo.name === '🛡️ 防霸总化' &&
+      preset.prompts[dictionIdx + 1]?.identifier === 'hemini_anti_ceo' &&
+      !defensiveRe.test(antiCeo.content), '防霸总化：独立默认开启、紧跟现代白话且不含防御禁词');
+    for (const po of preset.prompt_order) {
+      const i = po.order.findIndex((x) => x.identifier === 'hemini_modern_diction');
+      check(po.order[i + 1]?.identifier === 'hemini_anti_ceo' && po.order[i + 1]?.enabled === true,
+        `防霸总化：prompt_order(${po.character_id}) 位置与默认开关正确`);
+    }
+    const checkIds = ['main', 'hemini_slate_cot', 'hemini_agency_full', 'hemini_pace_fast',
+      'hemini_pov_dual', 'style_4_ambiguous_tension', 'hemini_mind_inline', 'hemini_mind_veil', 'hemini_anti_ceo'];
+    const hits = checkIds.filter(id => defensiveRe.test(preset.prompts.find(x => x.identifier === id)?.content || ''));
+    check(!hits.length, '本次修订条目不应含防御禁词：' + hits.join('、'));
+  }
   const panelScript = preset.extensions?.tavern_helper?.scripts?.[0];
   check(!!panelScript && panelScript.type === 'script' && panelScript.enabled === true, '设置面板：酒馆助手预设脚本结构缺失');
   check(panelScript?.button?.enabled === false && (panelScript?.button?.buttons || []).length === 0, '设置面板：输入框上方的“Hemini 设置”按钮应已去掉（按钮声明要清空）');
@@ -218,17 +236,19 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   // 改写时漏掉一个函数，平时看不出来，走到那一步才报错。逐个核对用到的名字都有定义。
   const lost = JSON.parse(execFileSync(process.execPath, ['--expose-internals', path.join(ROOT, 'tests/undefined-names.cjs'), path.join(ROOT, 'dist/设置面板.js')], { encoding: 'utf8' })).filter(x => !['window', 'setTimeoutSafe', 'OffscreenCanvas', 'document', 'createImageBitmap', 'onmessage', 'postMessage'].includes(x.name));     // 后五个是后台线程里才有的名字
   check(!lost.length, '设置面板：用到了没有定义的名字 ' + lost.map(x => x.name + '（第 ' + x.line + ' 行）').join('、'));
-  check(preset.function_calling === true && count(js, '// @hemini-tool-body ') === 1 &&
-    count(js, 'const HeminiFormHistory =') === 1 && count(js, 'const HeminiSession =') === 1 && !js.includes('const HeminiToolBody = null;'),
-    '正式构建必须包含工具正文与开场表单，且只装载一次');
-  const order = ['HeminiToolBody.configure(ctx, data, current', 'retry.bound(current, ctx);', 'stream.bind(current, ctx, data);'];
+  check(preset.function_calling === true, '预设保留酒馆原生函数调用');
+  check(!/@hemini-tool-body|HeminiToolBody|HeminiFormHistory|HeminiSession|hemini-route-v1-|routeLayout|lightRoute|toolBody|pinProvider/.test(js),
+    '成品不包含正文工具、旧表单和防路由逻辑');
+  check(!/planPartial|data-hemini-wait|heminiWire\.ensure|reconnectTauri|wait_timeout|retry_timeout|pinProvider|heminiCalling|missingTool|routeRefresh/.test(js),
+    '成品不再暂时遮住流式开头、替换第三方请求入口、控制服务回退或要求补发工具');
+  const order = ['retry.bound(current, ctx);', 'stream.bind(current, ctx, data);'];
   check(order.every((s, i) => count(js, s) === 1 && (!i || js.indexOf(order[i - 1]) < js.indexOf(s))),
-    '先确定工具通道，再绑定重试和流式恢复');
+    '重试和流式恢复各绑定一次，保留原有顺序');
   check(js.includes(`PANEL_VER = '${VER.panelVersion}'`) && js.includes(`PRESET_VER = '${VER.version}'`), `设置面板：版本号应与 version.json 对齐（v${VER.version} / 面板 v${VER.panelVersion}）`);
   // 新手引导：圈住真实界面的十七步。真的走一遍、做到才打勾、暂停后接着来，在 panel-host.mjs 里验；这里核对步骤和文案对得上。
   const words = f => JSON.parse(fs.readFileSync(path.join(ROOT, 'src/' + f + '.json'), 'utf8')), tour = words('tour-copy'), copy = words('guide-copy'), labels = words('interface');
   const steps = js.slice(js.indexOf('const TOUR = ['), js.indexOf('];', js.indexOf('const TOUR = ['))).split('\n').filter(x => x.includes('{ id:')), tourIds = steps.map(x => x.match(/id: '(\w+)'/)[1]);
-  check(tourIds.length === 17 && tourIds.join() === Object.keys(tour).join(), '引导：步骤和文案不一一对应');
+  check(tourIds.length === 18 && tourIds.includes('pluginEntry') && tourIds.join() === Object.keys(tour).join(), '引导：步骤和文案不一一对应');
   for (const [i, id] of tourIds.entries()) check(tour[id].title && tour[id].text && (!/want:|done:/.test(steps[i]) || (tour[id].task && tour[id].praise)), '引导：「' + id + '」缺标题、正文、任务或完成反馈');
   check(tour.vector.buttons.length === 3 && tour.vector.copied && /agent/.test(tour.vector.text) && js.includes('writeText(GUIDE_TEXT.agentPrompt)'), '引导：接入向量化召回那一步要能一键复制部署提示词');
   check(js.includes("GUIDE_REVISION = 'hemini-guide-seen-v5'") && js.includes("TOUR_KEY = 'hemini-tour-v1'"), '引导：新用户只自动弹一次，进度单独记着');
@@ -276,7 +296,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   const compRx = scripts.find((s) => s.id === '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e013');
   check(compRx && compRx.maxDepth === null, '界面样式表：maxDepth 应为 null，旧楼层不丢样式');
   // M4：清理废弃代码、陈旧注释与引导页冗余表述
-  for (const dead of ['破限', 'QUICKBAR_VIS_KEY', 'readQuickBarVis', 'writeQuickBarVis', "cmd === 'qbvis'", '免插件', '小白X']) {
+  check(js.includes('插件破限') && js.includes('openAddon') && js.includes('w7di3jm2knzy'),'插件入口使用正式工坊编号');
+  for (const dead of [ 'QUICKBAR_VIS_KEY', 'readQuickBarVis', 'writeQuickBarVis', "cmd === 'qbvis'", '免插件', '小白X']) {
     check(!js.includes(dead), `设置面板：不应残留“${dead}”`);
   }
   check(/\.hm-val\{[^}]*white-space:pre-line/.test(css), '思维链样式：.hm-val 应保留换行（white-space:pre-line）');
@@ -714,6 +735,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
 
   // 模拟用户自定义配置：关掉字数条目、改采样温度、加自定义条目/正则/脚本
   savedPreset.temperature = 0.77;
+  savedPreset.function_calling = stCtx.chatCompletionSettings.function_calling = false;
   savedPreset.extensions.regex_scripts.find(r => r.id === '8c14a9f0-31b2-4e7a-9c11-01a5b7d2e014').disabled = true; // 玩家关掉了正文排版
   savedPreset.prompts.find(p=>p.identifier==='hemini_word_count_2000').content='保留我的自定义篇幅';
   for (const local of [savedPreset,stCtx.chatCompletionSettings]) {
@@ -797,22 +819,6 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
     upd.setAutoUpdate(true);
   }
   const rxCallsBeforeSilent = replacedRegexCalls.length;
-  if (preset.function_calling) {
-    const plain = structuredClone(remoteV2);
-    const sc = plain.extensions.tavern_helper.scripts[0];
-    sc.content = sc.content.replace(/\/\/ @hemini-tool-body \d+[\s\S]*?(?=const protocolEngine =)/,'const HeminiToolBody = null;\n');
-    plain.function_calling = false;
-    const json = JSON.stringify(plain);
-    const plainManifest = { ...v2Manifest, sha256: crypto.createHash('sha256').update(json).digest('hex'), size: Buffer.byteLength(json) };
-    const okFetch = mockFetchImpl, savesBefore = savedPresetCalls.length, beforeUpdate = JSON.stringify(savedPreset);
-    mockFetchImpl = async url => ({ok:true,status:200,text:async()=>url.includes('manifest.json') ? JSON.stringify(plainManifest) : json});
-    storage.set('hemini-update-meta-v1', JSON.stringify({lastCheckAt:0}));
-    const protectedUpdate = await upd.checkSilent();
-    check(protectedUpdate.manualOnly && !/^\/\/ @hemini-tool-body \d+\s*$/m.test(sc.content) && !sc.content.includes('HeminiFormHistory') && rows().includes('移除工具正文并更新') &&
-      savedPresetCalls.length === savesBefore && !replacedScriptTreeCalls.length && beforeUpdate === JSON.stringify(savedPreset),
-      '更新缺少工具实现时保留当前版本，避免静默移除通道');
-    mockFetchImpl = okFetch;
-  }
   {
     const okFetch = mockFetchImpl, oldPM = stCtx.getPresetManager, pm = oldPM('openai'), snapshot = JSON.stringify(savedPreset);
     let switched = false;
@@ -827,8 +833,13 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
       '下载期间切换预设不能把原更新写进另一份预设');
     stCtx.getPresetManager = oldPM; mockFetchImpl = okFetch;
   }
-  storage.set('hemini-update-meta-v1', JSON.stringify({ lastCheckAt: 0 }));
+  // 旧版遇到不含工具模块的新版时写过这项标记，不能继续挡住正常更新。
+  storage.set('hemini-update-meta-v1', JSON.stringify({ lastCheckAt: 0, noToolVersion: nextVer, latestVer: nextVer }));
   const silentRes = await upd.checkSilent();
+  check(!silentRes.manualOnly && !rows().includes('移除工具正文并更新') &&
+    savedPreset.function_calling === false && stCtx.chatCompletionSettings.function_calling === false &&
+    savedPresetCalls.at(-1)?.obj.function_calling === false,
+    '静默更新不要求确认移除旧工具，保留玩家关闭的酒馆函数调用和已保存的开关');
   const mergedMain = savedPreset.prompts.find((p) => p.identifier === 'main');
   const mergedWord = savedPreset.prompts.find((p) => p.identifier === 'hemini_word_count_2000');
   const mergedNew = savedPreset.prompts.find((p) => p.identifier === 'hemini_new_v2_feature');
@@ -858,6 +869,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   // 验证手动点击「立即更新」会同步调用 replaceTavernRegexes
   const rxCallsBeforeManual = replacedRegexCalls.length;
   const manualRes = await upd.applyNow();
+  check(savedPreset.function_calling === false && stCtx.chatCompletionSettings.function_calling === false &&
+    savedPresetCalls.at(-1)?.obj.function_calling === false, '手动更新也不强开酒馆原生函数调用');
   check(manualRes.ok && replacedRegexCalls.length === rxCallsBeforeManual + 1,
     '手动更新：手动触发更新应额外刷新 TavernHelper 预设正则渲染');
 
@@ -871,7 +884,7 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   const { testSemantic } = await import('./semantic.mjs');
   await testSemantic(check);
   const { testProtocol } = await import('./protocol.mjs');
-  await testProtocol({ panelCode, win, stCtx, storage, preset, check, extPrompts });
+  await testProtocol({ panelCode, win, stCtx, storage, preset, version:VER.version, check, extPrompts });
   const { testEchoRadar } = await import('./echo-radar.mjs');
   await testEchoRadar({ panelCode, check });
 }

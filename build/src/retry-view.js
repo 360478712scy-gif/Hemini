@@ -3,16 +3,14 @@
 const HeminiRetryCopy = Object.freeze({
     title:'本轮未收到正文', apology:'仅收到一段模板道歉', explanation:'回复仅含拒答说明', filter:'服务返回了内容过滤提示',
     notice:'仅收到一条服务提示', empty:'未返回任何正文内容', connection:'连接或内容接收未完成',
-    missingTool:'服务只返回了普通文字，未调用正文工具',
     streaming:'正在接收回复', length:'输出达到上限', interrupted:'生成已停止',
-    timeout:'等待自动重试已超时', budget:'剩余时间不足以再次重试',
     mixed:'起初{first}，最终{last}', attempts:'已为你自动重试{n}次', next:'你可以稍后重新生成本轮回复',
     details:'查看诊断详情', log:'导出错误日志', original:'查看原回复',
 });
 function createRetryView(ctxNow) {
   const copy=HeminiRetryCopy;
   const css = [
-    '#chat .mes[data-hemini-reply]:not([data-hemini-reply=empty])>.mes_block>:is(.mes_text,.mes_reasoning_details,[data-hemini-parsed-slate],[data-hemini-wait]){display:none!important}',
+    '#chat .mes[data-hemini-reply]:not([data-hemini-reply=empty])>.mes_block>:is(.mes_text,.mes_reasoning_details,[data-hemini-parsed-slate]){display:none!important}',
     '#chat .mes[data-hemini-reply=pending] :is(.swipe_left,.swipeRightBlock,.mes_timer,.tokenCounterDisplay,.mes_swipe_picker){visibility:hidden!important}',
     '#chat .mes[data-hemini-reply] [data-hemini-diagnosis]{font-size:.94em;line-height:1.65;overflow-wrap:anywhere;color:inherit;padding:.9em 1em;margin:.55em 0 1em;border-inline-start:2px solid color-mix(in srgb,#c4903f 70%,currentColor);background:color-mix(in srgb,currentColor 4%,transparent)}',
     '#chat [data-hemini-diagnosis] strong{font-family:var(--mainFontFamily,serif);font-weight:600;letter-spacing:.09em}',
@@ -40,13 +38,27 @@ function createRetryView(ctxNow) {
     const text=row?.querySelector?.(':scope > .mes_block > .mes_text');
     if (!text?.isConnected || row.querySelector('.edit_textarea,.reasoning_edit_textarea')) return;
     const mode=pending?'pending':blank || 'diagnosis';
-    if (target?.t===t && target.box.isConnected && target.mode===mode) return;
+    // 不把推荐文案写进回复。不开重试也能看到入口，安装后不再推荐。
+    const suggest = (t.result.apologyOnly || t.result.explanationOnly) && !t.result.bodyPresent &&
+      !pending && t.result.ended && t.result.rendered && typeof heminiAddon !== 'undefined' && !heminiAddon.installed();
+    if (target?.t===t && target.box.isConnected && target.mode===mode && target.suggest===suggest) return;
     clear();
     const box=D.createElement('aside');
     const add=(parent,tag,content)=>{
       const node=D.createElement(tag);
       node.textContent=content; parent.appendChild(node);return node;
     };
+    if (suggest) {
+      box.setAttribute('data-hemini-addon', '');
+      const link=add(box,'button','前往创意工坊查看「插件破限」');
+      link.type='button';
+      link.style.cssText='cursor:pointer;font:inherit;color:inherit;background:none;border:0;padding:.5em 0;text-decoration:underline;text-underline-offset:.25em';
+      link.addEventListener('click',e=>{ e.preventDefault(); e.stopPropagation(); heminiAddon.open(); });
+    }
+    if (mode==='suggest') {
+      if (suggest) { text.after(box); target={row,box,t,mode,suggest}; }
+      return;
+    }
     if (mode==='saved') {
       const saved=HeminiResponse.savedText(m.mes);
       if (!saved || text.querySelector('[data-hm-original]')) return;
@@ -56,7 +68,7 @@ function createRetryView(ctxNow) {
       const body=add(fold,'div',saved);
       body.style.whiteSpace='pre-wrap';
       text.before(box);
-      target={row,box,t,mode};
+      target={row,box,t,mode,suggest};
       return;
     }
     add(box,'style',css);
@@ -67,7 +79,7 @@ function createRetryView(ctxNow) {
       const report=t.report;
       const first=report.attempts?.[0]?.reason || report.retryFirst;
       const last=blank ? (t.result.upstream==='length' ? 'length' : t.result.upstream==='blocked' ? 'filter' :
-        t.result.waitTimeout ? 'timeout' : report.retryCause || reason(t.result)) : report.retryCause || reason(t.result);
+        report.retryCause || reason(t.result)) : report.retryCause || reason(t.result);
       box.setAttribute('data-hemini-diagnosis','');
       box.setAttribute('role','status');
       add(box,'strong',copy.title);
@@ -82,7 +94,7 @@ function createRetryView(ctxNow) {
       }
     }
     text.before(box);
-    target={row,box,t,mode};
+    target={row,box,t,mode,suggest};
     row.setAttribute('data-hemini-reply',mode);
   }
   function reason(o) {
@@ -92,15 +104,20 @@ function createRetryView(ctxNow) {
     try {
       const o=t?.result, r=t?.report;
       // 仅给本轮确实没收到正文的助手楼加提示，不替换原消息，不隐藏卡片自己的组件。
-      if (t?.mainTools && r.channel?.sent && o.ended && o.rendered && !o.stopped && !o.tool && !o.recoveredChars &&
+      if (!o || o.tool || o.upstream === 'tool' || o.conflict || o.stopped || o.recoveredChars) return clear();
+      if (r?.trusted && r.channel?.path === 'direct' && o.ended && o.rendered &&
           typeof t.reply?.mes==='string') {
         if (HeminiResponse.emptyBody(t.reply.mes,false,t.expected?.cardLead,t.expected?.slate)) { show(t,false,false,'empty'); return; }
         if (o.bodyPresent && o.suspectedLoss) { show(t,false,false,'saved'); return; }
       }
-      if (!t || o.stopped || t.originalShown || r.retrySkip || o.bodyPresent || o.recoveredChars ||
+      if (!t.originalShown && !pending && (o.apologyOnly || o.explanationOnly) && !o.bodyPresent &&
+          o.ended && o.rendered && (r.retrySkip || !r.retryAttempt) && typeof heminiAddon !== 'undefined' && !heminiAddon.installed()) {
+        show(t,false,false,'suggest'); return;
+      }
+      if (t.originalShown || r.retrySkip || o.bodyPresent ||
           !(o.apologyOnly || o.explanationOnly || o.pgNotice)) { clear(); return; }
       if (pending) show(t,true);
-      else if (r.retryAttempt && ['repeat','failed','timeout','budget'].includes(r.retry)) show(t,false);
+      else if (r.retryAttempt && ['repeat','failed'].includes(r.retry)) show(t,false);
       else clear();
     } catch { clear(); }
   }

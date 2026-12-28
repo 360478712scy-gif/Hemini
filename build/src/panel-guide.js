@@ -21,6 +21,7 @@ const TOUR = [
   { id: 'intimate', room: 'write', key: 'intimate', at: () => itemAt('intimate') },
   { id: 'archive', room: 'memory', key: 'auto', at: () => itemAt('auto'), tap: () => itemAt('auto')?.querySelector('[role=switch]'), done: () => summaryEngine.readCfg().autoEnabled },
   { id: 'vector', room: 'memory', key: 'semantic', at: () => itemAt('semantic'), done: linkedUp, want: e => e === 'copied' },
+  { id: 'pluginEntry', room: 'engine', key: 'pluginEntry', at: () => itemAt('pluginEntry'), tap: () => itemAt('pluginEntry')?.querySelector('.item-b') },
   { id: 'rescue', room: 'engine', key: 'retry', at: boxOf(['retry', 'formatRepair', 'reconnect', 'errorLog']) },
   { id: 'find', at: () => ui.find ? listEl.closest('.win') : toolsEl.querySelector('[data-act=find]'), tap: () => ui.find ? null : toolsEl.querySelector('[data-act=find]'), side: 'right', want: e => /^find .+/.test(e) },
   { id: 'doors', room: 'wake', key: 'bar', at: boxOf(['wand', 'bar', 'float', 'top']), want: e => /^act entry\|/.test(e) },

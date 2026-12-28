@@ -664,17 +664,6 @@ const updaterEngine = (() => {
         }
         busy = true;
       }
-      // 同 ID 的旧面板可能不含工具模块，避免自动更新时移除这项功能。
-      if (silent && HeminiToolBody) {
-        const next = parsed.extensions.tavern_helper.scripts.find(s => s?.id === PANEL_SCRIPT_ID);
-        if (!/^\/\/ @hemini-tool-body \d+\s*$/m.test(next.content)) {
-          writeMeta({ noToolVersion: manifest.version });
-          busy = false;
-          phase = 'available';
-          notifyPanelRefresh();
-          return { ok: true, hasUpdate: true, manualOnly: true, manifest };
-        }
-      }
       const savedPreset = (presetName && typeof pm.getCompletionPresetByName === 'function')
         ? pm.getCompletionPresetByName(presetName)
         : null;
@@ -718,7 +707,6 @@ const updaterEngine = (() => {
       writeMeta({
         lastUpdatedFrom: PRESET_VER,
         lastUpdatedTo: manifest.version,
-        noToolVersion: '',
         lastUpdatedAt: Date.now(),
         latestVer: manifest.version,
         lastError: '',
@@ -770,8 +758,7 @@ const updaterEngine = (() => {
 
     const meta = readMeta();
     const pendingKnownUpdate = !!(meta.latestVer && compareSemver(meta.latestVer, PRESET_VER) > 0);
-    const manualOnly = HeminiToolBody && meta.noToolVersion === meta.latestVer && !!meta.latestVer;
-    if (!manual && meta.lastCheckAt && (Date.now() - meta.lastCheckAt) < UPDATE_CHECK_INTERVAL_MS && (manualOnly || !(pendingKnownUpdate && allowSilentApply && readAutoUpdate()))) {
+    if (!manual && meta.lastCheckAt && (Date.now() - meta.lastCheckAt) < UPDATE_CHECK_INTERVAL_MS && !(pendingKnownUpdate && allowSilentApply && readAutoUpdate())) {
       if (pendingKnownUpdate && !remoteManifest) {
         phase = 'available';
       }
@@ -920,13 +907,7 @@ const updaterEngine = (() => {
       const age = Date.now() - Number(info.at);
       if (!Number.isFinite(age) || age < 0 || age > 60000) return;
       const prefix = info.mode === 'auto' ? 'Hemini 已自动更新至 v' : 'Hemini 已更新至 v';
-      // 先等本次脚本完成注册，再检查用户是否关闭了工具正文。回执只消费一次。
-      return Promise.resolve().then(async () => {
-        const changed = typeof info.from === 'string' && info.from && await heminiCalling.enable(info.from);
-        if (runtimeDisposed) return;
-        const msg = prefix + PRESET_VER + (changed ? '，已为当前预设开启函数调用。' : '。');
-        try { W.toastr?.success(msg, 'Hemini'); } catch { }
-      });
+      if (!runtimeDisposed) W.toastr?.success(prefix + PRESET_VER + '。', 'Hemini');
     } catch { }
   }
 
@@ -944,19 +925,18 @@ const updaterEngine = (() => {
   // 两行设置给「面板」页，版本小结给它右边那一页。
   function rows(locked) {
     const meta = readMeta(), next = newest();
-    const losing = !!(HeminiToolBody && next && meta.noToolVersion === next);
     const row = (key, title, desc, control) => '<div class="set-row" data-setting="' + key + '"><div class="set-copy"><span class="set-title"><b>' +
       esc(title) + '</b></span><small>' + esc(desc) + '</small></div>' + control + '</div>';
     const press = (act, text, cls, off) => '<button type="button" class="' + cls + '" data-act="' + act + '"' + (off ? ' disabled' : '') + '>' + esc(text) + '</button>';
     const desc = ['checking', 'applying', 'error', 'applied'].includes(phase) ? statusNote :
-      next ? '发现新版本 v' + next + '。安装时将校验文件，并保留已修改的开关和参数。' + (losing ? '该版本不含「工具正文」，更新后将移除此功能。' : '') :
+      next ? '发现新版本 v' + next + '。安装时将校验文件，并保留已修改的开关和参数。' :
       (phase === 'uptodate' ? '当前已是最新版本。' : '') + '上次检查：' + formatRelTime(meta.lastCheckAt) + '。';
     return {
       rollback: previous && !WORKSHOP_TRIAL ? row('rollback', titleOf('rollback'), hintOf('rollback'),
         press('rollbackUpdate', '回退到 v' + previous.version, 'plain sm', locked || busy)) : '',
       autoUpdate: row('autoUpdate', titleOf('autoUpdate'), hintOf('autoUpdate'), toggleSwitch('toggleAutoUpdate', readAutoUpdate(), titleOf('autoUpdate'), false)),
       updates: row('updates', titleOf('updates'), desc, '<div class="row-acts">' +
-        (next ? press('applyUpdate', phase === 'applying' ? '更新中…' : losing ? '移除工具正文并更新' : '更新到 v' + next, 'primary', locked || busy) : '') +
+        (next ? press('applyUpdate', phase === 'applying' ? '更新中…' : '更新到 v' + next, 'primary', locked || busy) : '') +
         press('checkUpdate', phase === 'checking' ? '检查中…' : next ? '重新检查' : '检查更新', 'plain sm', busy) + '</div>'),
     };
   }

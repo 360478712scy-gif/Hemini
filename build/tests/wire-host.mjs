@@ -3,21 +3,21 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
-function stream(body, { plain, end='tool_calls', cut, corrupt, args, native, wrapped } = {}) {
-  const raw = args ?? JSON.stringify({reply_text:body});
+function stream(body, { end='stop', corrupt, native, wrapped } = {}) {
   const frame = (delta, finish_reason=null) => 'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
-  let data = frame(plain ? {content:body} : {tool_calls:[{
-    index:0,id:'first',type:'function',function:{name:'hemini_reply',arguments:''}
-  }]});
-  if (!plain) {
-    for (const char of cut ? raw.slice(0,-2) : raw)
-      data += frame({tool_calls:[{index:0,function:{arguments:char}}]});
-  }
+  let data = frame({role:'assistant'});
+  for (let i=0;i<body.length;i+=5) data+=frame({content:body.slice(i,i+5)});
   if (corrupt) return data+'data: {"choices":[\n\n';
   if (native) data += 'data: '+JSON.stringify({candidates:[{index:0,finishReason:native}]})+'\n\n';
   else if (wrapped) data += 'data: '+JSON.stringify({choices:[{index:0,delta:{},finish_reason:end,native_finish_reason:wrapped}]})+'\n\n';
   else data += frame({},end);
   return data+'data: [DONE]\n\n';
+}
+
+function assertPlain(packet) {
+  assert.equal(packet.tools?.length ?? 0,0);
+  assert([undefined,'auto','none'].includes(packet.tool_choice));
+  assert.equal(packet.toolConfig,undefined);
 }
 
 export async function testWire({page,generate,calls,errors,url,inspect}) {
@@ -71,17 +71,14 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
     const snapshot=()=>page.evaluate(()=>{const c=SillyTavern.getContext();return {len:c.chat.length,mes:c.chat.at(-1).mes}});
     const normal='站长从抽屉里取出两张旧车票，抬起头看向窗外。';
     for (const [kind,opts,body=normal] of [
-      ['full',{}],['filter',{cut:true,end:'content_filter'}],
-      ['syntax',{args:'{"reply_text":"他说"慢点"。\\z已经到站。","extra":"旁支"}'},'他说"慢点"。\\z已经到站。'],
-      ['separator',{args:'{"reply_text":"'+normal+'"\n"other":"旁支字段"}'}],
+      ['full',{}],['filter',{end:'content_filter'}],
       ['options',{},normal+'<options>试乘\n车门已经打开，车外响起清脆的铃声。'],
       ['mind',{},normal+'<mind_log>他在想什么。\n车门已经打开，车外响起清脆的铃声。'],
       ['unclear',{},normal+'<options>未完的选项'],
-      ['length',{cut:true,end:'length'},normal+'车门一开'],
-      ['native',{cut:true,native:'MAX_TOKENS'},normal+'乘客刚进站'],
+      ['length',{end:'length'},normal+'车门一开'],
+      ['native',{native:'MAX_TOKENS'},normal+'乘客刚进站'],
       ['wrapped',{end:'stop',wrapped:'MAX_TOKENS'},normal+'乘客刚进站'],
-      ['short',{cut:true,end:'stop'},normal+'车门一开'],
-      ['error',{cut:true,corrupt:true},normal+'列车慢慢开进站台'],
+      ['error',{corrupt:true},normal+'列车慢慢开进站台'],
     ]) {
       response=stream(body,opts);
       const n=packets.length;
@@ -89,33 +86,26 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       await page.waitForTimeout(230);
       const m=await snapshot(), r=(await inspect()).records[0];
       assert.equal(packets.length,n+1);
-      if (kind==='full') {
-        const pkt=packets[n].body;
-        assert.equal(pkt.tool_choice,'required');
-        assert.deepEqual(pkt.tools.map(t=>t.function.name),['hemini_reply','hemini_scene']);
-        assert.equal(pkt.toolConfig,undefined);
-      }
+      assertPlain(packets[n].body);
+      assert.equal(r.channel.path,'direct');
       if (kind!=='error') assert.equal(m.mes,body,kind);
-      if (['full','filter','syntax'].includes(kind)) {
+      if (['full','filter'].includes(kind)) {
         assert.equal(await next.count(),0);
         assert.equal(await fragment.count(),0);
       }
-      if (kind==='syntax') assert(r.channel.repaired && !r.channel.incomplete);
-      if (kind==='separator') {
-        assert(r.channel.incomplete && r.result.classification==='transport_error');
-        assert(!(await text.innerText()).includes('旁支字段'));
-      }
       if (kind==='options'||kind==='mind') assert((await text.innerText()).includes('车外响起清脆的铃声'));
       if (kind==='unclear') {
-        const fold=text.locator('[data-hm-original]');
-        await fold.locator('summary').click();
-        await page.waitForFunction(()=>document.querySelector('.last_mes [data-hm-original]')?.innerText.includes('未完的选项'));
+        // 未闭合 options 已在显示阶段去除起始标签，选项原文应直接可读。
+        const visible=await text.innerText();
+        assert(visible.includes(normal) && visible.includes('未完的选项') && !visible.includes('<options>'),
+          '未闭合的选项与正文要同时可见 '+JSON.stringify(visible));
+        console.log('残缺选项直接显示，原文完整留在当前楼。');
       }
-      if (['length','native','wrapped','short'].includes(kind)) {
-        assert.equal(r.result.classification,kind==='short'?'transport_error':'length_limit');
+      if (['length','native','wrapped'].includes(kind)) {
+        assert.equal(r.result.classification,'length_limit');
         assert.equal(await next.count(),1);
         if (kind==='length') {
-          response=stream('风吹进了站台。',{plain:true,end:'stop'});
+          response=stream('风吹进了站台。');
           await page.fill('#send_textarea','草稿');
           await next.click();
           assert.equal(await page.inputValue('#send_textarea'),'草稿');
@@ -127,10 +117,9 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
           const after=await snapshot();
           assert.equal(after.len,m.len);
           assert(after.mes.includes(body) && after.mes.endsWith('风吹进了站台。'));
-          // 玩家手动续写只生成一次，首请求仍带工具定义和必选要求。
+          // 玩家手动续写只生成一次，继续使用普通文本。
           assert.equal(packets.length,n+2);
-          assert.deepEqual(packets[n+1].body.tools,packets[n].body.tools);
-          assert.equal(packets[n+1].body.tool_choice,'required');
+          assertPlain(packets[n+1].body);
           assert.equal(after.mes.split('风吹进了站台。').length,2);
           assert.equal(await next.count(),0);
         }
@@ -151,21 +140,11 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
         assert.equal(packets.length,n+1);
       }
     }
-    console.log('PG 模拟流通过。逐字符修复、未闭合标签、截断码、草稿保护、同楼续写和中断保文。');
+    console.log('模拟流通过，覆盖未闭合标签、截断码、草稿保护、同楼续写和中断保文。');
     // 只用合成消息。这里核对酒馆实际发出、收到和写进楼层的值。
-    const pre='格式示例'.padEnd(434,'例')+'<think>残片<clock><options>'.padEnd(4236,'例');
     const frame=(delta,finish_reason=null)=>'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
     const whole=(message,finish_reason)=>({choices:[{index:0,message:{role:'assistant',...message},finish_reason}]});
-    const written='列车到了。<clock>早晨|站台|晴天|微风</clock>\n旅客陆续下车。';
-    const tool={index:0,id:'case238',type:'function',function:{name:'hemini_reply',arguments:JSON.stringify({reply_text:written})}};
-    const heads=Array.from({length:125},(_,i)=>frame({content:pre.slice(Math.floor(i*pre.length/125),Math.floor((i+1)*pre.length/125))})).join('');
     for(const live of [true,false]){
-      response=d=>d.stream ? heads+frame({tool_calls:[tool]},'tool_calls')+'data: [DONE]\n\n' :
-        whole({content:pre,tool_calls:[tool]},'tool_calls');
-      const m=await generate('观察站台。',live);
-      assert.equal((await snapshot()).mes,written);
-      assert.equal(m.channel.path,'tool');
-      assert(!m.result.malformed?.length);
       const n=packets.length;
       const original='车门打开，旅客已经下车。';
       await page.evaluate(()=>Object.assign(SillyTavern.getContext().chatCompletionSettings,{custom_model:'pg-gemini-4-hydrogen'}));
@@ -184,16 +163,15 @@ export async function testWire({page,generate,calls,errors,url,inspect}) {
       await page.waitForTimeout(300);
       assert.equal(packets.length,n+1);
       assert.equal(packets[n].body.model,'pg-gemini-4-hydrogen');
-      assert.equal(packets[n].body.tool_choice,'required');
-      assert.deepEqual(packets[n].body.tools.map(t=>t.function.name),['hemini_reply','hemini_scene']);
+      assertPlain(packets[n].body);
       assert.equal((await snapshot()).mes,original);
       assert((await text.innerText()).includes(original));
       const r=(await inspect()).records[0];
-      assert(r.channel.sent && r.channel.compat && r.channel.path==='text');
+      assert.equal(r.channel.path,'direct');
       assert(!r.retry && !r.retryAttempt && !r.attempts?.length);
-      assert.equal(r.result.upstream,'stop');
+      assert(r.result.bodyPresent && r.result.ended);
     }
-    console.log('混合回包、普通回复与续写通过，流式和非流式均确认首次请求带工具，正文未被重复生成。');
+    console.log('普通回复通过，流式和非流式均只请求一次，正文未被重复生成。');
     await page.evaluate(()=>{
       const c=SillyTavern.getContext();
       c.chat.splice(1);

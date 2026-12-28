@@ -9,7 +9,7 @@ const ctx = {
   eventSource:{ on:(key, fn)=>{ handlers[key]=fn; }, off(){} },
 };
 const src = [
-  load('src/response.js'), load('工具通道修复/channel.js'),
+  load('src/response.js'),
   load('src/error-log.js').replace('return { start, claim,', 'return { finalize, begin, settle, current:()=>main, start, claim,')
     .replace('await write(c);', 'return;'),
   load('src/protocol-ui.js').replace('return { connect: a', 'return { delivery, connect: a'),
@@ -23,9 +23,10 @@ const {log, ui, wire} = vm.runInNewContext(src,{
 });
 const plain = (finish='stop', content='她推开门，把刚买的花递给他。') =>
   ({ model:'fixture-neon',provider:'渠道A', choices:[{message:{content},finish_reason:finish}] });
-const reply = (name='hemini_reply', args=JSON.stringify({reply_text:'一条合成回复。'})) =>
-  ({ modelVersion:'fixture-h',provider_name:'渠道B',
-    choices:[{message:{tool_calls:[{function:{name,arguments:args}}]},finish_reason:'tool_calls'}] });
+const reply = () => ({ modelVersion:'fixture-h',provider_name:'渠道B',
+  choices:[{message:{content:'一条合成回复。'},finish_reason:'stop'}] });
+const plugin = (name,args='{}') =>
+  ({ choices:[{message:{tool_calls:[{function:{name,arguments:args}}]},finish_reason:'tool_calls'}] });
 let id = 0;
 function begin(type='normal') {
   handlers.GENERATION_STARTED(type);
@@ -58,7 +59,7 @@ assert.equal(state.row.start.provider,'渠道A');
 assert.equal(state.row.end.model,'fixture-h');
 assert.equal(state.counts.requests,2);
 assert.equal(state.counts.final,1);
-assert(!/合成回复|推开门|reply_text/.test(JSON.stringify(state)));
+assert(!/合成回复|推开门/.test(JSON.stringify(state)));
 const html=ui.delivery(t.report);
 for (const x of ['1 / 1','首次 · 服务商拦截','最终 · 收到正文','渠道A → 渠道B','fixture-neon → fixture-h']) assert(html.includes(x),x);
 await end(t); assert.equal(log.stats().counts.total,1,'重复结算不累加');
@@ -78,7 +79,7 @@ assert.equal(state.row.first,'refusal');
 assert.equal(state.row.last,'ok');
 
 for (const [response,want,options] of [
- [plain('length'),'length'], [reply('context'),'tool'], [reply('hemini_reply','{"reply_text":"半'),'tool'],
+ [plain('length'),'length'], [plugin('context'),'tool'], [plugin('weather','{"city":"半'),'tool'],
  [plain(null),'unknown'], [plain('stop',''),'empty'], [{error:{message:'probe'}},'service'],
  [plain(),'http',{status:400}], [{promptFeedback:{blockReason:'SAFETY'}},'blocked'],
  ['data: '+JSON.stringify(plain(null))+'\n\n','cut'],
@@ -138,54 +139,25 @@ t=begin();feed(reply(),{data:{model:'different'}});state=await end(t);
 assert.equal(state.changed.length,0);
 t=begin();feed({...plain(),provider:undefined});state=await end(t);
 assert.equal(state.changed.length,0);
-const native = {name:'hemini_reply',args:{reply_text:'一条合成回复。'}};
+const native = {name:'weather',args:{city:'合成城市'}};
 for (const [raw, expected, options] of [
-  [{candidates:[{content:{parts:[{functionCall:native}]},finishReason:'STOP'}]}, 'ok'],
-  [{responseContent:{parts:[{functionCall:native}]}}, 'unknown'],
-  [{content:[{type:'tool_use',name:native.name,input:native.args}],stop_reason:'tool_use'}, 'ok'],
-  [{content:[{type:'tool_use',name:'external',input:native.args}],stop_reason:'tool_use'}, 'tool'],
+  [{candidates:[{content:{parts:[{functionCall:native}]},finishReason:'STOP'}]}, 'tool'],
+  [{responseContent:{parts:[{functionCall:native}]}}, 'tool'],
+  [{content:[{type:'tool_use',name:native.name,input:native.args}],stop_reason:'tool_use'}, 'tool'],
+  [{choices:[{message:{function_call:{name:'weather',arguments:'{}'}},finish_reason:'function_call'}]},'tool'],
   [plain('length'), 'length', {aborted:true}],
   [plain(), 'ok', {aborted:true,failed:'AbortError'}],
   ['data: '+JSON.stringify(plain(null))+'\n\n', undefined, {aborted:true}],
 ]) {
   t=begin();feed(raw,options);assert.equal((await end(t)).row?.first,expected);
 }
-console.log('回执统计通过，覆盖单次、补发、同楼重抽、异常、无正文、取消、隐私、切换聊天及最近 30 轮。');
 
 for (const [packet,empty] of [
  [plain('stop',''),true],[plain('stop',' '),true],[plain('stop','内容'),false],
- [plain('length',''),false],[plain('content_filter',''),false],[reply('weather','{}'),false],
+ [plain('length',''),false],[plain('content_filter',''),false],[plugin('weather'),false],
  [{choices:[{message:{content:'',images:['img']},finish_reason:'stop'}]},false],
  [{choices:[{message:{content:null},finish_reason:'stop',native_finish_reason:'SAFETY'}]},false],
 ]) {
  t=begin();feed(packet);assert.equal((await end(t)).row.emptyStop,empty);
 }
-
-// 防路由只在本次同楼空回后的手动重抽换排版，不改变模型、下一轮或手动选择。
-{
- const js=load('src/protocol.js'), records=[], opts={base:0,empty:true};
- const layout=vm.runInNewContext(js.slice(js.indexOf('let lastLayout;'),js.indexOf('function changeRoute('))+';selectLayout',{
-   records,routeKey:x=>x.id,routeLayout:()=>opts.base,heminiStamp:x=>x,
-   heminiErrorLog:{stats:()=>({row:{emptyStop:opts.empty}})}
- });
- const next=({type='regenerate',id=1,model='test',stamp='a',on=true,automatic=false}={})=>{
-   const report={id:records.length,channel:{layered:true,sent:true},result:{},notes:[]};
-   records.unshift(report);
-   return layout({id,chat:[{is_user:true}]},{model},{type,floor:0,stamp,report,pg:true,automatic},{},on);
- };
- assert.equal(next({type:'normal'}),0);
- assert.equal(next(),1);assert.equal(next({type:'swipe'}),2);
- opts.empty=false;assert.equal(next(),0);
- records[0].result.waitTimeout='first';
- assert.equal(next(),1);assert.match(records[0].notes[0],/等待正文超时/);
- records[0].result.waitTimeout='idle';assert.equal(next(),0);
- for (const data of [{model:'changed'},{stamp:'b'},{id:2},{type:'normal'},{automatic:true},{on:false}]) {
-   next({type:'normal'});records[0].result.waitTimeout='first';assert.equal(next(data),0);
- }
- opts.empty=true;
- for (const data of [{model:'changed'},{stamp:'b'},{id:2},{type:'normal'},{automatic:true},{on:false}]) {
-   next({type:'normal'}); assert.equal(next(data),0);
- }
- opts.base=4;assert.equal(next(),4);assert.equal(next(),5);
- records[0].result.stopped=true;assert.equal(next(),4);
-}
+console.log('回执统计通过，覆盖单次、重试、同楼重抽、异常、无正文、插件调用、取消、隐私、切换聊天及最近 30 轮。');

@@ -72,8 +72,6 @@ const HeminiDisplay = (() => {
   const planText = String.raw`(?:(?!${planEnd})[\s\S])`;
   const planSample = String.raw`^\s*<think(?:ing)?>${planText}{0,8192}?\x60(?:reply_text|hemini_reply)\x60${planText}{0,1536}?\x60<think(?:ing)?>[^<>\x60\r\n]{0,96}${planEnd}\x60`;
   const planPattern = new RegExp(String.raw`${planSample}${planText}{0,8192}?${planEnd}\s*(?=<think(?:ing)?>\s*【局势】)`, 'i');
-  // 流式还没写到第二段时，仅暂缓显示已确认的引号示例。首个真实闭合之后的正文照常显示。
-  const planPartial = new RegExp(String.raw`${planSample}${planText}{0,8192}?(?:${planEnd}\s*(?:<t?h?i?n?k?>?\s*【?局?势?)?)?$`, 'i');
   // 仅处理回复开头的格式清单。五个栏名连写是格式样例，不能当作五行数据。
   // 正文必须另有边界。遇到正常五栏、卡片页面、嵌套思考或已截断的正文，不跨过去。
   const beforeEnd = String.raw`(?:(?!<\/?think(?:ing)?\b|<(?:script|style|pre|code|template|details|iframe|html|textarea)\b|\x60{3})[\s\S])`;
@@ -94,7 +92,7 @@ const HeminiDisplay = (() => {
   const sceneGap = String.raw`((?:\s*(?:<UpdateVariable\s*>(?:(?!<\/?UpdateVariable\b)[\s\S])*<\/UpdateVariable\s*>|<options\s*>(?:\s*<option\s*>[^<>]*<\/option\s*>)+\s*<\/options\s*>))+)?`;
   const continuation = new RegExp('^'+sceneGap+String.raw`\s*(?:<think(?:ing)?>`+standalone+'*?'+planEnd+
     String.raw`\s*)?<think(?:ing)?>\s*`+fiveRows+String.raw`\s*`+planEnd+String.raw`\s*`+bodyStart, 'i');
-  // 个别接口把无标签的格式检查和正文工具一起返回。限定在楼首两项清单、三类行内示例和紧随的五栏。
+  // 旧楼可能在五栏前多出格式检查。限定在楼首两项清单、三类行内示例和紧随的五栏。
   // 独立代码块、真正的正文与卡片标签不越过。只影响聊天显示，原文仍可编辑。
   const bareCheck = String.raw`^(?=[^<\x60\r\n]{1,64}\r?\n1[.、)])` +
     String.raw`(?=[\s\S]{1,4096}?\n2[.、)])(?=[\s\S]{1,4096}?\x60<game>)(?=[\s\S]{1,4096}?\x60<UpdateVariable>)(?=[\s\S]{1,4096}?\x60<comment>)` +
@@ -563,7 +561,6 @@ const HeminiDisplay = (() => {
       const live = adapter.getST(), id = Number(meta.messageId), msg = live?.chat?.[id], sp = live?.streamingProcessor;
       if (!Number.isInteger(id) || id<1 || !msg || msg.is_user || msg.is_system || live?.mainApi!=='openai') return text;
       const streaming = sp && (sp.messageId===id || sp.messageId===-1) && !sp.isFinished;
-      if (streaming && planPartial.test(text)) return '<think>';
       if (streaming && !text.includes('弱副词拐杖')) return text;
       const prompts = live.chatCompletionSettings?.prompts;
       if (!Array.isArray(prompts) || !CORE_SIGNATURE_IDS.every(k=>prompts.some(p=>p?.identifier===k))) return text;

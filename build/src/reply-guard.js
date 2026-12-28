@@ -1,6 +1,6 @@
 // 静默重试。正文请求的回包先在这里过一眼，整条是道歉或拒答就用同一份内容重发，酒馆只会收到最后那次。
 // 还没有任何字进入聊天，所以不影响变量、候选和存档，也不挑模型、卡片和生成方式。
-// 工具和普通正文均可增量放行。仅有提要时等到结束码再判断空回。
+// 只判断普通文字。插件工具由酒馆处理，首次空回不触发额外请求。
 const heminiWire = (() => {
   // 外壳属于酒馆页面，换预设后清空入口，只剩原样转交。
   const hook = { see: null, take: null, identify: null };
@@ -16,104 +16,67 @@ const heminiWire = (() => {
       ' let owner; try { if (init && hook.identify) owner = hook.identify(input, init); } catch (e) { }' +
       ' const send = (a, b) => { const p = b === undefined ? original.call(self, a) : original.call(self, a, b);' +
       ' try { if (hook.see && b) hook.see(a, b, p, owner); } catch (e) { } return p; };' +
-      ' let taken; try { if (hook.request && input?.method === "POST" && init?.body == null)' +
-      ' taken = hook.request(input, init, send);' +
-      ' else if (hook.take && init) taken = hook.take(input, init, send); } catch (e) { }' +
+      ' let taken; try { if (hook.take && init) taken = hook.take(input, init, send); } catch (e) { }' +
       ' return taken || send(input, init); };')(original, link);
     W.fetch = shell;
     if (W.fetch !== shell) return false;
-    if (active) active.link.hook = null;
     active = { original, shell, link };
     return true;
   }
   let ready = false;
   try { ready = !!adapter.getST?.() && start(); } catch { ready = false; }
   if (ready) cleanupFns.push(() => {
-    hook.see = hook.take = hook.request = hook.identify = active.link.hook = null;
+    hook.see = hook.take = hook.identify = active.link.hook = null;
     if (W.fetch === active.shell) W.fetch = active.original;
   });
-  // TT 可能在初始化完成时再次安装自己的请求分发器。仅识别 TT 原生分发器，不按机型或模型名猜。
-  // 不碰其他插件的包装；旧入口即便仍在调用链里，也只转交原请求。
-  function reconnectTauri() {
-    try {
-      if (!active || W.fetch === active.shell || !W.__TAURITAVERN__ || !W.__TAURITAVERN_HOST__) return;
-      const after = W.fetch;
-      if (after?.name !== 'patchedFetch') return;
-      const code = Function.prototype.toString.call(after);
-      if (code.includes('canHandleRequest(') && code.includes('routedResponse(')) start();
-    } catch { /* 只读宿主仍由原路径处理，发送状态以本轮回执为准。 */ }
+  // 0.18.1 仅在酒馆发起生成时配对一次请求和解码器。直接补发 fetch 会漏掉配对。
+  // 这几种生成由酒馆本身重抽，继续沿用用户的重试开关。
+  function managedByPlugin(t) {
+    return ['normal','regenerate','swipe'].includes(t.type) &&
+      typeof W[Symbol.for('tt-repro.instance')] === 'function' &&
+      adapter.getST()?.extensionSettings?.['tt-repro']?.pluginEnabled !== false;
   }
-  // 只在新一轮正文开始时重接宿主替换的 fetch。原包装作为下游保留，旧的 Hemini 入口自动失效。
-  function ensure() {
-    try { return active && (W.fetch === active.shell || start()); } catch { return false; }
-  }
-  return { hook, ready, ensure, reconnectTauri, endpoint: '/api/backends/chat-completions/generate' };
+  return { hook, ready, managedByPlugin, endpoint: '/api/backends/chat-completions/generate' };
 })();
 
 const heminiGuard = (() => {
-  // 按次数重试，空正文只补一次。手动停止随时生效。
+  // 按次数重试，手动停止随时生效。
   const LIMIT = 5, GAP_MS = 300, HOLD = 6000;
   const live = new Set();
   let waiting = null, byTurn = new WeakMap();
 
   function observe(state) {
     const t=state.job.t, expected=t.expected;
-    return { text:'', args:'', tool:false, required:!!state.toolActive, scene:t.sceneTool,
+    return { text:'', tool:false,
       empty:(value,partial=false)=>HeminiResponse.emptyBody(value,partial,expected?.cardLead,expected?.slate) };
   }
   // 只取能看见的正文。别的工具、图片、报错和多候选一律放行。
   function pick(j, state) {
     if (!j || typeof j !== 'object') return false;
     if (j.error || j.detail || Array.isArray(j.choices) && j.choices.length > 1 || Array.isArray(j.candidates) && j.candidates.length > 1) return false;
-    let c = j.choices?.[0];
-    // 有些中转只在外层 message 里交付工具，choices 里仍是空文字。补发前先检查实际参数。
-    const rootCalls=j.message?.tool_calls;
-    if ((Array.isArray(rootCalls) && rootCalls.length) || rootCalls?.function) {
-      if (c?.delta || c?.message?.content || c?.message?.tool_calls?.length || c?.message?.function_call) {
-        state.tool=true;
-        return false;
-      }
-      c={...c,message:j.message,finish_reason:c?.finish_reason || j.finish_reason};
-    }
-    const google = j.candidates?.[0];
+    const c = j.choices?.[0], google = j.candidates?.[0];
     if (j.promptFeedback?.blockReason || google?.index > 0) return false;
-    if (google || (c && (c.delta || c.message || c.finish_reason))) state.choice = true;
     if (c?.finish_reason) state.finish = String(c.finish_reason);
     if (c?.native_finish_reason || j.candidates?.[0]?.finishReason || j.stop_reason)
       state.native = c?.native_finish_reason || j.candidates?.[0]?.finishReason || j.stop_reason;
     const part = c?.delta || c?.message;
     state.thinking = !!(part?.reasoning_content || part?.reasoning || j.delta?.thinking || j.candidates?.[0]?.content?.parts?.some(p => p?.thought));
-    const calls=Array.isArray(part?.tool_calls) ? part.tool_calls : part?.tool_calls?.function ? [part.tool_calls] : [];
-    const legacy = !calls.length && part?.function_call?.name==='hemini_reply';
-    if (c?.index > 0 || part?.images?.length || part?.refusal || (part?.function_call && !legacy) || part?.audio) return false;
-    // 酒馆的 Google 非流式响应只保留 responseContent 与文字副本，流式则把结束码单独放在候选里。
+    // 只识别工具事件，不解读参数。无论返回的是整段消息还是流式增量，都交还酒馆。
     const native = j.responseContent?.parts ?? google?.content?.parts;
-    if (Array.isArray(j.responseContent?.parts)) state.wholeGoogle = true;
-    if (j.content_block?.type === 'tool_use' || j.delta?.partial_json != null ||
-        (Array.isArray(j.content) && j.content.some(p=>p?.type==='tool_use' || p?.functionCall))) {
+    const hasCall = p => p?.function_call || p?.tool_calls?.length || p?.tool_calls?.function;
+    const hasBlock = p => p?.type === 'tool_use' || p?.type === 'function_call' || p?.functionCall || p?.function_call;
+    if (hasCall(part) || hasCall(j.message) || hasCall(j) || hasBlock(j.content_block) ||
+        j.delta?.partial_json != null || [j.content, part?.content, native, j.output].some(x => Array.isArray(x) && x.some(hasBlock)) ||
+        /^(?:tool_calls|tool_use|function_call)$/i.test(state.finish || state.native || j.delta?.stop_reason)) {
       state.tool = true;
       return false;
     }
+    if (c?.index > 0 || part?.images?.length || part?.refusal || part?.audio) return false;
+    if (Array.isArray(j.responseContent?.parts)) state.wholeGoogle = true;
     if (typeof part?.content === 'string') state.text += part.content;
     else if (Array.isArray(part?.content)) for (const x of part.content) { if (typeof x?.text === 'string') state.text += x.text; else if (x?.type !== 'thinking') return false; }
-    for (const call of legacy ? [{function:part.function_call}] : calls) {
-      if (state.scene && call.function?.name===state.scene) continue;
-      state.tool = true;
-      if (call.index > 0 || call.function?.name && call.function.name !== 'hemini_reply') return false;
-      if (call.function?.name) state.named = true;
-      const arg = call.function?.arguments;
-      if (typeof arg === 'string') state.args += arg;
-      else if (arg && typeof arg === 'object') state.args = JSON.stringify(arg);
-    }
     for (const p of native || []) {
-      if (p?.functionCall) {
-        state.tool = true;
-        const fn = p.functionCall;
-        // 原生工具调用是完整参数。不重放已有内容的工具，也不干预插件调用。
-        if (fn.name !== 'hemini_reply' || !state.required || !HeminiToolBody ||
-            !state.empty(HeminiToolBody.reader().read(fn.args))) return false;
-        state.named = true;
-      } else if (typeof p?.text === 'string') {
+      if (typeof p?.text === 'string') {
         if (!p.thought && !(state.wholeGoogle && part?.content)) state.text += p.text;
       } else if (p && Object.keys(p).some(k => !/^thought/.test(k))) return false;
     }
@@ -122,30 +85,18 @@ const heminiGuard = (() => {
     if (Array.isArray(j.content)) for (const x of j.content) { if (typeof x?.text === 'string') state.text += x.text; else if (x?.type !== 'thinking' && x?.type !== 'redacted_thinking') return false; }
     return true;
   }
-  function story(state, final=false) {
-    // 工具参数里可能先来别的字段，也可能嵌着同名字段。和正文通道共用一个读取器，边收边读。
-    if (!state.args || !HeminiToolBody) return state.text;
-    state.reader ||= HeminiToolBody.reader();
-    let body = state.reader.read(state.args) || '';
-    if (final && state.empty(body) && HeminiToolBody.decodeReplies)
-      body = HeminiToolBody.decodeReplies([state.args]).body;
-    // 普通文字的末栏和工具正文之间有独立边界，避免把工具里的短台词算进最后一栏。
-    return state.text && body ? HeminiToolBody.joinReply(state.text,body) : state.text || body;
-  }
-  // 开头还可能是拒答就先扣着。预设自带的时间栏和正文标签先略过，工具正文连同思考块一起等。
-  function undecided(value, wait) {
+  // 还无法确定开头是不是完整的服务提示时，先等下一个片段。
+  function undecided(value) {
     if (value.length > HOLD) return false;
     let s = value.trimStart();
     for (;;) {
-      const next = s.replace(/^【reply】\s*/i, '').replace(/^<(think|thinking|reasoning)>[\s\S]*?<\/\1>\s*/i, wait ? '' : '$&').replace(/^<lang_draft(?:\s[^>]*)?>[\s\S]*?<\/lang_draft>\s*/i, wait ? '' : '$&')
+      const next = s.replace(/^【reply】\s*/i, '')
         .replace(/^<clock>[^<>]{0,200}<\/clock>\s*/i, '').replace(/^<(?:game|story_body|content)>\s*/i, '');
       if (next === s) break;
       s = next;
     }
     if (!s || '【reply】'.startsWith(s.toLowerCase())) return true;
     if (s[0] === '<') {
-      // 思考里已经写到五栏，就是正经回复，不用再扣着：思维链这才能边写边亮
-      if (/^<(?:think|thinking|reasoning)>|^<lang_draft(?:\s[^>]*)?>/i.test(s)) return wait && !/^<(?:think|thinking|reasoning)>\s*【局势】/i.test(s);
       return /^<[a-z_]{0,16}$/i.test(s) || /^<clock>[^<>]{0,200}(?:<\/?[a-z]{0,6})?$/i.test(s);
     }
     const tag = s.indexOf('<'), head = tag < 0 ? s : s.slice(0, tag);
@@ -157,44 +108,41 @@ const heminiGuard = (() => {
     return o.apologyOnly ? 'apology' : o.explanationOnly ? 'explanation' : o.pgNotice ? 'notice' : '';
   }
   function verdict(t, state) {
-    const text = story(state);
+    const text = state.text;
     if (!text || text.length > HOLD || HeminiResponse.quoted(t.scope.chat[t.floor]?.mes, text)) return '';
     const reason = reasonOf(text);
     return reason === 'notice' && /^content_filter$/i.test(state.finish) ? 'filter' : reason;
   }
 
-  // 本轮正文的发包参数刚组装好。工具流按回合识别，未绑定的普通请求仍只匹配相邻一次。
+  // 仅对用户启用重试的正文登记，插件和后台请求走酒馆原路径。
   function expect(t, options) {
     waiting = null;
-    if (!heminiWire.ready || !options.enabled() || t.automatic) return false;
+    if (!heminiWire.ready || !options.enabled() || t.automatic || heminiWire.managedByPlugin(t)) return false;
     waiting = { t, at: Date.now(), ...options };
     byTurn.set(t,waiting);
     return true;
   }
-  function take(input, init, send, turn, toolActive) {
-    // 工具通道已经确认了本次请求的归属，同类型生成交错发出时仍按原回合结算。
-    let job = turn ? byTurn.get(turn) : waiting;
-    // 工具请求只有真的空回才补发。关闭拒答重试时不额外重试普通请求。
-    if (!job && toolActive && turn?.mainTools) job = {
-      t: turn, at: Date.now(), toolsOnly: true, enabled: toolActive, refresh() {}, usage() {},
-    };
+  function take(input, init, send, turn) {
+    const job = turn ? byTurn.get(turn) : waiting;
     if (!job || job.t.result?.stopped || (!turn && Date.now() - job.at > 15000) || typeof init.body !== 'string' ||
         !String(input?.url || input).includes(heminiWire.endpoint)) return;
     let data;
     try { data = JSON.parse(init.body); } catch { return; }
-    if ((data.type || 'normal') !== job.t.type || data.n > 1 || !Array.isArray(data.messages) ||
-        data.tools?.some?.(t=>t?.function?.name==='hemini_archive')) return;
+    if ((data.type || 'normal') !== job.t.type || !Array.isArray(data.messages) ||
+        init.hemini?.label ||
+        data.messages[0]?.content?.startsWith?.('你是严谨的小说剧情档案员')) return;
     byTurn.delete(job.t);
     if (job === waiting) waiting = null;
+    // 这次登记已经被使用。插件工具和多候选请求仍由宿主自行处理。
+    if (data.n > 1 || data.tools?.length || data.functions?.length) return;
     // 重发内容不变，只标明是重抽，方便中转按不同请求处理。续写仍按续写发。
     const again = data.type === 'continue' ? init : { ...init, body: JSON.stringify({ ...data, type: 'swipe' }) };
-    const requireTool = turn?.mainTools && toolActive && data.tools?.some?.(x=>x.function?.name==='hemini_reply');
-    return run(job, input, init, again, send, data.stream === true, requireTool ? toolActive : null);
+    return run(job, input, init, again, send, data.stream === true);
   }
-  async function run(job, input, init, next, send, streaming, toolActive) {
+  async function run(job, input, init, next, send, streaming) {
     const first = await send(input, init, job.t);
     if (!first.ok || !first.body || runtimeDisposed) return first;
-    const state = { job, n: 0, trace: [], toolActive, off: false,
+    const state = { job, n: 0, trace: [], off: false,
       again: () => again(state, input, next, send, streaming), host: init.signal };
     try { return streaming ? guardStream(state, first) : await guardWhole(state, first); }
     catch { return first; }
@@ -245,65 +193,29 @@ const heminiGuard = (() => {
       if (!observed) close({ kind: state.host?.aborted ? 'stopped' : 'cut' });
     }).catch(() => {});
   }
-  function checkResult(state, seen) {
-    const end = HeminiResponse.finishReason(seen.finish, seen.native);
-    const reason = verdict(state.job.t, seen);
-    if (reason) return state.job.toolsOnly && !state.repairing ? '' : reason;
-    if (!state.toolActive || (!seen.choice && !seen.done)) return '';
-    // 只在本轮正常结束后补一次。停止、截断、过滤和插件工具仍按原流程处理。
-    if (!(/^(stop|end_turn|tool_calls|function_call)$/i.test(end) || (!end && (seen.done || seen.whole)))) {
-      if (state.repairing && seen.empty(story(seen,true))) {
-        const result={upstream:'unknown'};
-        HeminiResponse.evidence(result,{reason:end});
-        return result.upstream==='length' ? 'length' : result.upstream==='blocked' ? 'filter' : 'empty';
-      }
-      return '';
-    }
-    if (seen.tool && !seen.named) return '';
-    if (seen.empty(story(seen,true))) return 'empty';
-    // 工具选择约束发出的请求。服务已交付文字时，不再因返回形式不同而重做这一轮。
-    if (!seen.tool && seen.text.trim()) {
-      state.job.t.report.notes.push(state.job.t.pluginFollowup
-        ? '插件续轮已返回普通正文，保留本次回复。'
-        : '已请求正文工具，服务返回普通文字，保留本次回复。');
-    }
-    return '';
-  }
   // 返回下一次的回包。次数用完或玩家点停时交还保留的回复。
   async function again(state, input, init, send, streaming) {
     const { t, enabled, refresh } = state.job, r = t.report;
     const interrupted = () => {
       if (state.host?.aborted || state.off || t.result?.stopped || !enabled()) return true;
-      if (state.toolActive) return !state.toolActive();
-      // 直接文字请求没有工具通道的 current 回调，同样只给原聊天重发。
+      // 只给原聊天重发。
       const ctx = adapter.getST();
       return !ctx || ctx.chat !== t.scope.chat || (t.scope.key &&
         JSON.stringify([ctx.chatId ?? ctx.getCurrentChatId?.(),ctx.characterId,ctx.groupId]) !== t.scope.key);
     };
     for (;;) {
-      const why = state.trace.at(-1)?.reason;
-      const repair = why === 'empty' && !!state.toolActive && !state.n;
       if (interrupted()) {
         finish(state, 'interrupted'); return null;
-      }
-      if (state.repairing) {
-        finish(state, 'failed', state.trace.at(-1)?.reason);
-        return null;
       }
       if (state.n >= LIMIT) { finish(state, 'repeat', state.trace.at(-1)?.reason); return null; }
       state.n++;
       t.retryChecked = true;
-      Object.assign(r, { retry: 'running', background: true, retryAttempt: state.n, retryLimit: repair ? state.n : LIMIT });
+      Object.assign(r, { retry: 'running', background: true, retryAttempt: state.n, retryLimit: LIMIT });
       refresh();
       await pause(state.trace.at(-1)?.reason === 'connection' ? 1500 : GAP_MS, state.host);
       // 间隔内可能已切换聊天、停止本轮或关闭重试。发出前再核对同一轮。
       if (interrupted()) { finish(state, 'interrupted'); return null; }
-      if (repair) {
-        state.repairing = true;
-        r.notes.push('服务已结束回复但没有正文，已保留工具定义并补发一次。');
-      }
       const mark = { label: 'retry', why: '' };
-      if (repair) Object.defineProperty(mark, 'emptyRepair', { value:true });
       // 仅本次补发有效，隐藏回执入口，避免宿主序列化原生请求时带上函数。
       state.outcome = streaming && heminiWire.hook.see
         ? new Promise(resolve => Object.defineProperty(mark, 'settle', { value: resolve })) : null;
@@ -325,10 +237,7 @@ const heminiGuard = (() => {
         const seen = observe(state);
         let j = null, reason = '';
         try { j = JSON.parse(await res.clone().text()); } catch { if (res === first) return res; reason = 'connection'; }
-        if (j && pick(j, seen)) {
-          seen.whole = !!j.choices?.[0]?.message || seen.wholeGoogle;
-          reason = checkResult(state, seen);
-        }
+        if (j && pick(j, seen)) reason = verdict(state.job.t, seen);
         // 已经在重试时，报错和空回复也算没成，接着试。首次则照常交给酒馆提示。
         if (state.n && !reason) reason = !j || j.error ? 'connection' : seen.text.trim() || seen.tool ? '' : 'empty';
         if (!reason) {
@@ -336,7 +245,7 @@ const heminiGuard = (() => {
             j.choices?.[0]?.native_finish_reason || j.candidates?.[0]?.finishReason));
           return res;
         }
-        if (!state.repairing && reason !== 'connection' && reason !== 'empty') kept = res;
+        if (reason !== 'connection' && reason !== 'empty') kept = res;
         note(state, reason, j, HeminiResponse.finishReason(seen.finish, seen.native));
         res = await state.again();
         if (!res) return kept;
@@ -406,26 +315,16 @@ const heminiGuard = (() => {
                 if (j && !pick(j, seen)) go = true;
               }
               // 还没有正文的帧先交给酒馆，思考过程照常实时显示。重发时只补思考，不重复开场帧。
-              // 结束包必须和正文一起交付，不能让空包的 [DONE] 抢先关闭酒馆的读取器。
-              if (go || seen.text || seen.tool || (state.toolActive && (seen.finish || seen.native || seen.done || held.length))) held.push(frame);
+              if (go || seen.text) held.push(frame);
               else if (!state.n || seen.thinking) put(frame);
             }
-            // 普通文字从首个可显示片段交付，不要求标点或字数。
-            // 交给原流之后，迟到的工具仍由通道解析，不增加请求或等待计时器。
-            const plainReady=!go && state.toolActive && !seen.tool && !seen.done && !seen.finish && seen.text &&
-              !/<\/?[a-z_]{0,16}$/i.test(seen.text);
-            if (!go && (seen.tool || plainReady || (seen.text && !state.toolActive))) {
-              const body = story(seen);
-              go = !(state.toolActive && seen.empty(body,true)) &&
-                (state.job.toolsOnly || !undecided(body, t.report.channel?.path === 'pending'));
-            }
+            if (!go && seen.text) go = !undecided(seen.text);
             // 只有真正的 SSE 结束事件才是终点。中间的 stop 后面还可能有续传、用量或正文。
             if (seen.done && !go) {
               reader.cancel().catch(() => {});
               break;
             }
             if (go) {
-              if (plainReady) t.report.notes.push('服务返回普通文字，已开始流式接收。');
               const pipe = pass();
               if (state.n) received(state, usage, seen.finish, pipe);
               return;
@@ -434,13 +333,13 @@ const heminiGuard = (() => {
         } catch (error) { if (done) return; broke = error; }
         if (state.host?.aborted) { finish(state, 'interrupted'); throw broke || new W.DOMException('Aborted', 'AbortError'); }
         if (broke && !state.n) { for (const x of held) put(x); throw broke; }
-        const reason = broke ? 'connection' : checkResult(state, seen) ||
-          (state.n && seen.empty(story(seen,true)) ? 'empty' : '');
+        const reason = broke ? 'connection' : verdict(t, seen) ||
+          (state.n && seen.empty(seen.text) ? 'empty' : '');
         if (!reason) {
           if (state.n) received(state, usage, seen.finish);
           break;
         }
-        if (!broke && !state.repairing && (!kept || reason !== 'empty')) kept = held.concat(rest.length ? [rest] : []);
+        if (!broke && (!kept || reason !== 'empty')) kept = held.concat(rest.length ? [rest] : []);
         note(state, reason, usage, HeminiResponse.finishReason(seen.finish, seen.native));
         reader = null;
         res = await state.again();

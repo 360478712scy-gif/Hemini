@@ -1,60 +1,8 @@
 // 已入楼的残篇交给酒馆续写。来不及入楼的片段仅在本楼旁显示，玩家可以放进原生编辑框。
 function createStreamRecovery(ctxNow, current) {
   const streams = new WeakMap();
-  let mounted, waiting;
-  function clearWait(t) {
-    if (!waiting || (t && waiting.turn !== t)) return;
-    const old = waiting;
-    waiting = null;
-    clearTimeout(old.timer);
-    old.signal?.removeEventListener?.('abort', old.abort);
-    old.node.remove();
-  }
-  // 仅在本楼旁显示实际接收次数与经过时间。没有预计百分比，也不向消息或存档写入占位文。
-  function wait(t, ctx) {
-    const s = ctx?.streamingProcessor, status = t.report.channel;
-    if (!s || streams.get(s) !== t.report.id || !status.frames || t.result.stopped || t.result.ended ||
-        s.abortController?.signal?.aborted || t.scope.chat !== ctx.chat || s.messageId !== ctx.chat.length - 1 ||
-        s.messageId <= t.floor || ctx.chat[s.messageId]?.is_user) return;
-    if (waiting?.turn === t && waiting.node.isConnected) { waiting.tick(); return; }
-    clearWait();
-    const anchor = D.querySelector('#chat .mes[mesid="' + s.messageId + '"] > .mes_block > .mes_text');
-    if (!anchor?.isConnected || anchor.parentElement?.querySelector('.edit_textarea')) return;
-    const node = D.createElement('aside'), title = D.createElement('span'), count = D.createElement('span');
-    const hint = D.createElement('small');
-    node.setAttribute('data-hemini-wait', '');
-    node.setAttribute('role', 'status');
-    node.style.cssText = 'display:flex;flex-wrap:wrap;align-items:baseline;gap:.3em 1em;margin:.5em 0 1em;padding:.7em 1em;border-inline-start:2px solid color-mix(in srgb,currentColor 36%,transparent);font-size:.92em;line-height:1.55;color:inherit;background:color-mix(in srgb,currentColor 4%,transparent);pointer-events:none';
-    title.style.fontWeight = '600';
-    title.textContent = '等待正文';
-    count.style.cssText = 'font-variant-numeric:tabular-nums;opacity:.8';
-    count.setAttribute('aria-live', 'off');
-    hint.style.cssText = 'flex-basis:100%;opacity:.78;font-size:.9em';
-    hint.textContent = '已连接，暂时还没有正文。';
-    node.append(title, count, hint);
-    anchor.before(node);
-    const state = waiting = { node, turn: t, signal: s.abortController?.signal, abort: () => clearWait(t) };
-    state.signal?.addEventListener?.('abort', state.abort, { once: true });
-    state.tick = () => {
-      if (state !== waiting) return;
-      if (!node.isConnected || status.path !== 'pending' || t.result.stopped || t.result.ended ||
-          t.result.firstTextMs != null || s.isStopped || s.isFinished || state.signal?.aborted) return clearWait(t);
-      const seconds = Math.max(0, Math.floor((Date.now() - t.at) / 1000));
-      const pad = n => String(n).padStart(2, '0');
-      const retry = t.report.retry === 'running' && t.report.retryAttempt;
-      const label = retry ? '正在重试（第 ' + retry + ' 次）' : '等待正文';
-      const detail = status.waitingFor === 'body' ? '正在接收工具参数，正文还没开始。' :
-        status.waitingFor === 'reasoning' ? '已收到模型的思考数据，正文还没开始。' : '已连接，暂时还没有正文。';
-      const clock = pad(Math.floor(seconds / 60)) + ':' + pad(seconds % 60);
-      if (title.textContent !== label) title.textContent = label;
-      if (hint.textContent !== detail) hint.textContent = detail;
-      if (count.textContent !== clock) count.textContent = clock;
-      if (!state.timer) state.timer = setTimeout(() => { state.timer = null; state.tick(); }, 1000);
-    };
-    state.tick();
-  }
+  let mounted;
   function clear() {
-    clearWait();
     if (!mounted) return;
     mounted.node.remove();
     delete mounted.result.recoveredChars;
@@ -216,5 +164,5 @@ function createStreamRecovery(ctxNow, current) {
       o.recoveredChars = text.length;
     } catch { /* 附加显示失败不影响原生消息。 */ }
   }
-  return { bind, observe, show, wait, clearWait, clear };
+  return { bind, observe, show, clear };
 }

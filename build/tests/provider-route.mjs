@@ -52,32 +52,14 @@ const scope = vm.createContext({
     text:(s,{name})=>s.replace('{name}',name)
   },
   heminiPick:{show:(_btn,items,on,cb)=>{ menu={items,on,cb}; }, tint(){}},
-  esc:String, toggleSwitch:()=>'', titleOf:String, hintOf:String, HeminiAdvanced:{switches:{}}, heminiErrorLog:{list:()=>[]}
+  TABS:[], workLabels:new Map(), workDetail:new Map(), heminiWorkLayer:{sections:[]},
+  esc:String, titleOf:String, hintOf:String, moreOf:()=>'', guiding:()=>false
 });
 const api = vm.runInContext(read('lines.js') + '\n;heminiLines',scope);
-const request = ice({ chat_completion_source:'openrouter', model:'one', provider:ice(['Chosen']),
-  quantizations:ice(['q']), allow_fallbacks:true, use_fallback:true, messages:ice([]), tools:ice([]) });
-const pinned = api.pinProvider(request);
-assert.notEqual(pinned,request);
-assert.deepEqual({...pinned},{...request, allow_fallbacks:false,use_fallback:false});
-assert.equal(pinned.provider,request.provider);
-assert.equal(request.allow_fallbacks,true);
-for(const provider of [[], ['a','b'], null, undefined, 'a', [''], [' '], [{}], [42]]) {
-  const other = ice({...request,provider});
-  assert.equal(api.pinProvider(other),other);
-}
-for(const source of ['custom','openai','makersuite','vertexai','claude']) {
-  const other = ice({...request,chat_completion_source:source,custom_include_body:'provider: custom',custom_include_headers:'x-test: sample'});
-  assert.equal(api.pinProvider(other),other);
-}
-const ui = vm.runInContext(read('protocol-ui.js') + '\n;createProtocolUI({state:()=>({})})',scope);
-const config = { mode:'full', toolBody:true, lightRoute:false };
-ui.connect({snapshot:()=>({config,routeLayout:0})});
-assert.match(ui.parts(false).routeRefresh,/data-act="switchLine">切换连接/);
-assert.match(ui.parts(false).routeRefresh,/routeLayout\|next" disabled/);
-config.lightRoute=true;
-assert.match(ui.parts(false).routeRefresh,/routeLayout\|next">更换排版/);
-assert.match(ui.parts(true).routeRefresh,/switchLine" disabled/);
+const connectionRow = vm.runInContext(read('panel-pages.js') + '\n;connectionRow',scope);
+assert.match(connectionRow(false),/data-setting="apiConnection"/);
+assert.match(connectionRow(false),/data-act="switchLine">切换连接/);
+assert.match(connectionRow(true),/data-act="switchLine" disabled/);
 let repaints = 0;
 api.menu({}, () => repaints++);
 assert.equal(menu.on,'a');
@@ -187,5 +169,5 @@ assert.equal(changes.includes('profile'),false);
 assert.ok(applied.every(([cmd,val,connect])=>['proxy','secret-id'].includes(cmd) && val === '' && connect === 'false'));
 assert.equal(events.listenerCount('loaded'),1);
 ctx.extensionSettings.disabledExtensions=['connection-manager'];
-assert.match(ui.parts(false).routeRefresh,/switchLine" disabled/);
-console.log('provider-route OK · OpenRouter 单选与多选、同渠道精确换模型、跨地址/密钥/代理转人工、保持档案与预设、无自动连接');
+assert.equal(connectionRow(false),'');
+console.log('provider-route OK · 连接按钮、同渠道精确换模型、跨地址/密钥/代理转人工、保持档案与预设、无自动连接');

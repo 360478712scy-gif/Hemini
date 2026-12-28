@@ -18,14 +18,14 @@ export async function testArchiveRelay({page,url}) {
       return ok(provider==='gemini'?{models:[{name:'models/test-gemini',supportedGenerationMethods:['generateContent']},
         {name:'models/not-for-chat',supportedGenerationMethods:['embedContent']}]}:{data:[{id:'test-'+provider}]});
     }
-    const i=seen.filter(x=>x.body).length, name='hemini_archive';
+    const i=seen.filter(x=>x.body).length;
     const args={volume_summary:'第'+i+'次站台交接',ledger:{inventory:'车票'+i},events:[{at:(6*(i-1)+2)+'楼',key:'车次',fact:'站台确认车次'+i}]};
     const text=JSON.stringify(args);
     if (prefix!=='relay') return res.writeHead(404).end();
-    if(provider==='gemini')return ok({candidates:[{finishReason:'STOP',content:{role:'model',parts:[{functionCall:{name,args}}]}}]});
-    if(provider==='claude')return ok({type:'message',role:'assistant',stop_reason:'tool_use',content:[{type:'tool_use',id:'t1',name,input:args}]});
-    if(provider==='responses')return ok({status:'completed',output:[{type:'function_call',name,arguments:text,status:'completed'}]});
-    return ok({choices:[{finish_reason:'tool_calls',message:{role:'assistant',content:null,tool_calls:[{type:'function',id:'t1',function:{name,arguments:text}}]}}]});
+    if(provider==='gemini')return ok({candidates:[{finishReason:'STOP',content:{role:'model',parts:[{text}]}}]});
+    if(provider==='claude')return ok({type:'message',role:'assistant',stop_reason:'end_turn',content:[{type:'text',text}]});
+    if(provider==='responses')return ok({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]});
+    return ok({choices:[{finish_reason:'stop',message:{role:'assistant',content:text}}]});
   });
   site.listen(0,'127.0.0.1'); await once(site,'listening');
   const origin='http://127.0.0.1:'+site.address().port;
@@ -77,11 +77,9 @@ export async function testArchiveRelay({page,url}) {
         claude:'/v1/messages',responses:'/v1/responses'})[provider]);
       assert.equal(out.key||out.headers['x-api-key']||out.headers.authorization,provider==='gemini'||provider==='claude'?key:'Bearer '+key);
       assert(!out.headers.cookie && !out.headers['x-csrf-token'] && !JSON.stringify(b).includes(key));
-      const tool=b.tools[0];
-      assert.equal((tool.function||tool.functionDeclarations?.[0]||tool.function_declarations?.[0]||tool).name,'hemini_archive');
-      if(provider==='gemini')assert.deepEqual(b.toolConfig.functionCallingConfig,{mode:'ANY',allowedFunctionNames:['hemini_archive']});
-      else if(provider==='claude')assert.equal(b.tool_choice.type,'any');
-      else assert.equal(b.tool_choice,'required');
+      assert.equal(seen.filter(x=>x.body).length,i+1,'每一卷只发一次归档请求');
+      assert(!b.tools?.length && !b.tool_choice && !b.toolConfig && !b.tool_config);
+      assert.match(JSON.stringify(b),/volume_summary/);
       assert.equal(await ensureMain(),orig);
     }
     assert.equal(seen.filter(x=>!x.body).length,4);
@@ -101,9 +99,10 @@ export async function testArchiveRelay({page,url}) {
       if(!r.ok)throw Error(r.msg);
     },origin+'/relay/public/v1');
     assert.deepEqual(seen.slice(-2).map(x=>x.provider),['public','public']);
+    assert(!seen.at(-1).body.tools && !seen.at(-1).body.tool_choice);
     assert(seen.slice(-2).every(x=>!x.headers.authorization));
     assert(!JSON.stringify(seen).includes('unused-main-secret-fixture'));
     assert.equal(await ensureMain(),orig);
-    console.log('无跨域许可的本机中转通过，列模型、连续归档、工具约束、主连接与密钥隔离。');
+    console.log('无跨域许可的本机中转通过，列模型、连续归档、JSON 直发、主连接与密钥隔离。');
   } finally { site.closeAllConnections();site.close(); }
 }

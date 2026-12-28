@@ -11,11 +11,12 @@ const HeminiAdvanced = (() => {
     hooks: ['卡片核对项', '让模型参考卡片作者的检查清单，会增加本轮指令。'],
     world: ['世界书分流', '把临时触发的资料放到对话后面，可能改变模型关注的重点。'],
     worldDelta: ['世界书增量更新', '将触发条目放在对话之后，新增或改动的条目排在同组末尾。每轮保留全部有效资料。可以单独开启。'],
-    stableCache: ['稳定对话前缀', '比较相邻两轮开头相同的消息数。开启分层对话时，沿用同一格式传递历史。能否命中缓存由服务商决定。'],
+    stableCache: ['稳定对话前缀', '比较相邻两轮开头相同的消息数。能否命中缓存由服务商决定。'],
     pluginSplit: ['插件资料分流', '将能核对来源的摘要和检索资料放在对话之后，按用途分开发送卡片资料。可能改变模型关注的重点。'],
     deepWorld: ['加深世界书扫描', '普通关键词最多回看 6 楼。尊重单条深度、关闭扫描和更深的全局设置。可能触发更多条目。'],
     keepState: ['保留最近状态', '总结时保留最近可识别的状态栏、插图、变量更新和当前候选的变量记录。出现新记录后，旧楼可正常归档。'],
     echoRadar: ['跨轮词频雷达', '发送前统计最近 5 楼的高频描写词，提醒模型更换表达。'],
+    mindShield: ['心声物理隔离', '发送前额外清理最新一楼历史中的心声块，防止角色跨楼偷听上一楼心声变全知（不改动原聊天记录）。'],
     depth: ['深度条目后移', '让自带的第二层提醒更靠近本轮回复，可能影响原有节奏。'],
     structured: ['卡片指定结构', '按卡片约定的格式回复，方便读取数据。渠道不支持时可能报错。'],
     retrieval: ['本地检索提示', '接受适配器已算好的条目编号调整排序。不加载模型，也不联网。'],
@@ -68,11 +69,11 @@ const HeminiAdvanced = (() => {
   // 只允许整组移动经过对照的出厂排列。正文标记留在最后，历史内的深度规则不挪位置。
   // 即使某个自定义条目恰好长得一样，只要归属、字段、顺序或边界不吻合，整轮保留原样。
   const everyFixed = ['hemini_word_count_2000', 'hemini_agency_semi', 'hemini_echo_player',
-    'hemini_pace_normal', 'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'hemini_modern_diction', 'style_1_bright_shuangwen',
+    'hemini_pace_normal', 'hemini_high_dialogue', 'craft_anti_cliche_kinematics', 'hemini_modern_diction', 'hemini_anti_ceo', 'style_1_bright_shuangwen',
     'addon_guided_options', 'addon_scene_clock', 'addon_speaker_mark', 'hemini_slate_cot'];
   function prefix(rows, data, report) {
-    // 人物头像可以关掉；明快爽文现在默认关着，从旧版升上来的可能还开着。这一轮没有哪一条，就按没有它的排列对
-    const fixedOrder = everyFixed.filter(id => !['addon_speaker_mark', 'style_1_bright_shuangwen'].includes(id) || rows.some(r => r.owner === id));
+    // 人物头像、防霸总化可以关掉；明快爽文现在默认关着，从旧版升上来的可能还开着。这一轮没有哪一条，就按没有它的排列对
+    const fixedOrder = everyFixed.filter(id => !['addon_speaker_mark', 'style_1_bright_shuangwen', 'hemini_anti_ceo'].includes(id) || rows.some(r => r.owner === id));
     if (data.custom_prompt_post_processing || data.stream !== true ||
         !Number.isFinite(data.max_tokens) || data.max_tokens < 8192 || data.stop?.length ||
         !['normal', 'swipe', 'regenerate'].includes(report.type) || rows.at(-1)?.owner !== 'hemini_dynamic_guard') return rows;

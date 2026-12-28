@@ -10,12 +10,12 @@ if (!url) { console.log('没给 HEMINI_PANEL_URL，跳过面板真机自测'); p
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || 'playwright-core'), code = fs.readFileSync(path.join(root, 'dist/设置面板.js'), 'utf8'), only = process.argv[2] || process.env.HEMINI_PANEL_ONLY;
 const R = "document.getElementById('hemini-settings-host').shadowRoot", browser = await chromium.launch({ channel: process.env.CHROME_CHANNEL || 'chrome', headless: true });
 let pass = 0; const bad = [], check = (ok, msg) => { ok ? pass++ : bad.push(msg); };
-async function fresh(store = {}, view = { width: 1470, height: 860 }) {
+async function fresh(store = {}, view = { width: 1470, height: 860 }, panelCode = code) {
   const ctx = await browser.newContext({ viewport: view, locale: 'zh-CN' }), p = await ctx.newPage(), wait = ms => p.waitForTimeout(ms), ev = s => p.evaluate(s); p.setDefaultTimeout(9000); const s = { p, ctx, wait, ev, last: null, writes: 0 };
   p.on('pageerror', e => bad.push('页面报错 ' + e.message.slice(0, 200)));
   await p.route('**/api/settings/save', r => r.fulfill({ status: 200, contentType: 'application/json', body: '{"result":"ok"}' }));
   await p.route('**/api/presets/save', r => { s.last = r.request().postDataJSON(); s.writes++; return r.fulfill({ status: 200, contentType: 'application/json', body: '{"name":"Hemini"}' }); });
-  await p.route('**/api/settings/get', async r => { const res = await r.fetch(), j = await res.json(), all = JSON.parse(j.settings), swap = o => { const x = o?.extensions?.tavern_helper?.scripts?.find(x => x.name === 'Hemini 设置面板'); if (x) x.content = code; return !!x; }; swap(all.oai_settings); j.openai_settings = j.openai_settings.map(t => { if (!t.includes('Hemini 设置面板')) return t; const o = JSON.parse(t); swap(o); return JSON.stringify(o); }); j.settings = JSON.stringify(all); await r.fulfill({ response: res, json: j }); });
+  await p.route('**/api/settings/get', async r => { const res = await r.fetch(), j = await res.json(), all = JSON.parse(j.settings), swap = o => { const x = o?.extensions?.tavern_helper?.scripts?.find(x => x.name === 'Hemini 设置面板'); if (x) x.content = panelCode; return !!x; }; swap(all.oai_settings); j.openai_settings = j.openai_settings.map(t => { if (!t.includes('Hemini 设置面板')) return t; const o = JSON.parse(t); swap(o); return JSON.stringify(o); }); j.settings = JSON.stringify(all); await r.fulfill({ response: res, json: j }); });
   await p.route(/^https?:\/\/(?!127\.0\.0\.1|localhost)/, r => r.abort());
   await p.addInitScript(store => { try { if (window.top !== window || sessionStorage.getItem('panel-host')) return; sessionStorage.setItem('panel-host', '1'); localStorage.setItem('hemini-auto-update-v1', '0'); localStorage.setItem('hemini-guide-seen-v5', '1'); localStorage.setItem('hemini-guide-bar-v1', '1'); localStorage.setItem('hemini-vector-offer', '1'); localStorage.setItem('hemini-guide-shop-v1', '1'); localStorage.setItem('hemini-theme-offer-v1', '1'); for (const [k, v] of Object.entries(store)) localStorage.setItem(k, v); } catch { } }, store);
   await p.goto(url, { waitUntil: 'domcontentloaded' }); await p.waitForFunction(() => window.__heminiPanelRuntime && !document.querySelector('#preloader, #loader, #tide-curtain'), null, { timeout: 40000 });
@@ -28,6 +28,25 @@ async function fresh(store = {}, view = { width: 1470, height: 860 }) {
   return s;
 }
 const groups = {
+  async closeWhileLoading() {
+    // 仅替换测试页内的读入操作。先确认目标条件，再用实际鼠标点关闭。
+    for (const fail of [false,true]) {
+      const fake = fail ? 'throw Error("panel-load-fixture");' : 'await new Promise(resolve=>W.__releasePanelLoad=resolve);';
+      const testCode = code.replace(/(async function openPanel[\s\S]*?)(env = await adapter.load\(\);)/,'$1'+fake+'$2');
+      const s = await fresh({}, undefined, testCode);
+      try {
+        const panel = s.p.locator('#hemini-settings-host');
+        await s.p.evaluate(()=>{ window.__openPromise=window.__heminiPanelRuntime.open(); });
+        if (fail) await panel.locator('.banner.warn').filter({hasText:'panel-load-fixture'}).waitFor();
+        else await s.p.waitForFunction(()=>!!window.__releasePanelLoad);
+        await panel.locator('.hub:not([data-opening]) .close-btn').click({noWaitAfter:true});
+        await panel.waitFor({state:'detached'});
+        await s.p.evaluate(async()=>{ window.__releasePanelLoad?.(); await window.__openPromise; });
+        check(await panel.count()===0,fail?'读取失败后关闭':'读取中关闭后不弹回');
+      } finally { await s.ctx.close(); }
+    }
+  },
+
   // 酒馆主题「浮城」：第一次打开问一次；装不上说清楚；关掉后不再问，设置里随时能装；装好、换上、换下，那一行跟着变。
   // 这里用假的接口，不真的下载。真的从 Git 仓库装、升级、重装，在 浮城酒馆主题/tests/ 里验
   async theme() {

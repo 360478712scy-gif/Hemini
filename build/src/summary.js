@@ -22,8 +22,7 @@ const summaryEngine = (() => {
   class ArchiveError extends Error {
     constructor(message, kind = 'temp') { super(message); this.kind = kind; }
   }
-  const archiveTool = createArchiveTool(ArchiveError, serviceFailure, LEDGER_FIELDS);
-  const independent = createArchiveService(ArchiveError, serviceFailure, extractServiceText, archiveTool, getCtx);
+  const independent = createArchiveService(ArchiveError, serviceFailure, extractServiceText, getCtx);
   const isHemini = ctx => Array.isArray(ctx?.chatCompletionSettings?.prompts) && CORE_SIGNATURE_IDS.every(id => ctx.chatCompletionSettings.prompts.some(p => p?.identifier === id));
   // 群聊每说一句都会换当前角色，不能算作换聊天。
   const chatKey = ctx => JSON.stringify([ctx?.chatId ?? ctx?.getCurrentChatId?.(), ctx?.groupId ? null : ctx?.characterId, ctx?.groupId]);
@@ -511,11 +510,6 @@ const summaryEngine = (() => {
       [/syntaxerror|invalid json|unexpected (?:token|end of json)/,'无法读取接口返回的数据，请检查连接配置。'],
     ];
     const hit = known.find(([re])=>re.test(clue));
-    if ((!hit || hit[2] == null) && !/http (?!400|422)\d{3}|safety|refusal|content_filter/.test(clue) &&
-        /\b(?:tools?|tool_choice|tool_config|toolconfig|function[ _-]?calling|functiondeclarations|tool[ _-]?use)\b/.test(clue) &&
-        /unsupported|not (?:supported|allowed|permitted|available|recognized)|does(?: not|n['’]t) support|unknown (?:field|name|parameter)|unrecognized|不支持/.test(clue))
-      return /tool_choice/.test(clue) ? new ArchiveError('当前归档模型不支持指定工具的方式。','unsupportedTool') :
-        new ArchiveError('当前归档模型不支持工具调用。','noTools');
     return new ArchiveError(hit?.[1] || '总结请求失败，未取得具体原因。请查看酒馆后台报错。', hit?.[2] || (/http (?:400|422)\b|invalid_request|unprocessable entity/.test(clue) ? 'config' : undefined));
   }
 
@@ -523,7 +517,7 @@ const summaryEngine = (() => {
   function extractServiceText(res, ctx) {
     if (typeof res === 'string') return res;
     const choice = res?.choices?.[0], result = res?.results?.[0] ?? res?.[0];
-    // 酒馆把 Gemini 的文字包成 choices，把归档函数和参数另放在 responseContent.parts。
+    // Gemini 直连读取 candidates，酒馆转发也可能保留 responseContent.parts。
     const candidate = res?.candidates?.[0] ?? (res?.responseContent && {content:res.responseContent});
     const feedback = res?.promptFeedback ?? res?.prompt_feedback;
     const block = String((feedback?.blockReason ?? feedback?.block_reason) || '').trim().toLowerCase();
@@ -543,8 +537,6 @@ const summaryEngine = (() => {
         values.some(x => x.truncated === true || x.stopped_limit === true)) throw limitFailure(res);
     if (values.some(x => x.status === 'incomplete') || reasons.some(r => /^(?:error|cancelled|canceled|abort|aborted|incomplete|disconnect(?:ed)?|network_error|timeout)$/.test(r)))
       throw new ArchiveError('总结响应中断，未写入纪要。请稍后重试。');
-    const args = archiveTool.read(res,choice,candidate);
-    if (args != null) return args;
     // 酒馆只取 Claude 回包的第一块。那一块是思考时外层为空，正文还在原始分块里。
     for (const value of [choice?.message?.content, choice?.text, result?.text, result?.content, res?.content,
       candidate?.content?.parts, candidate?.output, res?.output_text, blocks, res?.text, res?.response]) {
@@ -632,15 +624,15 @@ const summaryEngine = (() => {
       data[data.max_completion_tokens ? 'max_completion_tokens' : 'max_tokens'] = cap;
     }
     Object.assign(data, summaryEffort(data.chat_completion_source, data.model, { ...data, reasoning_effort: ctx.chatCompletionSettings.reasoning_effort }));
-    return archiveTool.request(data, 'chat', signal, async payload => {
-      const response = await W.fetch('/api/backends/chat-completions/generate', { method: 'POST', cache: 'no-cache',
-        headers: ctx.getRequestHeaders(), body: JSON.stringify(payload), signal });
-      const json = await response.json();
-      if (json?.quota_error) throw serviceFailure('insufficient_quota');
-      if (!response.ok || json?.error) throw serviceFailure({ status: response.ok ? 0 : response.status, error: json?.error || 'Bad Request',
-        message: typeof json?.error === 'string' ? json.error : json?.error?.message });
-      return json;
-    });
+    const response = await W.fetch('/api/backends/chat-completions/generate', { method: 'POST', cache: 'no-cache',
+      headers: ctx.getRequestHeaders(), body: JSON.stringify(data), signal });
+    const json = await response.json();
+    if (json?.quota_error) throw serviceFailure('insufficient_quota');
+    if (!response.ok || json?.error) throw serviceFailure({ status: response.ok ? 0 : response.status, error: json?.error || 'Bad Request',
+      message: typeof json?.error === 'string' ? json.error : json?.error?.message });
+    // null 只表示宿主缺少发包接口。已实际发出的请求即使空回也不能再走另一条路径。
+    if (!json) throw new ArchiveError('总结模型未返回文本内容。');
+    return json;
   }
 
   async function callSummaryModel(systemPrompt, userPrompt, cfg, signal) {
@@ -659,16 +651,13 @@ const summaryEngine = (() => {
       }
       const profile = ctx.extensionSettings?.connectionManager?.profiles?.find(p => p?.id === cfg.profileId);
       const effort = profile?.mode === 'cc' ? summaryEffort(profile.api, profile.model, profile) : {};
-      const send = options => ctx.ConnectionManagerRequestService.sendRequest(cfg.profileId, msgs, summaryTokens(ctx.chatCompletionSettings || {}), {
+      const res = await ctx.ConnectionManagerRequestService.sendRequest(cfg.profileId, msgs, summaryTokens(ctx.chatCompletionSettings || {}), {
         extractData: false,
         includePreset: false,
         includeInstruct: false,
         stream: false,
         signal,
-      }, options);
-      const res = await (profile?.mode !== 'tc'
-        ? archiveTool.request({...effort,chat_completion_source:profile?.api},'chat',signal,({chat_completion_source,...args})=>send(args))
-        : send(effort));
+      }, effort);
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('独立连接配置未返回文本内容');
       return out;
@@ -684,12 +673,12 @@ const summaryEngine = (() => {
         return out;
       }
     }
-    if (mode === 'custom' || (archiveTool.enabled() && ctx.mainApi==='openai' && ctx.ChatCompletionService)) {
+    if (mode === 'custom') {
       if (!ctx.ChatCompletionService || typeof ctx.ChatCompletionService.processRequest !== 'function') {
         throw new ArchiveError('当前酒馆未提供 ChatCompletionService，请切回跟随主模型或使用 Connection Manager', 'fatal');
       }
       const connection = summaryConnection(ctx, oai);
-      const res = await archiveTool.request({
+      const res = await ctx.ChatCompletionService.processRequest({
         stream: false,
         messages: msgs,
         model: model || (oai.chat_completion_source==='custom' ? oai.custom_model : oai.openai_model),
@@ -698,7 +687,7 @@ const summaryEngine = (() => {
         temperature: 0.3,
         ...connection,
         ...summaryEffort(oai.chat_completion_source, model, connection),
-      }, 'chat', signal, payload => ctx.ChatCompletionService.processRequest(payload, {}, false, signal));
+      }, {}, false, signal);
       const out = extractServiceText(res);
       if (!out) throw new ArchiveError('指定模型未返回文本内容');
       return out;
@@ -1153,7 +1142,7 @@ const summaryEngine = (() => {
       // 这个模型在本聊天里成功过，说明接口没问题，不必按故障放慢。
       hold.wait = Math.max(known || hold.ok ? 0 : hold.wait, hold.lone > 15 ? 7 : hold.lone > 8 ? 3 : hold.lone > 4 ? 1 : 0);
     }
-    if (hold.issue || ['fatal','config','noTools','unsupportedTool'].includes(kind) || hold.count > 3 || hold.lone > 4)
+    if (hold.issue || ['fatal','config'].includes(kind) || hold.count > 3 || hold.lone > 4)
       hold.issue = text + (kind === 'net' && /频繁/.test(text) ? '一直这样也可能是额度用完，请检查账户。' : '');
     saveHold(cfg, hold);
   }

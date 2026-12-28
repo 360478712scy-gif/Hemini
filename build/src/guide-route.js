@@ -47,7 +47,6 @@
     ]],
     tools: [tourCopy.mapTools, [
       ['mode','protocol isolate context retrieval',titleOf('protocol'),tourCopy.messageMode],
-      ['tools','toolForms toolBody toolSession toolContext forwardEffort toolHistory',tourCopy.toolsTitle,tourCopy.toolsTip],
       ['world','deepWorld keepState',tourCopy.worldTitle,tourCopy.worldTip],
       ['card','mvu rx004',tourCopy.cardTitle,tourCopy.cardTip],
       ['updates','restore updates',tourCopy.updatesTitle,tourCopy.updatesTip],
