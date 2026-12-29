@@ -158,6 +158,36 @@ export async function testFormatV2({ preset, check }) {
       check(JSON.stringify(list) === state, '渲染结束不改动头像或清理开关');
       return text;
     };
+    // MVU 的补标记发生在收件之后。只合并同一显示规则会画两次的相邻标记。
+    {
+      const a='<StatusPlaceHolderImpl />', b='<StatusPlaceHolderImpl/>', pair=a+'\n\n'+b;
+      const draw={...native,findRegex:String.raw`/<StatusPlaceHolderImpl\s*\/>/g`,replaceString:'<div data-card-panel></div>'};
+      const body='站台还亮着灯。\n<UpdateVariable>\n<JSONPatch>[{"value":"$1"}]</JSONPatch>\n</UpdateVariable>\n';
+      const before=(raw,rules=[draw],meta={})=>{
+        card.data.extensions.regex_scripts=rules;
+        const shown=hooks.beforeRegex(raw,{messageId:2,...meta});
+        hooks.afterRegex(shown);
+        return shown;
+      };
+      for (const [raw,expected] of [[a,a],[b,b],[pair,b],[b+'\r\n '+a,b],[a+a,a],[b+'\n'+b,b],[pair+'\t'+a,b]]) {
+        const tail='\n<options>下车</options>\n下一段';
+        check(before(body+raw+tail)===body+expected+tail,'状态栏只合并相邻标记，保留变量和后文 '+raw.length);
+        check((paint(body+raw,[draw]).match(/data-card-panel/g)||[]).length===1,'状态栏只画一次 '+raw.length);
+      }
+      for (const gap of ['\n正文\n','<clock>12:00</clock>','<StatusBar>3</StatusBar>','<options>等车</options>','<UpdateVariable>变更</UpdateVariable>']) {
+        check(before(a+gap+b)===a+gap+b,'有其他内容隔开的标记保留 '+gap);
+      }
+      for (const raw of ['~~~html\n'+pair+'\n~~~','<!--'+pair+'-->','<SCRIPT>'+pair+'</SCRIPT>','\x60'+a+b+'\x60','\x60\x60\x60html\n'+pair+'\n\x60\x60\x60','<script>'+pair+'</script>','<template>'+pair+'</template>','<UpdateVariable>'+pair+'</UpdateVariable>','<code>'+pair+'</code>']) {
+        check(before(raw+'\n'+pair)===raw+'\n'+b,'保留组件和变量内部的样例 '+raw.slice(0,6));
+      }
+      for (const rules of [[],[{...draw,disabled:true}],[{...draw,placement:[1]}],[{...draw,markdownOnly:false,promptOnly:true}],
+          [{...draw,findRegex:a}],[{...draw,findRegex:b}],[{...draw,findRegex:'/[invalid/g'}]]) {
+        check(before(pair,rules)===pair,'不改写未匹配两次的卡片 '+(rules[0]?.findRegex||'空'));
+      }
+      for(const meta of [{isUser:true},{isSystem:true},{isReasoning:true}]) check(before(pair,[draw],meta)===pair,'保留非助手正文 '+Object.keys(meta)[0]);
+      check(before(pair,[{...draw,maxDepth:0}],{messageId:0})===pair && before(pair,[draw],{messageId:0})===b,'旧楼层遵循角色正则的深度');
+      check(before(before(pair))===b,'重复渲染不丢状态栏');
+    }
     // 卡片重排整楼时会把 summary 误认成正文结尾。验证它完整拿到正文，且只对有效楼层让出排版。
     {
       const slot={...native,findRegex:'/<content>([\\s\\S]*?)(?=<summary|<\\/content>)/gi',replaceString:'<div data-cs-content="1"></div>'};

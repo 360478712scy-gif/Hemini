@@ -45,6 +45,28 @@ const heminiChatCss = (() => {
   // 防闪那条里有几段专收写歪的时间栏和心声，让给卡片时只拿掉对应的几段，半截选项照样藏着
   const LOOSE = { clock: ['<clock>[^<>\\r\\n]*<\\/clock\\s*>|'], mind: ['<mind_veil(?=[\\s>])[^>]*>[^<>\\r\\n]*<\\/mind_veil\\s*>|', '<mind(?=[\\s>])[^>]*>[^<>\\r\\n，。！？…、,.!?~～—]{0,8}<\\/mind\\s*>|'] };
   let napping = []; const wake = () => { deferVoice = veilHeading = false; for (const [r, k, v] of napping) r[k] = v; napping = []; };
+  // MVU 有时会在带空格的标记后补一个无空格版本。只合并同一条角色显示规则
+  // 都能识别的相邻标记。预设拿到的是显示副本，编辑原文和变量不变。
+  function singleStatus(mes, rules) {
+    if (!rules?.length || !/<StatusPlaceHolderImpl[ \t]*\/>\s*<StatusPlaceHolderImpl[ \t]*\/>/.test(mes)) return mes;
+    const panels = [];
+    for (const r of rules) {
+      if (!r.replaceString || !/StatusPlaceHolderImpl/i.test(r.findRegex)) continue;
+      const parts = /^\/(.+)\/([a-z]*)$/i.exec(r.findRegex);
+      // 只在单个占位符上试匹配，不对正文额外执行整套卡片规则。
+      try { panels.push(parts ? new RegExp(parts[1], parts[2].replace(/[gy]/g,'')) : new RegExp(r.findRegex)); }
+      catch { continue; }
+    }
+    if (!panels.length) return mes;
+    const examples = /(\x60{3}|~{3})[\s\S]*?(?:\1|$)|\x60[^\x60\r\n]*\x60|<!--[\s\S]*?(?:-->|$)|<(script|style|pre|code|textarea|template|html|UpdateVariable|JSONPatch)\b[^>]*>[\s\S]*?(?:<\/\2\s*>|$)/;
+    const adjacent = /(<StatusPlaceHolderImpl[ \t]*\/>)(?:\s*<StatusPlaceHolderImpl[ \t]*\/>)+/;
+    return mes.replace(new RegExp(examples.source+'|'+adjacent.source,'gi'), (raw, fence, block, first) => {
+      if (!first) return raw;
+      const tags = raw.match(/<StatusPlaceHolderImpl[ \t]*\/>/gi);
+      if (!panels.some(re => tags.every(tag => re.exec(tag)?.[0] === tag))) return raw;
+      return tags.includes('<StatusPlaceHolderImpl/>') ? '<StatusPlaceHolderImpl/>' : first;
+    });
+  }
   function cardOwn(c, meta) {
     const card = c.characters?.[c.characterId], list = c.extensionSettings?.character_allowed_regex?.includes(card?.avatar) && card.data?.extensions?.regex_scripts, out = new Set(); if (!Array.isArray(list)) return out;
     const id = Number(meta?.messageId), chat = c.chat;
@@ -56,6 +78,7 @@ const heminiChatCss = (() => {
     // 和酒馆显示阶段一致。只发给模型的规则、已禁用的规则和深度范围外的规则都不接管按钮。
     const active = list.filter(r => r && !r.disabled && r.enabled !== false && r.markdownOnly && r.placement?.includes?.(2) &&
       !(depth < r.minDepth || r.maxDepth != null && r.maxDepth >= 0 && depth > r.maxDepth));
+    out.statusRules = active;
     const finds = active.map(r => String(r.findRegex || ''));
     // 这类卡把整段正文换成空挂点，再从原楼层独立排版。它把 summary 当作正文结束。
     out.proseSlot = active.some(r => /\bdata-cs-content(?:\s|=|>)/i.test(r.replaceString) &&
@@ -130,6 +153,10 @@ const heminiChatCss = (() => {
     wake(); if (typeof mes !== 'string' || meta?.isReasoning || meta?.isUser || meta?.isSystem || runtimeDisposed) return mes;
     const c = st(), rules = c?.chatCompletionSettings?.extensions?.regex_scripts; if (!Array.isArray(rules)) return mes;
     const mine = kept.size && el.isConnected && core(), own = cardOwn(c, meta);
+    if (mes.includes('<StatusPlaceHolderImpl') && c.mainApi === 'openai' && !c.extensionSettings?.disabledExtensions?.includes('regex') &&
+        c.extensionSettings?.preset_allowed_regex?.openai?.includes(c.chatCompletionSettings.preset_settings_openai)) {
+      mes = singleStatus(mes, own.statusRules);
+    }
     if (own.proseSlot) {
       slotCard=c.characters[c.characterId].avatar;
       // 在角色卡划分正文之前，不插入会被当成区块边界的 summary。
