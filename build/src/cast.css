@@ -32,3 +32,51 @@
 .cast .ct-zoom input { -webkit-appearance: none; appearance: none; width: 100%; height: 24px; margin: 0; padding: 0; border: 0; box-shadow: none; background: linear-gradient(var(--edge), var(--edge)) 0 50%/100% 2px no-repeat; cursor: pointer; } .cast .ct-zoom input::-webkit-slider-runnable-track { height: auto; background: none; box-shadow: none; } .cast .ct-zoom input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin: 0; border: 0; border-radius: 0; box-shadow: none; clip-path: none; transform: rotate(45deg); background: var(--fill); } .cast .ct-zoom input::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 0; transform: rotate(45deg); background: var(--fill); }
 .ct-m { margin: 12px 0 0; font-size: 13.5px; line-height: 1.6; color: var(--rose); } .ct-m[hidden] { display: none; } .ct-none { align-self: center; margin: 0; padding: 60px 34px; text-align: center; font-size: 14.5px; line-height: 1.8; color: var(--ink2); }
 @media (max-width: 760px) { .cast .fw-deck { grid-template-columns: minmax(0, 1fr); } .ct-in { display: flex; max-height: none; margin: 0; padding: 0; overflow: auto hidden; } .ct-cur { display: none; } .ct-n { flex: none; width: auto; grid-template-columns: 28px auto; padding: 0 13px; } .ct-n em, .ct-n::after { display: none; } .ct-n[aria-selected=true] { background: var(--fill); } .ct-holo { min-height: 224px; } .ct-big .ct-f { width: 112px; } }
+
+/* 头像框跟随账号，称呼只关联当前角色卡。 */
+.cast .ct-r { min-width:0; max-height:calc(100dvh - 62px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; grid-template-rows:auto auto; }
+.cast .ct-i { min-width:0; grid-template-columns:minmax(0,1fr); padding:14px 24px 19px; }
+.cast .ct-i h3 { overflow-wrap:anywhere; max-width:100%; }
+.cast .ct-holo { min-height:230px; }
+.cast .ct-big { margin-bottom:34px; }
+.cast .ct-big .ct-f { width:calc(112px * var(--ct-size,1)); }
+.cast[data-frame=square] :is(.ct-f,.ct-big),.cast[data-frame=square] .ct-f::before,.cast[data-frame=square] .ct-cut i::after { border-radius:0; }
+.cast[data-frame=square] .ct-cut i { background:none; }
+.ct-frame,.ct-link { width:100%; color:var(--ink2); font-size:13.5px; text-align:left; }
+.ct-frame { margin-top:12px; padding-top:10px; border-top:1px solid var(--edge2); }
+.ct-frame .ct-zoom { display:block; margin:0 0 4px; }
+.ct-frame .ct-zoom input { display:block; height:30px; }
+.ct-line,.ct-merge,.ct-links { display:flex; gap:9px; align-items:center; }
+.ct-line output { color:var(--brass); font-variant-numeric:tabular-nums; }
+.ct-line > button { margin-left:auto; font-size:12px; padding:5px 0 5px 10px; color:var(--ink2); }
+.ct-frame .ct-s { margin:0 0 0 auto; width:64%; }
+.ct-frame .ct-s button { display:flex; align-items:center; justify-content:center; gap:7px; }
+.ct-frame button i { width:13px; height:13px; border:1.5px solid currentColor; }
+.ct-frame [data-frame=round] i { border-radius:50%; }
+.ct-frame [aria-pressed=true] { color:var(--brass); font-weight:640; box-shadow:inset 0 -2px 0 var(--fill); background:rgba(var(--hoop),.09); }
+.ct-link:empty { display:none; }
+.ct-links { flex-wrap:wrap; margin-top:10px; gap:6px; }
+.ct-links button { color:var(--brass); border:1px solid var(--edge); font:inherit; padding:6px 9px; max-width:100%; overflow-wrap:anywhere; }
+.ct-links button span { margin-left:5px; }
+.ct-merge { margin-top:12px; }
+.ct-merge select { flex:1; min-width:0; font:inherit; height:36px; padding:0 6px; background:var(--pit); color:var(--ink); border:1px solid var(--edge); }
+.ct-merge option { background:var(--win); color:var(--ink); }
+.ct-merge button { font:inherit; color:var(--brass); border:1px solid var(--edge); padding:0 12px; height:36px; }
+.cast :is(.ct-frame,.ct-link) :is(select,button,input):focus-visible { outline:2px solid var(--brass); outline-offset:1px; }
+.cast :is(.ct-line,.ct-merge,.ct-links) button:hover { color:var(--brass); background:rgba(var(--hoop),.1); }
+@media (max-width:760px) {
+  .cast .ct-r { max-height:calc(100dvh - 172px); }
+  .cast .ct-i { padding:12px 16px 16px; }
+  .cast .ct-holo { min-height:186px; }
+  .cast .ct-holo:has(canvas) { min-height:224px; }
+  .cast .ct-big .ct-f { width:calc(88px * var(--ct-size,1)); }
+  .cast .ct-s button,.ct-merge select,.ct-merge button { height:40px; }
+}
+@media (min-width:561px) and (max-height:480px) {
+  dialog.fw.cast .ct-r { max-height:100%; overflow:hidden; }
+  dialog.fw.cast .ct-r > .ct-i { align-self:start; max-height:100%; overflow:auto; }
+  .cast .ct-i { padding:16px 12px; }
+  .cast .ct-cut { width:min(214px,100%); height:auto; aspect-ratio:1; }
+}
+.ct-line small { color:var(--ink3); font-size:12px; }
+.ct-frame .ct-s button[aria-pressed=true] { color:var(--brass); box-shadow:inset 0 -2px 0 var(--fill); }

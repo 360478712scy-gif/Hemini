@@ -1,16 +1,16 @@
 {
   "name": "Hemini",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "panelVersion": "2.0",
   "repo": "360478712scy-gif/Hemini",
   "branch": "main",
   "changelog": [
-    "修复部分 MVU 角色卡在同一楼重复显示状态栏的问题。只合并相邻的重复标记，保留正文、变量和原始存档。"
+    "人物头像支持调整大小、切换方形或圆形。同一人物的不同称呼可共用头像，也可以手动合并和拆分。"
   ],
   "previous": {
-    "version": "1.3.0",
-    "file": "Hemini-1.3.0.json",
-    "sha256": "bcae0da35d9ce3e482b986a1ad011bf950906cbbc317dfefbdf90efd2e4f49ae",
-    "size": 2864110
+    "version": "1.3.1",
+    "file": "Hemini-1.3.1.json",
+    "sha256": "7876297f05a39b8d4c26797a5c8d8a326693c43251922633fc099410ed52ed1a",
+    "size": 2866038
   }
 }

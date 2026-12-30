@@ -77,4 +77,31 @@ for (const [t, want] of [
 ]) { const got = speak(t)[0]; ok(want.split('|').includes(got), '挂错人：' + t, '得到 ' + (got || '不挂')); }
 { const r = speak('温岚把灯芯拨亮了一些。', '“喝吧。”她把杯子推过来。', '老秤靠着缆桩。', '他说：“走。”'); ok(r[1] === '温岚' && r[3] === '老秤', '“她、他”跟着上一段走', r.join('/')); }
 
+// 名称归组只作用于头像。别名可拆，手动指定优先，不根据相似度合并不同人物。
+{
+  const {key,group,profile}=vm.runInNewContext(src('cast.js').split('const heminiCast = ')[0] +
+    '\n({key:heminiCastKey,group:heminiCastGroups,profile:heminiCastProfile})');
+  for (const [a,b] of [['林 晚','林晚'],[' 林　晚（女）','林晚'],['AlicE Smith','Ａｌｉｃｅ  Smith'],['艾琳・冯','艾琳 · 冯'],['大\u200b乔','大乔']]) ok(key(a)===key(b),'同一名字不同写法 '+a);
+  for (const [a,b] of [['林晚','苏晚'],['李青','李清'],['王先生','王老师'],['小舟','舟'],['Ann A','Anna']]) ok(key(a)!==key(b),'不同名字分开 '+a);
+  const names=['林晚','林 晚','阿晚','苏晚','小满'], links=[['阿晚','林晚']];
+  const base=group(names,links);
+  ok(base.groups.size===3 && base.groups.get('林晚').size===3,'格式和资料别名共用');
+  ok(group(names,[...links,['阿晚','苏晚']]).groups.size===4,'多人共用称呼不误合并');
+  ok(group(names,links,[],['阿晚']).groups.size===4,'另一人本名优先于昵称');
+  ok(group(names,links,[['阿晚','阿晚']]).groups.size===4,'手动拆开自动别名');
+  const merged=group(names,links,[['林晚','小满']]);
+  ok(merged.groups.size===2 && merged.groups.get('小满').size===4,'合并带上原有别名');
+  ok(group(names,links,[['林晚','小满'],['小满','苏晚']]).groups.size===1,'连续合并');
+  ok(group(names,links,[['小满','小满'],['林晚','小满']]).groups.get('小满').has('阿晚'),'拆分后带回从属别名');
+  ok(group([...names].reverse(),[],[['林晚','小满']]).roots.get('林 晚')==='小满','换候选后姓名顺序不影响用户选择');
+  ok(group(names,links).groups.size===3,'切卡不共用映射');
+  const p=profile('姓名：陆知夏\n昵称：阿夏、夏夏\n性别：女',['陆知夏','夏夏','知夏','图书馆','苏晚']);
+  ok(p.name==='陆知夏' && p.aliases.join(',')==='阿夏,夏夏,知夏','区分姓名和触发词');
+  ok(profile('性别：女，身份：教师',['林晓星','晓星'],'林晓星').aliases.includes('晓星'),'世界书人物标题');
+  ok(profile('姓名: 林晚\n姓名: 苏晚\n昵称: 小晚',[]).aliases.length===0,'多人同条目不猜昵称归属');
+  ok(profile('{"name":"Lily","aliases":["Lil","Lila"]}',[]).aliases.join(',')==='Lil,Lila','结构化别名');
+  ok(profile('这里有她以前的房间。',['公寓','家具']).name==='','普通世界书关键词不进名单');
+  ok(group(['__proto__','constructor'],[]).groups.size===2,'特殊字符串也作为普通名字');
+}
+
 console.log(bad.length ? '没过 ' + bad.length + ' 项：\n- ' + bad.join('\n- ') : '人物头像、思维链进度、自带美化检查：通过 ' + good + ' 项'); process.exit(bad.length ? 1 : 0);
