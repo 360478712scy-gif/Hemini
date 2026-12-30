@@ -172,6 +172,12 @@ const finderGroups = {
   engine: 'effort slateOnly limit retry formatRepair reconnect errorLog receipt temp topP startCue protocol pluginEntry apiConnection mvu context retrieval world worldDelta pluginSplit deepWorld hooks structured keepState echoRadar mindShield prefix stableCache depth isolate protocolReset',
   wake: 'theme tavernLook sound nav bar wand float top account updates autoUpdate rollback packUpdate guide guideBar handbook restore',
 };
+// 工坊编辑器与安装后的面板共用设置键，不保存易变的行号。
+const entryTabs = [...TABS.map(t=>[t.key,t.label]),['hidden','不加入面板']];
+function entryPlaces(tab) {
+  const keys=(finderGroups[tab] || '').split(' ').filter(k=>PANEL_TEXT[k]);
+  return [['last','页尾'],['first','页首'],...keys.flatMap(k=>[['before.'+k,'「'+titleOf(k)+'」前'],['after.'+k,'「'+titleOf(k)+'」后']])];
+}
 // 从“哪里不对劲”直接找到该改哪一项。
 const FIXES = [
   ['模型代替主角发言', 'write', 'agency'], ['剧情推进过快或过慢', 'write', 'pace'], ['回复过长或过短', 'write', 'words'],

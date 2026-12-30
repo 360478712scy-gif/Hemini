@@ -22,6 +22,7 @@ if (process.env.HEMINI_ARCHIVE_TEST === 'relay') {
   fs.writeFileSync(path.join(data, 'secrets.json'), JSON.stringify({api_key_custom:[
     {id:'e9917ab8-3dd3-40ba-b3a0-33b645bd6d7e',value:'unused-main-secret-fixture',active:true,label:'main test'}]}));
 }
+if (process.env.HEMINI_DIRECT_TEST==='ink') (await import('./ink-host.mjs')).addInkFixture(settings,data);
 settings.firstRun = false;
 settings.main_api = 'openai';
 const useHelper = !!process.env.HEMINI_HELPER;
@@ -185,9 +186,9 @@ try {
   const extra = process.env.HEMINI_DIRECT_TEST;
   const test = extra || process.env.HEMINI_IMPORT_TEST || process.env.HEMINI_LOG_TEST || process.env.HEMINI_COMPAT_TEST ? null : await generate('敲敲木窗。');
   if (extra) {
-    const load = { addon: () => import('./addon-host.mjs'), folds: () => import('./fold-host.mjs'), words: () => import('./word-host.mjs'), layers: () => import('./layers-host.mjs'),
+    const load = { ink: () => import('./ink-host.mjs'), range: () => import('./word-repro.mjs'), addon: () => import('./addon-host.mjs'), folds: () => import('./fold-host.mjs'), words: () => import('./word-host.mjs'), layers: () => import('./layers-host.mjs'),
       state: () => import('./state-host.mjs'), cross: () => import('./state-host.mjs') };
-    const run = (await load[extra]())[{addon:'testAddon',folds:'testFolds',words:'testWords',layers:'testLayers',state:'testState',cross:'testCross'}[extra]];
+    const run = (await load[extra]())[{ink:'testInk',range:'testWordRepro',addon:'testAddon',folds:'testFolds',words:'testWords',layers:'testLayers',state:'testState',cross:'testCross'}[extra]];
     await run({page,calls,errors,inspect,generate,respond(text,swipe=null){reply=text;candidate=swipe;}});
   } else if (process.env.HEMINI_IMPORT_TEST) {
     assert(useHelper,'同名导入测试需要酒馆助手');

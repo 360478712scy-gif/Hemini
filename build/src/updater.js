@@ -387,6 +387,7 @@ const updaterEngine = (() => {
     const original = originalTexts(localPreset);
     const edited = p => {
       if (typeof p?.content !== 'string') return false;
+      if (HeminiWords.generated(p)) return false;
       if (p.identifier === 'hemini_word_count_2000' && (HeminiAdvanced.factoryText(p) || HeminiWords.outdated(p.content))) return false;
       if (Object.hasOwn(original, p.identifier)) return heminiStamp(p.content) !== original[p.identifier];
       return p.identifier === 'hemini_word_count_2000' || (!!localOai && !!p.content && !HeminiAdvanced.factoryText(p));

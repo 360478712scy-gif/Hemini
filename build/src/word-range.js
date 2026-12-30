@@ -1,4 +1,4 @@
-// 正文篇幅是玩家本机的写作偏好。只替换已核实的原条目在本轮的副本。
+// 正文篇幅是玩家本机的写作偏好。组装前同步酒馆当前条目，发送时仍支持未接入提示词管理器的宿主。
 const HeminiWords = (() => {
   const id = 'hemini_word_count_2000', defaults = { wordMin: 1700, wordMax: 2400 };
   const valid = n => Number.isSafeInteger(n) && n > 0;
@@ -79,19 +79,74 @@ const HeminiWords = (() => {
 - 篇幅用在实处：把字数给足当下这一拍的人物动作细节、神态反应、环境动静与在场各方有来有往的对白交锋（不靠替主角抢话或硬塞路人凑字）；仅当开启【极慢】推进或玩家只发寥寥几字极简输入时，宁短勿水，篇幅可自然低于下限。`;
   }
   // 出厂原文有过好几版。旧版原文不是玩家改的，换成现在这一版；真改过的留着，由玩家决定要不要交给面板
-  const stock = () => '<length_target>\n' + render() + '\n</length_target>';
+  const wrap = (min,max,custom) => '<length_target>\n' + render(min,max,custom) + '\n</length_target>';
+  const stockText = wrap(), stock = () => stockText;
   const PAST = new Set(['425.1669652446.63108662','395.2640084443.2940390317','327.3904418837.828366883','182.3758284425.1859253003']);      // 1.0.1～1.1.2、1.1.3～1.1.4、1.1.5、1.2.0～1.2.5旧稿
   const tidy = s => String(s ?? '').replace(/\r\n?/g,'\n').trim();
   const outdated = s => PAST.has(heminiStamp(tidy(s))), entry = x => x?.prompts?.find?.(p => p?.identifier === id);
   function own(settings) {
     const p = entry(settings);
-    if (typeof p?.content !== 'string' || p.injection_position !== 1 && (tidy(p.content) === stock() || outdated(p.content))) return null;
+    if (typeof p?.content !== 'string' || p.injection_position !== 1 && (tidy(p.content) === stock() || outdated(p.content) || generated(p))) return null;
     return {content:p.content,injection_position:p.injection_position ?? 0};
   }
   // 手改的内容里若还写着范围，照着读出来，换成面板控制时数字不丢
   function read(text) {
     const m = /(\d[\d,]*)\s*[～~\-—–到至]+\s*(\d[\d,]*)\s*字/.exec(String(text ?? '').normalize('NFKC')), min = digits(m?.[1]), max = digits(m?.[2]);
     return valid(min) && valid(max) && max >= min && max <= ceiling() ? {min:String(min),max:String(max),gap:null} : null;
+  }
+  // 只认完整的本版模板。数字相同但改过任意一句的，仍交给原作者。
+  const alignText = s => s.replace(/(?:当前一拍写透即利落停笔|写透即可收笔)，允许(?:明显|适当)低于 2000 字/,'在本轮篇幅范围内写透当前一拍');
+  const paceIds = ['hemini_pace_very_slow','hemini_pace_slow'];
+  const original = key => workFactory.prompts.find(p => p.identifier === key);
+  function generatedRange(text) {
+    if (typeof text !== 'string' || text === stockText || !text.startsWith('<length_target>')) return;
+    const range = read(text);
+    if (range && text === wrap(+range.min,+range.max,true)) return range;
+  }
+  function generated(p) {
+    if (p.identifier === id) return !!generatedRange(p.content);
+    if (!paceIds.includes(p.identifier)) return false;
+    const body = original(p.identifier)?.content;
+    return !!body && p.content === alignText(body);
+  }
+  // 手机编辑器的名称栏很窄，优先露出完整的数字。
+  const rangeName = (a,b) => (a === b ? a : a + '～' + b) + '字 · 篇幅';
+
+  // PromptManager 先读这份列表，再合并系统消息、交给扩展。只换实时副本，
+  // 不让保存方案、切换预设或其他插件复制消息时重新拿到旧范围。
+  function sync(settings, enabled, cfg) {
+    const rule = entry(settings);
+    if (!rule || !cfg) return false;
+    const prev = generatedRange(rule.content);
+    const editable = rule.role === 'system' && rule.injection_position !== 1 &&
+      (prev || tidy(rule.content) === stock() || outdated(rule.content));
+    const {wordMin:min,wordMax:max} = cfg;
+    const custom = editable && enabled[id] && cfg.mode !== 'off' &&
+      (min !== defaults.wordMin || max !== defaults.wordMax) &&
+      !settings.prompts.some(p => p !== rule && (p?.identifier === id || p?.content?.trim?.() === rule.content.trim()));
+    let next;
+    const put = (p,content,name=p.name) => {
+      if (p.content === content && p.name === name) return;
+      next ??= settings.prompts.slice();
+      next[settings.prompts.indexOf(p)] = {...p,content,name};
+    };
+    if (custom || (editable && prev)) {
+      const baseName = original(id).name;
+      const autoName = rule.name === baseName || (prev && rule.name === rangeName(prev.min,prev.max));
+      const name = custom ? rangeName(min,max) : baseName;
+      put(rule,custom ? wrap(min,max,true) : stock(),autoName ? name : rule.name);
+    }
+    for (const key of paceIds) {
+      const p = settings.prompts.find(item => item?.identifier === key);
+      if (p?.role !== 'system' || p.injection_position === 1) continue;
+      const base = original(key)?.content;
+      if (!base) continue;
+      const aligned = alignText(base);
+      if (p.content === base || p.content === aligned) put(p,custom && enabled[key] ? aligned : base);
+    }
+    if (!next) return false;
+    settings.prompts = next;
+    return true;
   }
   // 从本轮最终生效的原版条目取数字。手写、冲突或未启用的篇幅规则没有第二份提醒。
   function reminder(text) {
@@ -162,11 +217,11 @@ const HeminiWords = (() => {
     }
     hits[0].wordPart = { at, end:at+original.length };
   }
-  // 慢速两档的出厂文案按默认 2000 字写成。自选篇幅只改本次发送的原版段落。
+  // 未接入原生管理器的宿主，发送时仍可对齐慢速两档的出厂文案。
   function alignPace(rows, known) {
     for (const [body, rule] of known || []) {
       if (rule?.identifier !== 'hemini_pace_slow' && rule?.identifier !== 'hemini_pace_very_slow') continue;
-      const aligned = body.replace(/(?:当前一拍写透即利落停笔|写透即可收笔)，允许(?:明显|适当)低于 2000 字/,'在本轮篇幅范围内写透当前一拍');
+      const aligned = alignText(body);
       if (aligned === body) continue;
       for (const row of rows) {
         if (row.owner !== rule.identifier && !row.wordPart) continue;
@@ -184,7 +239,7 @@ const HeminiWords = (() => {
     const selected = rows.filter(r => r.owner === id || r.wordPart);
     if (selected.length !== 1) return;
     const r = selected[0], target = targetFor(min,max);
-    const text = '<length_target>\n' + render(min,max,own) + '\n</length_target>';
+    const text = wrap(min,max,own);
     const part = r.wordPart;
     r.msg = { ...r.msg, content: part ? r.msg.content.slice(0,part.at) + text + r.msg.content.slice(part.end) : text };
     if (own) alignPace(rows, known);
@@ -194,5 +249,5 @@ const HeminiWords = (() => {
     if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
       ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
   }
-  return { id, fields, config, ceiling, edit, fit, inspect, changed, render, stock, reminder, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
+  return { id, targetFor, generated, sync, fields, config, ceiling, edit, fit, inspect, changed, render, stock, reminder, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
 })();

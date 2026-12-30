@@ -104,6 +104,10 @@ function createSample(mount, port) {
 
   function draw(s, { quiet = false } = {}) {
     last = s;
+    if (s.customStyle) {
+      heminiMorph(mount, '<p data-key="style-source" class="style-source">'+esc(s.customStyle.text)+'</p>');
+      return;
+    }
     const html = body(s);
     const first = quiet ? null : place();
     const scroller = port.scroller?.();

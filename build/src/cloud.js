@@ -67,19 +67,53 @@ const heminiCloud = (() => {
     clearTimeout(later); syncing = null;
     delete box().revs; delete box().synced;
   }
+  // 大文风库在发送前才压缩。酒馆本地、方案和小文风库仍是普通 JSON。
+  async function forCloud(name, data) {
+    if (name!=='kits' || !data.styles && !data.list?.some(k=>k.state?.style)) return data;
+    const canZip=W.CompressionStream && W.DecompressionStream && W.Blob && W.Response;
+    if (!canZip || new TextEncoder().encode(JSON.stringify(data)).length<128*1024) return data;
+    const styles=data.styles, snapshots=[];
+    // pack 返回的是副本，去掉重复的大段文字，保留原来的方案结构。
+    for (const k of data.list) if (k.state?.style) {
+      snapshots.push([k.id,k.state.style]);
+      delete k.state.style;
+    }
+    const stream=new W.Blob([JSON.stringify({styles,snapshots})]).stream().pipeThrough(new W.CompressionStream('gzip'));
+    const bytes=new Uint8Array(await new W.Response(stream).arrayBuffer());
+    let s='';
+    for (let i=0;i<bytes.length;i+=32768) s+=String.fromCharCode(...bytes.subarray(i,i+32768));
+    data.styles={gzip:W.btoa(s)};
+    return data;
+  }
+  async function fromCloud(name, data) {
+    if (name!=='kits' || !data?.styles?.gzip) return data;
+    if (!W.DecompressionStream) throw new Fault('请用支持解压的新版浏览器同步文风。本机内容已保留。');
+    const bytes=Uint8Array.from(W.atob(data.styles.gzip),c=>c.charCodeAt(0));
+    const stream=new W.Blob([bytes]).stream().pipeThrough(new W.DecompressionStream('gzip'));
+    const {styles,snapshots}=await new W.Response(stream).json(), by=new Map(snapshots);
+    for (const k of data.list) if (by.has(k.id) && k.state) k.state.style=by.get(k.id);
+    data.styles=styles;
+    return data;
+  }
   async function syncOne(name, { pack, merge }, token) {
     const me = box(), path = 'me/box/' + name;
     for (let i = 0; i < 4; i++) {
       current(token);
       const far = await ask('GET', path); current(token);
       (me.revs ||= {})[name] = far.rev;
-      if (far.body) merge(far.body);
+      if (far.body) {
+        const body=await fromCloud(name,far.body);
+        current(token); merge(body);
+      }
       try {
-        const v = await ask('PUT', path, { body: { rev: far.rev || 0, body: pack() } }); current(token);
+        const body=await forCloud(name,pack());
+        current(token);
+        const v = await ask('PUT', path, { body: { rev: far.rev || 0, body } }); current(token);
         me.revs[name] = v.rev; keep(); return;
       } catch (e) {
+        if (e.status===413 && name==='kits') throw new Fault('方案与文风已保存在本机，超过工坊单次同步容量。', {code:'full'});
         if (e.code !== 'behind') throw e;
-        me.revs[name] = e.rev; if (e.body) merge(e.body);
+        me.revs[name] = e.rev; // 下一轮重新取最新版本，再解压合并。
         if (i === 3) throw new Fault('云端仍在更新，本机改动已保留。', { code: 'behind' });
       }
     }
@@ -94,7 +128,7 @@ const heminiCloud = (() => {
     })().finally(() => { if (syncing === job) syncing = null; });
     return syncing = job;
   }
-  let later = 0; const soon = () => { if (!box().login) return; clearTimeout(later); later = setTimeout(() => { if (!runtimeDisposed) sync().catch(e => { if (e.code !== 'offline') console.warn('[Hemini 工坊] 同步', e.message); }); }, 4000); }; cleanupFns.push(() => clearTimeout(later));
+  let later = 0; const soon = () => { if (!box().login) return; clearTimeout(later); later = setTimeout(() => { if (!runtimeDisposed) sync().catch(e => { if (e.code==='full') W.toastr?.warning(e.message); else if (e.code !== 'offline') console.warn('[Hemini 工坊] 同步', e.message); }); }, 4000); }; cleanupFns.push(() => clearTimeout(later));
 
   return { call, ask, share, sync, soon, signup, login, rescue, repass, logout, close, Fault, cover: h => base() + '/v1/cover/' + h, page: p => base() + p, TERMS,
     get me() { return box(); }, get agreed() { return (box().terms || 0) >= TERMS; }, async agree() { const me = box(); me.terms = TERMS; keep(); if (me.token) call('PUT', 'me', { body: { terms: TERMS }, auth: true }).catch(() => { }); }, rename(n) { const me = box(); me.name = n; keep(); if (me.token) call('PUT', 'me', { body: { name: n }, auth: true }).catch(() => { }); }, onChange(f) { ears.add(f); return () => ears.delete(f); } };

@@ -5,14 +5,19 @@ const heminiWorkLayer = (() => {
   const baseIds = new Set(workFactory.prompts.map(x=>x.identifier));
   const ordered = list => [...list].sort((a,b)=>(a.it.priority ?? a.it.at)-(b.it.priority ?? b.it.at) || a.it.id.localeCompare(b.it.id) || a.i-b.i);
   const st = () => adapter.getST();
-  let parts=[], layers=[], editable=new Map(), sections=[], panelSkin='', chatSkin=null, manager=null, release=null;
+  let parts=[], layers=[], editable=new Map(), added=new Map(), sections=[], panelSkin='', chatSkin=null, manager=null, release=null;
   const baseTabs = TABS.slice();
   function ours(s) {
     if (!s?.prompts?.length) return false;
     const ids = new Set(s.prompts.filter(Boolean).map(p=>p.identifier));
     return CORE_SIGNATURE_IDS.every(k=>ids.has(k)) || [...ids].filter(k=>baseIds.has(k) && !A.markers.has(k)).length>=20;
   }
-  function view(s = st()?.chatCompletionSettings, pm = manager) {
+  // 私人文风只进入本轮组包视图。工坊对照、导出预设、其它作品的条目页都看不到它。
+  const personal = () => typeof heminiKits === 'undefined' ? null : heminiKits.styles.active();
+  const personalId='hemini_user_writing_style';
+  const hasRules = () => layers.length || !!personal();
+  const styleText = x => /^\s*<writing_style[\s>]/i.test(x.text) ? x.text : '<writing_style>\n'+x.text+'\n</writing_style>';
+  function view(s = st()?.chatCompletionSettings, pm = manager, forTurn = false) {
     if (!s?.prompts) return null;
     let order;
     if (pm?.activeCharacter && pm.serviceSettings===s) order=pm.getPromptOrderForCharacter(pm.activeCharacter);
@@ -21,13 +26,17 @@ const heminiWorkLayer = (() => {
       order=rows.find(x=>String(x?.character_id)==='100001' && Array.isArray(x.order))?.order
         || rows.find(x=>Array.isArray(x?.order))?.order || s.prompts.filter(Boolean).map(p=>({identifier:p.identifier,enabled:p.enabled!==false}));
     }
-    return E.merge(s,order,ours(s)?layers:[]);
+    const oursNow=ours(s), style=forTurn && oursNow && personal();
+    if (!style) return E.merge(s,order,oursNow?layers:[]);
+    const prompt=A.normalizePrompt({identifier:personalId,name:style.name,content:styleText(style)});
+    const entries=[{id:personalId,op:'add',prompt,enabled:true,after:'style_5_punchy_webnovel',before:'hemini_r18_base'}];
+    return E.merge(s,order,[...layers,{owner:'personal',entries}]);
   }
   // 不动原始 prompts / prompt_order。只让酒馆在构建该次生成的 PromptCollection 时读到合并结果。
   function settings(s) {
-    if (!layers.length || !ours(s)) return s;
+    if (!hasRules() || !ours(s)) return s;
     // 这是当前回合内部使用的临时视图。与酒馆实际选中的排列保持一致，无需重建其他角色的排列。
-    const r=view(s), active=manager?.activeCharacter?.id ?? st()?.characterId ?? 100001;
+    const r=view(s,manager,true), active=manager?.activeCharacter?.id ?? st()?.characterId ?? 100001;
     return {...s, prompts:r.prompts, prompt_order:[{character_id:active,order:r.order}]};
   }
   function link(pm) {
@@ -36,14 +45,15 @@ const heminiWorkLayer = (() => {
     if (!pm?.getPromptCollection || !pm.isPromptDisabledForActiveCharacter || !pm.getPromptOrderForCharacter) return false;
     const collect=pm.getPromptCollection, disabled=pm.isPromptDisabledForActiveCharacter;
     const ownCollect=Object.hasOwn(pm,'getPromptCollection'), ownDisabled=Object.hasOwn(pm,'isPromptDisabledForActiveCharacter');
-    const active=ctx=>!runtimeDisposed && manager===pm && release===teardown && layers.length && ctx.activeCharacter && ours(ctx.serviceSettings);
+    const active=ctx=>!runtimeDisposed && manager===pm && release===teardown && hasRules() && ctx.activeCharacter && ours(ctx.serviceSettings);
     function collection(...args) {
       if (!active(this)) return collect.apply(this,args);
-      const s=this.serviceSettings, r=view(s,this);
+      const s=this.serviceSettings, r=view(s,this,true);
       const ctx=Object.create(this,{serviceSettings:{value:{...s,prompts:r.prompts,prompt_order:[{character_id:this.activeCharacter.id,order:r.order}]}}});
       return collect.apply(ctx,args);
     }
     function off(id,...rest) {
+      if (id===personalId && personal() && active(this)) return false;
       if (active(this) && layers.some(l=>l.entries.some(e=>e.id===id))) {
         const f=view(this.serviceSettings,this).forced;
         if (f.has(id)) return !f.get(id);
@@ -62,9 +72,9 @@ const heminiWorkLayer = (() => {
     } catch { teardown(); return false; }
   }
   async function bind() {
-    if (!layers.length || runtimeDisposed) return;
+    if (!hasRules() || runtimeDisposed) return;
     const pm = st()?.promptManager || (await adapter.loadStOpenAi().catch(()=>null))?.promptManager;
-    if (!runtimeDisposed && layers.length) link(pm);
+    if (!runtimeDisposed && hasRules()) link(pm);
   }
   const styleMap = {main_text:'Body', italics_text:'Em', underline_text:'Underline', quote_text:'Quote', blur_tint:'BlurTint',
     chat_tint:'ChatTint', user_mes_blur_tint:'UserMesBlurTint', bot_mes_blur_tint:'BotMesBlurTint', shadow:'Shadow', border:'Border'};
@@ -115,12 +125,15 @@ const heminiWorkLayer = (() => {
       }
       if (controls.length) groups.push({code,tab,it,title:v.title,controls});
     }
-    editable=new Map();
+    editable=new Map(); added=new Map();
     for (const l of out) for (const e of l.entries) {
+      if (l.editable && e.op==='add' && !baseIds.has(e.id) && !e.prompt?.marker) added.set(e.id,e);
+      else added.delete(e.id);
       if (l.editable && e.op!=='remove') editable.set(e.id,l.owner); else editable.delete(e.id);
     }
     for (const it of new Set(parts.filter(p=>p.kind==='patch').map(p=>p.it))) {
-      const entries=Object.entries(it.entrySettings||{}).filter(([id])=>editable.get(id)===it.id)
+      const defaults=Object.entries(it.entryPlaces||{}).filter(([id,x])=>added.has(id) && typeof x?.on==='boolean').map(([id,x])=>[id,x.on]);
+      const entries=Object.entries({...Object.fromEntries(defaults),...it.entrySettings}).filter(([id])=>editable.get(id)===it.id)
         .map(([id,enabled])=>({id,op:'switch',enabled}));
       if (entries.length) out.push({owner:it.id,entries});
     }
@@ -130,7 +143,7 @@ const heminiWorkLayer = (() => {
       const css=chat.join('\n');
       if (chatSkin.textContent!==css) chatSkin.textContent=css;
     } else { chatSkin?.remove(); chatSkin=null; }
-    if (!layers.length) { release?.(); release=null; manager=null; }
+    if (!hasRules()) { release?.(); release=null; manager=null; }
   }
   async function apply(next) {
     if (runtimeDisposed) return;
@@ -138,7 +151,12 @@ const heminiWorkLayer = (() => {
     rebuild();
     await bind();
   }
-  const available=()=>!layers.length || !!release?.current();
+  const available=()=>!hasRules() || !!release?.current();
+  // 旧宿主未提供条目管理器时，沿用酒馆扩展提示词入口。两种方式只会发出一份。
+  function extraStyle() {
+    const x=personal();
+    return x && !release?.current() && ours(st()?.chatCompletionSettings) ? styleText(x) : '';
+  }
   const controls=()=>sections.flatMap(g=>g.controls);
   async function change(key) {
     const c=controls().find(q=>q.key===key);
@@ -154,6 +172,35 @@ const heminiWorkLayer = (() => {
     if (reset) delete it.entrySettings[record.id];
     else it.entrySettings[record.id]=!record.enabled;
     rebuild(); heminiWorks.keep(); await bind();
+  }
+  function location(e) {
+    const source=added.get(e.id), it=heminiWorks.get(e.owner);
+    if (!source || !it || !e.editable || !e.restored || !e.prompt) return null;
+    const preset=source.panel || {tab:'write',pos:'last'};
+    const own=it.entryPlaces?.[e.id];
+    const tab=entryTabs.some(([key])=>key===own?.tab)?own.tab:preset.tab;
+    const pos=own?.pos || preset.pos;
+    return {tab,pos,on:own?.on,from:source.enabled ?? source.fallback ?? true,custom:!!own};
+  }
+  async function place(e,field,value) {
+    const it=heminiWorks.get(e.owner), was=location(e);
+    if (!was || !it.enabled || editable.get(e.id)!==e.owner) return;
+    const all=it.entryPlaces ||= {}, next={...all[e.id]};
+    if (field==='tab' && entryTabs.some(([key])=>key===value)) Object.assign(next,{tab:value,pos:'last'});
+    else if (field==='pos' && entryPlaces(was.tab).some(([key])=>key===value)) Object.assign(next,{tab:was.tab,pos:value});
+    else if (field==='on' || field==='reset') {
+      if (field==='reset') delete all[e.id];
+      else if (value==='auto') delete next.on;
+      else next.on=value==='on';
+      if (it.entrySettings) delete it.entrySettings[e.id];
+    } else return;
+    if (field!=='reset') {
+      if (Object.keys(next).length) all[e.id]=next;
+      else delete all[e.id];
+    }
+    if (field==='on'||field==='reset') rebuild();
+    heminiWorks.keep();
+    if (field==='on'||field==='reset') await bind();
   }
   function tabs() {
     const list=baseTabs.slice();
@@ -171,5 +218,5 @@ const heminiWorkLayer = (() => {
     return [...r.owners].map(([id,part])=>({id,...part,editable:editable.get(id)===part.owner,prompt:list.get(id),enabled:r.forced.get(id),index:order.indexOf(id)})).sort((a,b)=>a.index-b.index);
   }
   cleanupFns.push(()=>{ release?.(); chatSkin?.remove(); parts=[]; layers=[]; sections=[]; });
-  return { bind,apply,change,switchEntry,settings,entries,tabs,available,view,controls,ours, get sections(){return sections;}, get skin(){return panelSkin;} };
+  return { bind,extraStyle,location,place,apply,change,switchEntry,settings,entries,tabs,available,view,controls,ours, get sections(){return sections;}, get skin(){return panelSkin;} };
 })();

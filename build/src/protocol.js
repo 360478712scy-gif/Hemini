@@ -48,6 +48,17 @@ const protocolEngine = (() => {
     } catch { /* 浏览器不让保存时，沿用读到的设置。 */ }
     return cfg;
   }
+  // 优先同步编辑器用于组装提示词的列表。初始化、切换预设和面板保存时，
+  // 也可以直接同步当前酒馆设置，无需等提示词管理器加载完毕。
+  function syncWords(settings) {
+    const ctx = ctxNow(), pm = moduleST?.promptManager || ctx?.promptManager;
+    const s = settings ?? pm?.serviceSettings;
+    if (!Array.isArray(s?.prompts) || s !== ctx?.chatCompletionSettings ||
+        !CORE_SIGNATURE_IDS.every(k => s.prompts.some(p => p?.identifier === k))) return;
+    const map = adapter.readPromptMapFromOai(s,ctx.characterId);
+    if (!HeminiWords.sync(s,map,config)) return;
+    try { pm?.render?.(false); } catch { /* 关闭的编辑器下次打开时读取最新条目。 */ }
+  }
   function setConfig(patch) {
     if (!enabled) return;
     const next = normalize({ ...config, ...patch });
@@ -56,7 +67,9 @@ const protocolEngine = (() => {
     else semantic.cancel('query');
     if (previous && ['worldDelta','pluginSplit','stableCache'].some(k=>next[k]!==config[k]))
       delete previous.layers;
+    const changedWords = next.mode !== config.mode || next.wordMin !== config.wordMin || next.wordMax !== config.wordMax;
     Object.assign(config, next);
+    if (changedWords) syncWords();
     if (archiveChanged) {
       semantic.cancel('build');
       try { summaryEngine.syncInjection(config); } catch { skipped++; }
@@ -143,6 +156,7 @@ const protocolEngine = (() => {
     semantic.cancel('query');
     if (mainTypes.has(request.type)) {
       lastMainTicket = request.ticket; stream.clear();
+      syncWords();
       try { summaryEngine.prepareArchive(env.ctx, config); } catch { skipped++; }
     }
     retry.started(request, env.ctx);
@@ -990,7 +1004,10 @@ const protocolEngine = (() => {
     try { canRepair = HeminiDisplay.install(ctx, () => enabled && config.formatRepair); }
     catch { canRepair = false; }
     try { summaryEngine.syncInjection(config); } catch { skipped++; }
-    if (!ctx.promptManager) void adapter.loadStOpenAi().then(m => { if (enabled && !runtimeDisposed) moduleST = m; }).catch(() => {});
+    if (ctx.promptManager) syncWords(ctx.chatCompletionSettings);
+    else void adapter.loadStOpenAi().then(m => {
+      if (enabled && !runtimeDisposed) { moduleST = m; syncWords(ctxNow()?.chatCompletionSettings); }
+    }).catch(() => {});
     listen(ctx, 'GENERATION_STARTED', onStart);
     listenEvent(ctx, 'js_generation_requested', rememberVariableRequest);
     listenEvent(ctx, 'js_generation_ended', (_, id) => variableRequests.delete(id));
@@ -1015,7 +1032,7 @@ const protocolEngine = (() => {
         retry.invalidate(ev, id); invalidate(id);
       });
     listenEvent(ctx, ctx.eventTypes.CHAT_CHANGED, () => reset(true), true);
-    listen(ctx, 'OAI_PRESET_CHANGED_AFTER', () => { modelUI.close(); reset(); });
+    listenEvent(ctx, ctx.eventTypes.OAI_PRESET_CHANGED_AFTER, () => { modelUI.close(); reset(); syncWords(ctxNow()?.chatCompletionSettings); }, true);
     for (const ev of ['MAIN_API_CHANGED', 'CHATCOMPLETION_SOURCE_CHANGED']) listen(ctx, ev, () => { stream.clear(); });
   }
   function action(name, arg) {
@@ -1039,7 +1056,7 @@ const protocolEngine = (() => {
         result: { classification: r.result.classification }, channel: r.channel, retry: r.retry, lcp: r.lcp })) : records, ledgerSize: ledger.size,
       connected: !!ctxNow()?.eventTypes?.CHAT_COMPLETION_SETTINGS_READY }));
   }
-  const api = { start, action, snapshot, setConfig, reanchor, offerContext, reportTransport, reportUsage,
+  const api = { start, action, snapshot, setConfig, syncWords, reanchor, offerContext, reportTransport, reportUsage,
     getConfig: () => ({ ...config }), retrievalState: semantic.state, parts: ui.parts, brief: ui.brief,
     open: tab => ui.open(tab), close: () => ui.close() };
   ui.connect(api);

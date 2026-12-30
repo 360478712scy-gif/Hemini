@@ -141,7 +141,7 @@ const heminiWorks = (() => {
     });
     await heminiWorkLayer.apply(parts.flat());
   }
-  const lay = () => { try { if (said != null) st()?.setExtensionPrompt?.(TEXT, said, 1, 0, false, 0); } catch { } };
+  const lay = (extra='') => { try { if (said != null || extra) st()?.setExtensionPrompt?.(TEXT, [said,extra].filter(Boolean).join('\n\n'), 1, 0, false, 0); } catch { } };
   // 正则改了，屏幕上的楼层要按新的重画一遍。模型正写着、玩家正改着字的时候不能重画，不然那一段就没了；等停下来再画
   const writing = () => D.body.dataset.generating === 'true' || [D.getElementById('mes_stop'), D.getElementById('curEditTextarea')].some(e => e?.getClientRects().length); let owed = 0; cleanupFns.push(() => clearTimeout(owed));
   const redraw = async how => { if (how !== 'chat') return; clearTimeout(owed); if (writing()) { owed = setTimeout(() => { if (!runtimeDisposed) redraw(how); }, 1500); return; } try { const c = st(); if (c.getCurrentChatId?.()) await c.reloadCurrentChat?.(); } catch (e) { console.warn('[Hemini 工坊] 重绘楼层', e); } };
@@ -196,7 +196,7 @@ const heminiWorks = (() => {
     const slot=!old?0:undo?prior:[0,1,2].find(n=>n!==active&&(!old.previous||n!==prior));
     if(undo && old?.prevMeta?.bodyPrint && old.prevMeta.bodyPrint!==print(b.content))throw Error('上一版作品文件不完整，已保留当前版本。');
     const it={...meta(x),enabled:imported(x) || (old?.enabled??true),at:Date.now(),priority:old?.priority||old?.at||priority(),slot,
-      ...(!x.hash?{bodyPrint:print(b.content)}:{}), switches:{...old?.switches},entrySettings:{...old?.entrySettings},
+      ...(!x.hash?{bodyPrint:print(b.content)}:{}), switches:{...old?.switches},entrySettings:{...old?.entrySettings},entryPlaces:{...old?.entryPlaces},
       ...(was&&!undo?{previous:old.version,prevSlot:active,prevMeta:{...meta(old),bodyPrint:old.bodyPrint}}:{})};
     if(!undo)await store(file(x.id,slot),b);
     try {
@@ -254,7 +254,7 @@ const heminiWorks = (() => {
 
   // 开机：样式要重新挂上；提示词在每次生成前放好（酒馆换聊天时会清掉）
   let ready;
-  { const c = st(), on = (n, f) => { if (!n || !c?.eventSource) return; c.eventSource.on(n, f); cleanupFns.push(() => c.eventSource.removeListener(n, f)); }, ev = c?.eventTypes || c?.event_types || {}; on(ev.GENERATION_STARTED, async()=>{ await ready(); await localText; if (runtimeDisposed) return; lay(); await heminiWorkLayer.bind(); }); on(ev.CHAT_CHANGED, lay);
+  { const c = st(), on = (n, f) => { if (!n || !c?.eventSource) return; c.eventSource.on(n, f); cleanupFns.push(() => c.eventSource.removeListener(n, f)); }, ev = c?.eventTypes || c?.event_types || {}; on(ev.GENERATION_STARTED, async()=>{ await ready(); await localText; if (runtimeDisposed) return; await heminiWorkLayer.bind(); const extra=heminiWorkLayer.extraStyle(); if (extra) said ??= ''; lay(extra); }); on(ev.CHAT_CHANGED, ()=>lay());
     let init=null, localText, release;
     function readyNow() {
       if (!runtimeDisposed && !init && Object.keys(items()).length) {

@@ -124,8 +124,9 @@ let fx = null;
 
 // ── 运行态 ── saved 是已经写进预设的，draft 是眼前选的。两边不一样就自动写过去。
 let env = null, saved = null, draft = null;
+const styles = heminiKits.styles;
 const ui = { tab: TABS.some(t => t.key === roomOf(opts.tab)) ? roomOf(opts.tab) : lastPanelTab, at: opts.at && opts.tab ? { [roomOf(opts.tab)]: opts.at } : {}, folds: new Set(), more: new Set(), scrolls: {}, find: false, query: '',
-  side: false, kit: '', step: opts.guide ? 0 : -1, lastEffort: 'auto', shown: '' };
+  side: false, kit: '', styleEdit:null, styleQuery:'', step: opts.guide ? 0 : -1, lastEffort: 'auto', shown: '' };
 const past = [];
 let opened = null, sample = null, disposed = false, toastTimer = null, confirmAction = null, noteTimer = null, untilt = null;
 let writing = null, writeTimer = 0, trouble = '', touched = false, stopFade = null, sizeWatch = null, peekTimer = 0;
@@ -180,8 +181,12 @@ function teardown(byCleanup) {
 }
 const closeSelf = byCleanup => teardown(byCleanup);
 // 面板开着时换方案，走面板这边：能撤销，画面跟着变
-const kitHand = k => { if (disposed || !env || !draft) return; const s = kitState(); remember(); const to = heminiCompat.mask(heminiKits.onto(k.state, s)); if (k.id) heminiKits.mind(s); restore({ ...snapshot(), draft: { prompts: to.prompts, params: env.canWriteParams ? to.params : draft.params, regexes: env.canWriteRegex ? to.regexes : draft.regexes, bdsmPref: to.bdsmPref, words: HeminiWords.fields(to.protocol || externalProtocol?.getConfig()) }, protocol: to.protocol, native: to.native ?? nativeReasoningView.isHidden() }); };
-heminiKits.hands.open = kitHand; const unkit = heminiKits.onChange(() => { if (!disposed && env && draft && ui.tab === 'write') render(); });
+const kitHand = k => { if (disposed || !env || !draft) return; const s = kitState(); remember(); const to = heminiCompat.mask(heminiKits.onto(k.state, s)); if (k.id) heminiKits.mind(s); restore({ ...snapshot(), draft: { style:to.style, prompts: to.prompts, params: env.canWriteParams ? to.params : draft.params, regexes: env.canWriteRegex ? to.regexes : draft.regexes, bdsmPref: to.bdsmPref, words: HeminiWords.fields(to.protocol || externalProtocol?.getConfig()) }, protocol: to.protocol, native: to.native ?? nativeReasoningView.isHidden() }); };
+heminiKits.hands.open = kitHand; const unkit = heminiKits.onChange(remote => {
+  if (disposed || !env || !draft) return;
+  if (remote && styles.same(saved.style,draft.style)) draft.style=saved.style=styles.active();
+  if (ui.tab === 'write') render();
+});
 const leave = () => { if (pending()) flush(true); };
 activeTeardown = closeSelf;
 activePanelRefresh = scope => {
@@ -211,14 +216,14 @@ function closeConfirm() {
 }
 
 // ── 自动保存 ── 选完就算数，不用再点保存。连着改会并成一次写入，同一时刻只写一次。
-const copyState = s => ({ prompts: { ...s.prompts }, params: { ...s.params }, regexes: { ...s.regexes }, bdsmPref: s.bdsmPref, words: { ...s.words }, own: s.own ?? null });
+const copyState = s => ({ style:s.style ?? null, prompts: { ...s.prompts }, params: { ...s.params }, regexes: { ...s.regexes }, bdsmPref: s.bdsmPref, words: { ...s.words }, own: s.own ?? null });
 // 手改过的篇幅要交给面板时，等填的数字有效了再换，免得原来的内容先没了
 const ownMoves = s => !same(saved.own, s.own) && !(s.own === null && wordStatus(s).error);
 const canEdit = () => !!env?.isHemini && !!env.canWritePrompts;
 function pending() {
   if (!env || !saved || !draft || !canEdit()) return false;
   const diff = computeDiff(saved, draft, env);
-  return ownMoves(draft) || diff.count - (diff.wordsChanged && wordStatus().error ? 1 : 0) > 0;
+  return !styles.same(saved.style,draft.style) || ownMoves(draft) || diff.count - (diff.wordsChanged && wordStatus().error ? 1 : 0) > 0;
 }
 function flush(quiet = false) {
   if (writeTimer) { clearTimeout(writeTimer); writeTimer = 0; }
@@ -238,13 +243,16 @@ function flush(quiet = false) {
         const res = inPreset ? await adapter.save(env, diff.prompts, diff.params, diff.regexes) : null;
         if (Object.keys(diff.regexes).length) nativeReasoningView.sync();
         heminiCompat.touched(diff.prompts, diff.regexes); heminiChatCss.sync(); heminiCast.sync();
-        if (ownMoves(next)) await HeminiWords.store(adapter.getST(), next.own); else next.own = saved.own;
+        const changeOwner = ownMoves(next);
+        if (changeOwner) await HeminiWords.store(adapter.getST(), next.own); else next.own = saved.own;
         if (diff.wordsChanged) {
           const patch = HeminiWords.inspect(next.words, wordCap()).patch;
           if (patch) next.words = HeminiWords.fields(externalProtocol.setConfig(patch));
           else next.words = { ...saved.words };
         }
+        if (diff.wordsChanged || changeOwner || inPreset) externalProtocol?.syncWords?.(adapter.getST()?.chatCompletionSettings);
         if (diff.bdsmPrefChanged) writeBdsmPref(next.bdsmPref);
+        if (!styles.same(saved.style,next.style)) styles.select(next.style);
         saved = next;
         trouble = res?.note?.includes('手动') ? res.note : '';
       }
@@ -371,7 +379,7 @@ try {
   if (disposed) return;
   env = await adapter.load();
   if (disposed) return;
-  const start = { prompts: env.prompts, params: env.params, regexes: env.regexes, bdsmPref: readBdsmPref(), words: HeminiWords.fields(externalProtocol?.getConfig()), own: env.kind === 'st' ? HeminiWords.own(adapter.getST()?.chatCompletionSettings) : null };
+  const start = { style:styles.active(), prompts: env.prompts, params: env.params, regexes: env.regexes, bdsmPref: readBdsmPref(), words: HeminiWords.fields(externalProtocol?.getConfig()), own: env.kind === 'st' ? HeminiWords.own(adapter.getST()?.chatCompletionSettings) : null };
   saved = copyState(start);
   draft = copyState(start);
   opened = snapshot();

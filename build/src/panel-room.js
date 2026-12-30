@@ -4,6 +4,8 @@ const partsOf = html => { const t = D.createElement('template'); t.innerHTML = h
 function readRow(el) {
   const radios = [...el.querySelectorAll('[role=radio]')], sw = el.querySelector('[role=switch]'), steps = [...el.querySelectorAll('.step-btn')], sel = el.querySelector('select'), go = [...el.querySelectorAll('button[data-act]')].find(b => !b.getAttribute('role') && !b.classList.contains('step-btn')), key = el.dataset.setting;
   const name = b => b.dataset.name || b.querySelector('b')?.textContent || b.textContent;
+  if (key==='style' && draft.style && !radios.some(b=>b.getAttribute('aria-checked')==='true'))
+    return {kind:'open', text:draft.style.name};
   if (radios.length) { const i = radios.findIndex(b => b.getAttribute('aria-checked') === 'true'); return { kind: 'pick', i, n: radios.length, acts: radios.map(b => b.disabled ? '' : b.dataset.act), text: i < 0 ? (radios.every(b => b.disabled) ? '不使用' : '自定义') : name(radios[i]) }; }
   // 自己的方案和内置的都对得上时，写自己起的名字
   if (key === 'schemes') { const mine = [...el.querySelectorAll('.kit .scheme')], b = [...mine, ...[...el.querySelectorAll('.scheme')].filter(x => !mine.includes(x))], i = b.findIndex(x => x.getAttribute('aria-pressed') === 'true'), from = heminiKits.last; return { kind: 'open', text: i >= 0 ? name(b[i]) : from ? from.name + '（已修改）' : '自定义' }; }
@@ -15,11 +17,27 @@ function readRow(el) {
 // groups: [{ title, fold, note, html }]
 function rowsOf(groups) {
   rowBox.clear();
-  return groups.filter(g => g.html).map(g => {
+  const rows=groups.filter(g => g.html).map(g => {
     const box = partsOf(g.html), rows = [...box.querySelectorAll('.set-row[data-setting]')].filter(x => !x.parentElement?.closest('.set-row'));
     for (const el of rows) rowBox.set(el.dataset.setting, { ...readRow(el), el, html: el.outerHTML, group: g });
     return { ...g, keys: rows.map(x => x.dataset.setting) };
   }).filter(g => g.keys.length);
+  const pins=groups[0]?.pins;
+  if (!pins?.length) return rows;
+  const slots=new Map();
+  for (const [id,d] of pins) {
+    const html=row(id,toggleSwitch('workEntry|'+id,d.entry.enabled,titleOf(id),isLocked()));
+    const el=partsOf(html).firstElementChild;
+    rowBox.set(id,{...readRow(el),el,html});
+    const [dir,where]=d.location.pos.split('.');
+    const key=where && !rowBox.has(where)?'last':d.location.pos;
+    if (!slots.has(key)) slots.set(key,[]);
+    slots.get(key).push(id);
+  }
+  for (const g of rows) g.keys=g.keys.flatMap(k=>[...(slots.get('before.'+k)||[]),k,...(slots.get('after.'+k)||[])]);
+  if (slots.has('first')) rows.unshift({title:'创意工坊',keys:slots.get('first')});
+  if (slots.has('last')) rows.push({title:'创意工坊',keys:slots.get('last')});
+  return rows;
 }
 const isOpen = g => !g.fold || ui.folds.has(g.fold);
 const visibleKeys = groups => groups.flatMap(g => isOpen(g) ? g.keys : []);

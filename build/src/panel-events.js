@@ -1,6 +1,6 @@
 // ── 画面 ── 每次都从头算出整页文字，再只把变了的地方对上去。
 const isLocked = () => !canEdit();
-const sideKind = () => workDetail.has(ui.at[ui.tab]) || ui.tab.startsWith('wk_') ? 'workshop' : TABS.find(t => t.key === ui.tab).sample ? 'sample' : ui.tab;
+const sideKind = () => ui.tab==='write' && ui.at.write==='style' && ui.styleEdit ? '' : workDetail.has(ui.at[ui.tab]) || ui.tab.startsWith('wk_') ? 'workshop' : TABS.find(t => t.key === ui.tab).sample ? 'sample' : ui.tab;
 
 function renderState() {
   if (!env) return;
@@ -39,7 +39,10 @@ function render({ fresh = false, card = false } = {}) {
     const at = ui.at[ui.tab], html = '<i class="cursor" data-key="cursor"></i>' + (ui.find ? finderList() : banner() + listHtml(groupsNow, at));
     renderTabs(); renderState();
     if (turned) { listEl.innerHTML = html; listEl.scrollTop = fresh ? 0 : ui.scrolls[page] || 0; ui.shown = page; listEl.classList.remove('turn'); void listEl.offsetWidth; listEl.classList.add('turn'); } else heminiMorph(listEl, html);
-    const was = detailEl.dataset.at, body = ui.find ? finderCard() : withValue(rowBox.get(at)); detailEl.dataset.at = ui.find ? 'find' : at || '';
+    const was = detailEl.dataset.at, info=workDetail.get(at);
+    const item=rowBox.get(at);
+    const body=ui.find ? finderCard() : info?.location ? row(at,item.sw+entryOptions(at,info,lock)) : withValue(item);
+    detailEl.dataset.at = ui.find ? 'find' : at || '';
     if (was !== detailEl.dataset.at || turned) { detailEl.innerHTML = body; detailEl.scrollTop = 0; { const box = detailEl.closest('.win.card'); if (box) box.scrollTop = 0; } detailEl.classList.remove('turn'); void detailEl.offsetWidth; detailEl.classList.add('turn'); } else heminiMorph(detailEl, body);
   } catch (err) { console.warn('Hemini', page, err); listEl.innerHTML = '<div class="banner warn">当前页面加载失败，其他页面可正常使用。</div>'; }
   if (turned && TABS.length>5) tabsEl.querySelector('[aria-current=page]')?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -68,8 +71,8 @@ function renderSide(kind, lock, turned) {
 }
 function sideHtml(kind, lock, patch) { try { return SIDES[kind](lock, patch); } catch (err) { console.warn('Hemini', kind, err); return ''; } }
 function titleSide(trying, state) {
-  const kind = ui.find ? '' : sideKind(), s = kind === 'sample' ? state || sampleState() : null, words = s?.words ? Math.round((s.words[0] + s.words[1]) / 200) * 100 : 0;
-  heminiMorph(sideTop, !kind ? '' : '<b>' + esc(SIDE_TITLES[kind]) + '</b>' + (trying ? '<em>预览：' + esc(trying) + '</em>' : s ? '<span>示例回复，' + (words ? '目标约 ' + words.toLocaleString('zh-CN') + ' 字' : '长度由模型决定') + '</span>' : '<span>' + esc(!canHover && kind === 'memory' ? '' : SIDE_HINTS[kind] || '') + '</span>'));
+  const kind = ui.find ? '' : sideKind(), s = kind === 'sample' ? state || sampleState() : null, words = s?.words ? HeminiWords.targetFor(...s.words) : 0;
+  heminiMorph(sideTop, !kind ? '' : '<b>' + esc(s?.customStyle?'文风内容':SIDE_TITLES[kind]) + '</b>' + (trying ? '<em>预览：' + esc(trying) + '</em>' : s?.customStyle ? '<span>'+esc(s.customStyle.name)+'</span>' : s ? '<span>示例回复，' + (words ? '目标约 ' + words.toLocaleString('zh-CN') + ' 字' : '长度由模型决定') + '</span>' : '<span>' + esc(!canHover && kind === 'memory' ? '' : SIDE_HINTS[kind] || '') + '</span>'));
   if (s) drawBuild(sampleState(), trying ? s : null);
 }
 // 从清单上这一行，牵一道细线到它在回复里管的那一处
@@ -106,7 +109,9 @@ function mutate(d, cmd, arg, arg2) {
     }
     case 'agency': return only(AGENCY_ITEMS);
     case 'pace': return only(PACE_ITEMS);
-    case 'style': for (const x of STYLE_ITEMS) if (x.id !== 'none') p[x.id] = x.id === arg; return;
+    case 'style':
+      d.style=arg==='snapshot' ? draft.style : styles.copy(styles.get(arg));
+      for (const x of STYLE_ITEMS) if (x.id !== 'none') p[x.id] = x.id === arg; return;
     case 'lang': return setLang(p, arg);
     case 'draftdisp': if (env.canWriteRegex) setDraftShow(d.regexes, arg); return;
     case 'pov': setDirector(p, arg === 'director'); for (const k of ['first', 'second', 'third']) p['hemini_pov_' + k] = arg === k; return;
@@ -115,7 +120,7 @@ function mutate(d, cmd, arg, arg2) {
     case 'r18bdsm': d.bdsmPref = !d.bdsmPref; return;
     case 'scheme': {
       const s = SCHEMES.find(x => x.key === arg);
-      if (s) { setDirector(p, false); Object.assign(p, s.patch); if (!p.hemini_slate_cot) restoreEffort(d); }
+      if (s) { if (setsStyle(s)) d.style=null; setDirector(p, false); Object.assign(p, s.patch); if (!p.hemini_slate_cot) restoreEffort(d); }
       return;
     }
     case 'regex': if (env.canWriteRegex) d.regexes[arg] = !d.regexes[arg]; return;
@@ -168,6 +173,7 @@ function handleAction(act, el) {
   // 去创意工坊：面板先收走，工坊从同一颗按钮的位置展开
   if (cmd === 'openBarGuide') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed && !heminiBarGuide.start()) W.toastr?.info('请先进入聊天，并在「打开方式」中开启底栏。', 'Hemini'); }, 700); return; }
   if (cmd === 'openAccount') { requestClose(tapped); setTimeout(() => { if (!runtimeDisposed) heminiShop.show({ v: 'settings', root: 'settings' }); }, 240); return; }
+  if (cmd==='workPlaceReset') return moveEntry(arg,'reset');
   if (cmd==='workSwitch'||cmd==='workEntry'||cmd==='workReset') {
     const part=workDetail.get(arg); if (!part||isLocked()) return;
     const done=cmd==='workSwitch'?heminiWorkLayer.change(arg):heminiWorkLayer.switchEntry(part.entry,cmd==='workReset');
@@ -213,6 +219,26 @@ function handleAction(act, el) {
   if (cmd === 'applyUpdate') { flush().then(ok => ok && externalUpdater?.applyNow()); return; }
   // ── 预设方案 ──
   if (cmd === 'kit') { heminiSound.play('on'); heminiKits.use(arg).then(k => { if (k && !disposed) showToast('已切换为「' + k.name + '」'); }).catch(err => showToast(err?.message || '切换失败', true)); return; }
+  if (cmd === 'styleForm') {
+    if (isLocked()) return;
+    const src=arg==='snapshot' ? draft.style : styles.get(arg);
+    ui.styleEdit=arg==='cancel'?null:{id:arg==='snapshot'?'new':arg,name:src?.name||'',text:src?.text||''};
+    render({card:true});
+    if (ui.styleEdit) {
+      const field=detailEl.querySelector('[data-ink=name]');
+      field?.focus(); field?.select();
+    } else detailEl.querySelector('[data-act="styleForm|new"]')?.focus({preventScroll:true});
+    return;
+  }
+  if (cmd === 'styleDrop') {
+    const item=styles.get(arg);
+    if (!item || isLocked()) return;
+    return openConfirm({title:'删除文风',text:'删除「'+item.name+'」？已保存的方案仍保留原来的文风。',okText:'删除',danger:true,onOk:()=>{
+      closeConfirm();
+      if (styles.same(draft.style,item)) { remember(); mutate(draft,'style','none'); }
+      styles.remove(arg); ui.styleQuery=''; changed();
+    }});
+  }
   if (cmd === 'kitForm') { ui.kit = arg || ''; render({ card: true }); const i = detailEl.querySelector('.kit-form input'); i?.focus(); i?.select(); return; }
   if (cmd === 'kitKeep') { flush().then(() => { const k = heminiKits.update(arg, kitState()); if (k && !disposed) { heminiSound.play('win'); showToast('已更新「' + k.name + '」'); render({ card: true }); } }); return; }
   if (cmd === 'kitDrop') { const k = heminiKits.get(arg); if (k) openConfirm({ title: '删除方案', text: '将删除「' + k.name + '」。当前设置不受影响。', okText: '删除', danger: true, onOk: () => { closeConfirm(); heminiKits.remove(arg); showToast('已删除「' + k.name + '」'); render({ card: true }); } }); return; }
@@ -236,6 +262,7 @@ function handleAction(act, el) {
     title: titleOf('preferences'), text: hintOf('preferences'), okText: '恢复', danger: true,
     onOk: () => {
       closeConfirm(); remember();
+      draft.style = null;
       draft.prompts = { ...DEFAULT_PROMPTS };
       draft.bdsmPref = false;
       draft.words = HeminiWords.fields();
@@ -352,11 +379,11 @@ function hint(el) {
 function hidePeek() { clearTimeout(peekTimer); peekEl.hidden = true; }
 const narrowNow = () => !!W.matchMedia?.('(max-width: 560px), (max-width: 760px) and (min-height: 481px)').matches;      // 横着的手机一屏放得下说明，不用从底下升
 
-function jump(page, key) {
-  page = roomOf(page); if (!TABS.some(t => t.key === page)) return; ui.find = false; ui.side = false; ui.tab = page;
+function jump(page, key, keepSide=false) {
+  page = roomOf(page); if (!TABS.some(t => t.key === page)) return; ui.find = false; ui.side = keepSide; ui.tab = page;
   if (key === 'receipt') { render(); externalProtocol?.action('open', 'health'); return; }
   const g = rowsOf(PAGES[page](isLocked())).find(x => x.keys.includes(key)); if (g?.fold) ui.folds.add(g.fold); if (g) ui.at[page] = key; render(); if (!g) { showToast('当前环境不支持该设置'); return; }
-  const hit = listEl.querySelector('.item[data-setting="' + key + '"]'); hit?.scrollIntoView({ block: 'center' }); hit?.querySelector('.item-b').focus({ preventScroll: true }); hit?.setAttribute('data-found', ''); setSafeTimeout(() => hit?.removeAttribute('data-found'), 1400); settle();
+  const hit = listEl.querySelector('.item[data-setting="' + key + '"]'); hit?.scrollIntoView({ block: 'center' }); if (!keepSide) hit?.querySelector('.item-b').focus({ preventScroll: true }); hit?.setAttribute('data-found', ''); setSafeTimeout(() => hit?.removeAttribute('data-found'), 1400); settle();
 }
 
 // ── 事件 ──
@@ -410,6 +437,25 @@ if (W.matchMedia?.('(pointer: coarse)').matches) {
 for (const el of [sideBody, listEl]) el.addEventListener('scroll', () => drawWire(), { passive: true });
 listEl.addEventListener('scroll', () => tail(), { passive: true });
 
+// 编辑状态独立于设置草稿。切换行或重画面板时保留输入，取消不动正在用的文风。
+dlg.addEventListener('submit', e => {
+  if (!e.target.matches('.ink-edit')) return;
+  e.preventDefault(); if (isLocked() || !ui.styleEdit) return;
+  const id=ui.styleEdit.id;
+  try {
+    const value=styles.save(id==='new'?'':id,e.target.querySelector('[data-ink=name]').value,e.target.querySelector('[data-ink=text]').value);
+    remember(); ui.styleEdit=null; ui.styleQuery='';
+    mutate(draft,'style',value.id); changed(); heminiSound.play('win');
+    detailEl.querySelector('[data-act="style|'+value.id+'"]')?.scrollIntoView({block:'nearest'});
+    flush();
+  } catch (e) { showToast(e.message,true); }
+});
+dlg.addEventListener('keydown', e=>{
+  if (e.isComposing || !e.target.closest?.('.ink-edit')) return;
+  if (e.key==='Escape') { e.preventDefault(); e.stopPropagation(); handleAction('styleForm|cancel'); }
+  if (e.key==='Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.target.form?.requestSubmit(); }
+});
+
 // 给方案起名：回车就存，Esc 作罢
 dlg.addEventListener('submit', e => {
   const f = e.target.closest?.('.kit-form'); if (!f) return; e.preventDefault(); if (isLocked()) return; const id = f.dataset.kit, name = f.querySelector('input').value.trim(), twin = name && heminiKits.find(name); if (twin && twin.id !== id) { showToast('已有同名方案「' + twin.name + '」', true); f.querySelector('input').select(); return; }
@@ -419,6 +465,8 @@ dlg.addEventListener('submit', e => {
 dlg.addEventListener('keydown', e => { if (e.key === 'Escape' && e.target.closest?.('.kit-form')) { e.preventDefault(); e.stopPropagation(); ui.kit = ''; render({ card: true }); } });
 dlg.addEventListener('input', e => {
   const el = e.target, field = el?.dataset?.word;
+  if (el.dataset.ink==='find') { ui.styleQuery=el.value; render(); return; }
+  if (ui.styleEdit && ['name','text'].includes(el.dataset.ink)) { ui.styleEdit[el.dataset.ink]=el.value; return; }
   if (field && canEdit()) {
     remember('word');
     HeminiWords.edit(draft.words, field, el.value, wordCap()); draft.own = null;
@@ -443,8 +491,23 @@ dlg.addEventListener('input', e => {
   if (pending()) queue();
   renderState();
 });
+async function moveEntry(id,field,value) {
+  const d=workDetail.get(id);
+  if (!d?.location || isLocked()) return;
+  try {
+    await heminiWorkLayer.place(d.entry,field,value);
+    if (disposed) return;
+    workRows();
+    const next=workDetail.get(id);
+    if (d.manager && (!next || next.tab!==d.tab || field==='pos' || field==='reset')) {
+      jump(next?.tab || 'wk_entries',next?id:d.manager,ui.side);
+      detailEl.querySelector('[data-place="'+(field==='tab' && next?'pos':'tab')+'"]')?.focus({preventScroll:true});
+    } else render({card:true});
+  } catch (e) { showToast(e.message,true); }
+}
 dlg.addEventListener('change', e => {
   const el = e.target;
+  if (el?.dataset?.place) return moveEntry(el.dataset.work,el.dataset.place,el.value);
   if (el?.matches?.('input[type=range][data-param]')) render();
 });
 dlg.addEventListener('focusout', e => {
@@ -460,7 +523,8 @@ dlg.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !typing) { e.preventDefault(); e.stopPropagation(); if (past.length) undo(); return; }
   if (e.key === 'Enter' && e.target.matches?.('[data-find]') && !e.isComposing) { e.preventDefault(); listEl.querySelector('.book-item')?.click(); return; }
   if (!e.key.startsWith('Arrow')) return;
-  const group = e.target.closest?.('[role=radiogroup]');
+  if (typing) return;
+  const group = e.target.closest?.('[role=radio]')?.closest('[data-setting=style]') || e.target.closest?.('[role=radiogroup]');
   // 像游戏里的菜单：上下换行，左右改值
   if (!group) {
     if (typing || e.target.type === 'range' || ui.find || (guiding() && !stepNow()?.keys && !e.target.closest?.('.list-in'))) return; e.preventDefault(); const keys = visibleKeys(groupsNow), i = keys.indexOf(ui.at[ui.tab]);

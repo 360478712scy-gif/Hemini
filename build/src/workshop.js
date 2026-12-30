@@ -626,7 +626,7 @@ const heminiShop = (() => {
   heminiCloud.share('shop', {
     pack: () => { const v = restore(); return { v: 1, saved: v.saved, marks: v.marks || {}, items: Object.fromEntries(Object.values(heminiWorks.items()).filter(x => !x.id.startsWith('my-')).map(x => [x.id, { version: x.version, name: x.name, at: x.at }])) }; },
     merge: far => { const v = restore(), t = { ...v.marks }; for (const [id, at] of Object.entries(far?.marks || {})) if (Number.isFinite(at) && Math.abs(at) > Math.abs(t[id] || 0)) t[id] = at; v.marks = Object.fromEntries(Object.entries(t).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 600)); v.saved = [...new Set([...v.saved, ...(Array.isArray(far?.saved) ? far.saved : [])])].filter(id => /^[a-z0-9-]{4,24}$/.test(id) && !(t[id] < 0)); heminiWorks.keep(); }
-  }); cleanupFns.push(heminiKits.onChange(() => heminiCloud.soon()));
+  }); cleanupFns.push(heminiKits.onChange(remote => { if (!remote) heminiCloud.soon(); }));
   return { show, get open() { return !!ui; }, showAddon };
 })();
 runtimeHandle.openShop = () => heminiShop.show();

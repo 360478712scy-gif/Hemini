@@ -196,3 +196,47 @@ await h.X.remove(dep);
 await assert.rejects(h.X.toggle(child,true),/未安装/);
 await h.X.remove(child);await h.X.remove(mid);h.close();
 console.log('多层前置、停用再启用、重启、环路、删除和版本回退通过');
+
+// 新条目可直接放到普通设置页，作者默认值和玩家开关各自独立。
+persisted='{}';
+const entryID='custom-after-style';
+const addon=(on,content='样例一',panel={tab:'write',pos:'after.style'})=>({
+  format:'hemini-entries-1',entries:[
+    {id:entryID,op:'add',prompt:{identifier:entryID,name:'样例',content},enabled:on,before:'chatHistory',panel},
+    {id:'hidden-entry',op:'add',prompt:{identifier:'hidden-entry',name:'隐藏项',content:'隐藏仍启用'},enabled:true,panel:{tab:'hidden'}},
+    {id:'legacy-entry',op:'add',prompt:{identifier:'legacy-entry',name:'旧格式',content:'禁用'},fallback:false}
+  ]
+});
+const start=()=>boot(config('原版'),{entryTabs:['write','reader','memory','engine','wake','hidden'].map(k=>[k]),
+  entryPlaces:()=>[['first'],['last'],['before.clock']]});
+const record=(key=entryID)=>h.L.entries().find(x=>x.id===key);
+const pos=()=>h.L.location(record()), change=(field,v)=>h.L.place(record(),field,v);
+const at=()=>h.L.view().order.findIndex(x=>x.identifier===entryID);
+h=await start();
+await put('my-placement',addon(false));
+assert.equal(pos().pos,'after.style');
+assert.equal(h.L.location(record('hidden-entry')).tab,'hidden');
+assert.equal(h.L.location(record('legacy-entry')).pos,'last');
+assert.deepEqual(h.values('hidden-entry'),['隐藏仍启用']);
+assert.deepEqual(h.values('legacy-entry'),[]);
+const order=at();assert.ok(order>=0);
+await change('tab','reader');await change('pos','before.clock');assert.equal(at(),order);
+assert.deepEqual(h.values(entryID),[]);
+await change('on','on');assert.deepEqual(h.values(entryID),['样例一']);
+await h.L.switchEntry(record(),false);assert.deepEqual(h.values(entryID),[]);
+h.close();h=await start();
+assert.equal(pos().pos,'before.clock');assert.equal(pos().on,true);assert.equal(record().enabled,false);
+await h.L.switchEntry(record(),true);assert.equal(record().enabled,true);
+await change('tab','hidden');assert.deepEqual(h.values(entryID),['样例一']);
+await put('my-placement',addon(false,'样例二',{tab:'memory',pos:'first'}),2);
+assert.equal(pos().tab,'hidden');assert.deepEqual(h.values(entryID),['样例二']);
+await h.X.toggle('my-placement',false);assert.equal(record(),undefined);assert.deepEqual(h.values(entryID),[]);
+await h.X.toggle('my-placement',true);assert.equal(pos().tab,'hidden');assert.equal(record().enabled,true);
+await change('reset');assert.equal(pos().tab,'memory');assert.equal(record().enabled,false);
+await h.X.back('my-placement');assert.equal(pos().pos,'after.style');
+await change('tab','engine');await change('on','off');assert.equal(record().enabled,false);
+await h.X.remove('my-placement');assert.equal(record(),undefined);assert.deepEqual(h.values(entryID),[]);
+await put('my-placement',addon(true));assert.equal(pos().tab,'write');assert.equal(record().enabled,true);
+await put('only-existing',patch('替换原有条目'));assert.equal(h.L.location(state()),null);
+h.close();
+console.log('工坊条目显示位置、隐藏、开关、默认值、重启、升级、停用、回退、重装与原始顺序通过');

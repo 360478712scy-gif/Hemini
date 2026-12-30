@@ -44,7 +44,13 @@ export const heminiAssets = (() => {
       if (!prompt || prompt.identifier !== row.id || !optional(row.enabled,bool) || !optional(row.fallback,bool) ||
           !optional(row.move,bool) || !optional(row.index,number) ||
           !optional(row.before,id) || !optional(row.after,id) || row.id === row.before || row.id === row.after) return null;
-      entries.push({ ...pick(row,['id','op','enabled','fallback','index','after','before','move']), prompt });
+      const entry={ ...pick(row,['id','op','enabled','fallback','index','after','before','move']), prompt };
+      // 只为新增条目携带开关的显示位置。位置变动不会修改发给模型的上下文顺序。
+      if (row.op==='add' && map(row.panel) && ['write','reader','memory','engine','wake','hidden'].includes(row.panel.tab)) {
+        const pos=row.panel.pos;
+        entry.panel={tab:row.panel.tab, pos:typeof pos==='string' && /^(?:first|last|(?:before|after)\.[A-Za-z][A-Za-z0-9]{0,63})$/.test(pos) ? pos : 'last'};
+      }
+      entries.push(entry);
     }
     return { format:schema.patch, base:label(v.base,100) ? v.base : '', entries };
   }

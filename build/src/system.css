@@ -210,3 +210,42 @@ dialog.hub :is(.step-btn, .sum-step button) { position: relative; border-radius:
 .opts.long > .opt-b { align-items: start; padding-block: 11px 12px; row-gap: 3px; } .opts.long > .opt-b .o { margin-top: 3px; } .opt-b .pc { grid-column: 3; position: relative; padding-left: 38px; font: 400 13.5px/1.65 var(--sans, inherit); color: var(--ink2); transition: color .12s; } .opt-b .pc i { position: absolute; left: 0; font-style: normal; color: var(--ink3); }
 @media (hover: hover) { .opt-b:hover:enabled .pc, .opt-b:hover:enabled .pc i { color: var(--on-fill); } }
 @media (max-width: 760px) { .opt-b .pc { grid-column: 2 / -1; } }
+
+/* 写作 · 文风。沿用方案的小节、单选行、输入格和主次按钮。 */
+.detail .ink-book { min-width:0; margin:0; grid-template-columns:minmax(0,1fr); }
+.ink-book header, .ink-edit footer { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.ink-book header h4, .ink-edit footer small { flex:1 1 auto; }
+.ink-book header .plain, .ink-edit footer button { min-height:38px; padding:0 15px; }
+.ink-book header .plain { color:var(--brass); }
+.ink-edit, .wk-loc { display:grid; gap:12px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.ink-edit label, .wk-loc label { display:grid; gap:5px; min-width:0; font:500 14px/1.5 var(--serif); color:var(--ink2); }
+.ink-book :is(input,textarea) { display:block; width:100%; min-width:0; min-height:42px; border:0; border-radius:0; padding:9px 13px; color:var(--ink); background:var(--sunk,var(--pit)); font:400 15px/1.6 var(--sans); box-shadow:inset 0 -1px var(--edge); user-select:text; cursor:text; }
+.ink-book :is(input,textarea):focus { box-shadow:inset 0 -2px var(--fill); outline:none; }
+.ink-book :is(input,textarea)::placeholder { color:var(--ink3); }
+.ink-book:has(.ink-edit) + .pick { display:none; }
+.ink-edit textarea { resize:vertical; min-height:108px; max-height:40dvh; overscroll-behavior:contain; }
+.ink-book > small, .ink-edit footer small, .wk-loc small { font:400 13px/1.55 var(--sans); color:var(--ink3); }
+.ink-list { display:grid; gap:4px; max-height:216px; overflow-y:auto; scrollbar-width:thin; }
+.ink-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:stretch; }
+.ink-row .opt-b { grid-template-columns:18px minmax(0,1fr); gap:1px 8px; min-width:0; }
+.ink-row .opt-b .o { grid-row:1/3; }
+.ink-row .opt-b small, .ink-row .opt-b b { grid-column:2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.ink-tools { display:flex; align-items:stretch; background:var(--win2); }
+.ink-tools button { min-width:40px; padding:0 10px; color:var(--ink2); }
+.ink-tools .glyph { width:17px; height:17px; }
+.ink-tools button:hover:enabled { color:var(--brass); background:var(--win2); }
+.ink-tools [data-act^="styleDrop"]:hover:enabled { color:var(--rose); }
+.sample .style-source { margin:0; padding:0; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; font:400 15px/1.8 var(--sans); color:var(--ink); }
+.detail .wk-loc { grid-column:1/-1; border-top:1px solid var(--edge2); padding-top:14px; }
+.wk-loc .wk-align { display:grid; gap:10px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.wk-loc select { min-width:0; }
+.wk-loc .plain { justify-self:start; }
+[data-setting=style] .set-title em, .wk-view h3 { overflow-wrap:anywhere; min-width:0; }
+@media (max-width:760px), (pointer:coarse) {
+  .ink-tools button, .ink-edit footer button, .ink-book header .plain { min-height:44px; min-width:44px; }
+  .ink-book :is(input,textarea), .detail .wk-loc select { font-size:16px; }
+  .wk-loc .wk-align { grid-template-columns:minmax(0,1fr); }
+  .ink-edit footer small { flex-basis:100%; }
+  .ink-edit footer button { flex:1; }
+  .item[data-setting=style] .nudge:disabled { pointer-events:none; }
+}

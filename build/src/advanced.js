@@ -32,7 +32,7 @@ const HeminiAdvanced = (() => {
     const last = verified.get(p);
     if (last && last.id === p.identifier && last.text === p.content) return true;
     const stamp = heminiStamp(p.content);
-    if (stamp !== originals[p.identifier] && !(p.identifier === 'hemini_word_count_2000' && pastWords.includes(stamp))) return false;
+    if (stamp !== originals[p.identifier] && !(p.identifier === 'hemini_word_count_2000' && pastWords.includes(stamp)) && !HeminiWords.generated(p)) return false;
     verified.set(p, { id: p.identifier, text: p.content, stamp });
     return true;
   }

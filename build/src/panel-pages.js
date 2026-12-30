@@ -13,11 +13,40 @@ const row = (key, control, { desc, stack = false, extra = '', kind = '' } = {}) 
   '<div class="set-row' + (stack ? ' stack' : '') + (kind ? ' ' + kind : '') + '" data-setting="' + key + '">' + copyOf(key, desc, extra) + control + '</div>';
 const toggleRow = (id, key, lock, desc) => row(key, toggleSwitch('prompt|' + id, !!draft.prompts[id], titleOf(key), lock), { desc });
 // 几选一：每个选项一行，名字后面跟一句人话
-function pick(act, key, items, current, lock, { desc, note } = {}) {
-  const now = items.find(x => x.id === current), label = now ? note ?? '' : current === 'multi' || current === 'both' ? '当前启用了多项，选择其中一项后将仅保留该项。' : current === 'custom' ? '当前为自定义组合。' : note ?? '当前未选择任何选项。';
-  return row(key, '<div class="pick"><div class="opts' + (items.some(x => x.pros) ? ' long' : '') + '" role="radiogroup" aria-label="' + esc(titleOf(key)) + '">' + items.map((x, i) => '<button type="button" class="opt-b" role="radio" aria-checked="' + (x === now) + '" data-act="' + act + '|' + esc(x.id) + '" data-name="' + esc(x.label) + '"' +
+function pick(act, key, items, current, lock, { desc, note, before = '' } = {}) {
+  const now = items.find(x => x.id === current), label = now || (key==='style' && draft.style) ? note ?? '' : current === 'multi' || current === 'both' ? '当前启用了多项，选择其中一项后将仅保留该项。' : current === 'custom' ? '当前为自定义组合。' : note ?? '当前未选择任何选项。';
+  return row(key, before + '<div class="pick"><div class="opts' + (items.some(x => x.pros) ? ' long' : '') + '" role="radiogroup" aria-label="' + esc(titleOf(key)) + '">' + items.map((x, i) => '<button type="button" class="opt-b" role="radio" aria-checked="' + (x === now) + '" data-act="' + act + '|' + esc(x.id) + '" data-name="' + esc(x.label) + '"' +
     (lock ? ' disabled' : '') + ((now ? x !== now : i) ? ' tabindex="-1"' : '') + '><i class="o"></i><b>' + esc(x.label) + '</b>' + (x.desc ? '<small>' + esc(x.desc) + '</small>' : '') + (x.pros ? [['优点', x.pros], ['缺点', x.cons], ['适合', x.fit]].map(([k, v]) => '<span class="pc"><i>' + k + '</i>' + esc(v) + '</span>').join('') : '') + '</button>').join('') + '</div>' + (label ? '<p class="picked">' + esc(label) + '</p>' : '') + '</div>', { stack: true, desc });
 }
+function styleRow(lock) {
+  const active=draft.style, list=styles.list(), q=ui.styleQuery.trim().toLowerCase(), edit=ui.styleEdit;
+  const detached=active && !styles.same(active,styles.get(active.id));
+  const current=active ? (detached?'snapshot':active.id) : getStyle(draft.prompts);
+  const off=lock?' disabled':'';
+  const label=heminiCloud.me.login?'随账号同步':'登录后随账号同步';
+  const head='<header><h4>'+(edit?(edit.id==='new'?'新建文风':'编辑文风'):'拓展文风'+(list.length?'<i>'+list.length+'</i>':''))+'</h4>'+
+    (edit ? '' : press('styleForm|new','新建文风','plain sm',lock))+'</header>';
+  const form=edit?'<form class="ink-edit" data-key="ink-form-'+edit.id+'">'+
+    '<label>名称<input type="text" data-ink="name" value="'+esc(edit.name)+'" placeholder="文风名称" autocomplete="off" required></label>'+
+    '<label>文风内容<textarea data-ink="text" rows="5" spellcheck="false" placeholder="在这里输入或粘贴文风要求" required>\n'+esc(edit.text)+'</textarea></label>'+
+    '<footer><small>'+label+'</small>'+press('styleForm|cancel','取消','plain')+'<button type="submit" class="primary"'+off+'>保存并使用</button></footer></form>':'';
+  const entry=(item,copy=false)=>{
+    const id=copy?'snapshot':item.id, on=current===id, name=esc(item.name);
+    const btn=(act,icon,title)=>'<button type="button" data-act="'+act+'|'+id+'" title="'+title+'" aria-label="'+title+'「'+name+'」"'+off+'>'+svgIcon(icon)+'</button>';
+    return '<div class="ink-row" data-key="ink-'+id+'"><button type="button" class="opt-b" role="radio" data-act="style|'+id+
+      '" data-name="'+name+'" aria-checked="'+on+'"'+(on?'':' tabindex="-1"')+off+'><i class="o"></i><b>'+name+'</b><small>'+
+      (copy?'方案中保存的版本':esc(item.text.trim().slice(0,88).replace(/\s+/g,' ')))+'</small></button>'+
+      '<span class="ink-tools">'+(copy?press('styleForm|snapshot','另存','plain sm',lock):btn('styleForm','edit','编辑')+btn('styleDrop','trash','删除'))+'</span></div>';
+  };
+  const results=edit?[]:q?list.filter(x=>x.name.toLowerCase().includes(q)):list;
+  const search=list.length>=6 || q ? '<input type="search" data-ink="find" aria-label="搜索拓展文风" placeholder="搜索文风名称" value="'+esc(ui.styleQuery)+'">':'';
+  const saved=(detached?entry(active,true):'')+results.map(x=>entry(x)).join('');
+  const book='<section class="kits ink-book" data-key="ink-book">'+head+(form ||
+    (search + (saved ? '<div role="radiogroup" aria-label="拓展文风" class="ink-list">'+saved+'</div>' : '')+
+    (q&&!results.length?'<small>没有找到这份文风。</small>':'')))+'</section>';
+  return pick('style','style',STYLE_ITEMS,current,lock,{desc:edit?'保存后用于下一条回复。':'选择内置文风，或添加自己的文风。',before:book});
+}
+
 const fold = (id, name, brief, html) =>
   '<details class="fold" data-fold="' + id + '" data-key="fold-' + id + '"' + (ui.folds.has(id) ? ' open' : '') + '><summary><span>' + esc(name) + '</span><small>' + esc(brief) +
   '</small></summary><div class="fold-body">' + html + '</div></details>';
@@ -53,7 +82,7 @@ function wordRow(lock) {
   const id = HeminiWords.id, on = !!draft.prompts[id], blocked = on && wordRangeUnavailable();
   const flip = toggleSwitch('prompt|' + id, on, titleOf('words'), lock);
   if (!on || blocked) return row('words', flip, { desc: on ? blocked : '当前不限制长度，由模型决定。' });
-  const info = wordStatus(), cap = wordCap(), lo = Number(draft.words.min), hi = Number(draft.words.max);
+  const info = wordStatus(), cap = wordCap(), lo = info.patch?.wordMin, hi = info.patch?.wordMax;
   const output = draft.params?.openai_max_tokens ?? adapter.getST()?.chatCompletionSettings?.openai_max_tokens;
   const lengthHint = hi > HeminiWords.ceiling(output) ?
     '当前上限 ' + Number(output).toLocaleString('zh-CN') + ' Token，可能写不完。可在生成设置中提高最大输出长度。' :
@@ -62,13 +91,13 @@ function wordRow(lock) {
   const mine = draft.own, size = mine ? '' : WORD_SIZES.find(([, , a, b]) => a === lo && b === hi)?.[0] || 'own';
   const own = !mine && (size === 'own' || ui.folds.has('words')), linked = draft.words.gap != null;
   const chips = WORD_SIZES.map(([key, name, a, b]) => '<button type="button" class="seg-chip" role="radio" aria-checked="' + (!own && size === key) + '" data-act="wordSize|' + key + '"' +
-    (lock || b > cap ? ' disabled' : '') + (size === key || mine && key === 'short' ? '' : ' tabindex="-1"') + ' data-name="' + name + '"><b>' + (Math.round((a + b) / 200) * 100).toLocaleString('zh-CN') + '</b><span>' + name + '</span></button>').join('') +
+    (lock || b > cap ? ' disabled' : '') + (size === key || mine && key === 'short' ? '' : ' tabindex="-1"') + ' data-name="' + name + '"><b>' + HeminiWords.targetFor(a,b).toLocaleString('zh-CN') + '</b><span>' + name + '</span></button>').join('') +
     '<button type="button" class="seg-chip" role="radio" aria-checked="' + own + '" data-act="wordSize|own"' + (lock ? ' disabled' : '') + (own ? '' : ' tabindex="-1"') + ' data-name="自定义"><b' + (size === 'own' && !info.error ? ' class="long">' + lo + '～' + hi : '>···') + '</b><span>自定义</span></button>';
   const field = (key, label) => '<label><span>' + label + '</span><input type="text" inputmode="numeric" autocomplete="off" data-word="' + key + '" aria-label="正文' + label +
     '" aria-describedby="word-hint" value="' + esc(draft.words[key]) + '" aria-invalid="' + (!!info.error && info.field === key) + '"' + (lock ? ' disabled' : '') + '><span>字</span></label>';
   return '<div class="set-row stack flip" data-setting="words">' + copyOf('words') + '<span class="corner">' + flip + '</span><div class="pick"><div class="sizes" role="radiogroup" aria-label="' + esc(titleOf('words')) + '">' + chips + '</div>' +
     (mine ? '<p class="picked">当前使用在提示词管理中修改过的内容。选择任意一档后改由面板控制，可点击「撤销」还原。</p>' : own ? '<div class="word-range"><div class="word-fields">' + field('min', '下限') + '<i aria-hidden="true">到</i>' + field('max', '上限') + '</div>' +
-      '<p id="word-hint" role="status" class="picked' + (info.error ? ' bad' : '') + '">' + esc(info.error || '目标约 ' + Math.round((lo + hi) / 2 / 10) * 10 + ' 字。' + lengthHint) + '</p>' +
+      '<p id="word-hint" role="status" class="picked' + (info.error ? ' bad' : '') + '">' + esc(info.error || '目标约 ' + HeminiWords.targetFor(lo,hi) + ' 字。' + lengthHint) + '</p>' +
       '<div class="row-acts"><button type="button" class="tick" role="checkbox" data-act="wordLink" aria-checked="' + linked + '"' + (lock || (!linked && info.error) ? ' disabled' : '') + '>上下限联动</button></div></div>' : '<p class="picked">每条回复 ' + lo.toLocaleString('zh-CN') + ' 到 ' + hi.toLocaleString('zh-CN') + ' 字，手机阅读约 ' + Math.max(1, Math.round((lo + hi) / 800)) + ' 屏。</p>') +
     '</div></div>';
 }
@@ -104,19 +133,21 @@ function summaryRows(lock, kit) {
 }
 
 // 面板手里这一套，写成方案的样子
-const kitState = () => heminiKits.shape(env, { prompts: { ...draft.prompts }, params: { ...draft.params }, regexes: { ...draft.regexes }, bdsmPref: draft.bdsmPref, protocol: externalProtocol?.getConfig?.() ? { ...externalProtocol.getConfig(), ...(HeminiWords.inspect(draft.words, wordCap()).patch || {}) } : null });
+const kitState = () => heminiKits.shape(env, { style:draft.style, prompts: { ...draft.prompts }, params: { ...draft.params }, regexes: { ...draft.regexes }, bdsmPref: draft.bdsmPref, protocol: externalProtocol?.getConfig?.() ? { ...externalProtocol.getConfig(), ...(HeminiWords.inspect(draft.words, wordCap()).patch || {}) } : null });
 const kitDay = t => { const d = new Date(t), n = new Date(); return d.toDateString() === n.toDateString() ? '今天 ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : (d.getFullYear() === n.getFullYear() ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日'; };
 function kitCards(lock) {
-  const s = kitState(), list = heminiKits.list(), on = heminiKits.match(s), from = !on && heminiKits.last, off = lock ? ' disabled' : '', look = k => miniRadar(buildOf(sampleState({ ...copyState(draft), prompts: { ...draft.prompts, ...k.state.prompts }, words: HeminiWords.fields(k.state.protocol || externalProtocol?.getConfig()) })));
+  const s = kitState(), list = heminiKits.list(), on = heminiKits.match(s), from = !on && heminiKits.last, off = lock ? ' disabled' : '', look = k => miniRadar(buildOf(sampleState({ ...copyState(draft), style:k.state.style, prompts: { ...draft.prompts, ...k.state.prompts }, words: HeminiWords.fields(k.state.protocol || externalProtocol?.getConfig()) })));
   const form = (id, name) => '<form class="kit-form" data-key="kit-form-' + id + '" data-kit="' + id + '"><input type="text" maxlength="16" value="' + esc(name) + '" aria-label="方案名称" autocomplete="off" enterkeyhint="done"><button type="submit" class="primary">' + (id === 'new' ? '保存' : '确定') + '</button><button type="button" class="plain" data-act="kitForm|">取消</button></form>';
-  const card = k => ui.kit === k.id ? form(k.id, k.name) : '<div class="kit" data-key="' + k.id + '"><button type="button" class="scheme" data-act="kit|' + k.id + '" data-name="' + esc(k.name) + '" aria-pressed="' + (k === on) + '"' + off + '>' + look(k) + '<b>' + esc(k.name) + '</b><small>' + (k === on ? '使用中' : k === from ? '已修改' : kitDay(k.at) + '保存') + '</small></button><span class="kit-do"><button type="button" data-act="kitForm|' + k.id + '" aria-label="重命名「' + esc(k.name) + '」" title="重命名">' + svgIcon('edit') + '</button><button type="button" data-act="kitDrop|' + k.id + '" aria-label="删除「' + esc(k.name) + '」" title="删除">' + svgIcon('trash') + '</button></span></div>';
+  const card = k => ui.kit === k.id ? form(k.id, k.name) : '<div class="kit" data-key="' + k.id + '"><button type="button" class="scheme" data-act="kit|' + k.id + '" data-name="' + esc(k.name) + '" aria-pressed="' + (k === on) + '"' + off + '>' + look(k) + '<b>' + esc(k.name) + '</b><small>' + (k.state.style ? esc(k.state.style.name)+' · ' : '') + (k === on ? '使用中' : k === from ? '已修改' : kitDay(k.at) + '保存') + '</small></button><span class="kit-do"><button type="button" data-act="kitForm|' + k.id + '" aria-label="重命名「' + esc(k.name) + '」" title="重命名">' + svgIcon('edit') + '</button><button type="button" data-act="kitDrop|' + k.id + '" aria-label="删除「' + esc(k.name) + '」" title="删除">' + svgIcon('trash') + '</button></span></div>';
   const before = heminiKits.before && !on ? '<button type="button" class="scheme" data-key="kit-before" data-act="kit|before" data-name="切换前的设置" aria-pressed="false"' + off + '>' + look(heminiKits.before) + '<b>切换前的设置</b><small>' + kitDay(heminiKits.before.at) + '自动保留</small></button>' : '';
   return '<section class="kits" data-key="kits"><h4>我的方案' + (list.length ? '<i>' + list.length + '</i>' : '') + '</h4>' + (from ? '<div class="kit-note" data-key="kit-note" role="status"><p>「' + esc(from.name) + '」有未保存的修改。</p>' + press('kitKeep|' + from.id, '更新方案', 'primary', lock) + press('kit|' + from.id, '还原', 'plain', lock) + '</div>' : '') +
     '<div class="schemes" data-key="kit-list">' + list.map(card).join('') + before + (ui.kit === 'new' ? form('new', heminiKits.fresh()) : '<button type="button" class="scheme kit-add" data-key="kit-add" data-act="kitForm|new"' + (lock || on ? ' disabled' : '') + '><i></i><b>保存为方案</b><small>' + (on ? '当前设置已保存' : '保存当前全部设置') + '</small></button>') + '</div></section>';
 }
+const setsStyle = s => STYLE_ITEMS.some(x=>x.id!=='none' && Object.hasOwn(s.patch,x.id));
 function schemeRow(lock) {
   return row('schemes', '<div class="pick"><div class="schemes" role="group" aria-label="快捷方案">' + SCHEMES.map(s => { const d = copyState(draft); mutate(d, 'scheme', s.key);
-    return '<button type="button" class="scheme" data-act="scheme|' + s.key + '" data-name="' + esc(s.label) + '" aria-pressed="' + isSchemeActive(draft.prompts, s) + '"' + (lock ? ' disabled' : '') + '>' + miniRadar(buildOf(sampleState(d))) + '<b>' + esc(s.label) + '</b><small>' + esc(s.desc) + '</small></button>'; }).join('') + '</div></div>' + kitCards(lock), { stack: true });
+    const active = (!draft.style || !setsStyle(s)) && isSchemeActive(draft.prompts,s);
+    return '<button type="button" class="scheme" data-act="scheme|' + s.key + '" data-name="' + esc(s.label) + '" aria-pressed="' + active + '"' + (lock ? ' disabled' : '') + '>' + miniRadar(buildOf(sampleState(d))) + '<b>' + esc(s.label) + '</b><small>' + esc(s.desc) + '</small></button>'; }).join('') + '</div></div>' + kitCards(lock), { stack: true });
 }
 function parameter(name, key, min, max, step, change, lock) {
   const n = Number.isFinite(+draft.params[name]) ? +draft.params[name] : +DEFAULT_PARAMS[name], pct = ((n - min) / (max - min) * 100).toFixed(2), title = titleOf(key);
@@ -157,7 +188,7 @@ const PAGES = {
     const p = draft.prompts, film = isDirector(p), rest = film ? { note: '导演视角下不使用此项。' } : {};
     return [{ html: schemeRow(lock) },
       { title: '叙事', html: pick('agency', 'agency', AGENCY_ITEMS, getAgency(p), lock || film, rest) + pick('pace', 'pace', PACE_ITEMS, getPace(p), lock) + pick('pov', 'pov', POV_MODES, getPovMode(p), lock) + toggleRow('hemini_pov_dual', 'dual', lock || film) + toggleRow('hemini_echo_player', 'echo', lock || film) },
-      { title: '文本', html: pick('style', 'style', STYLE_ITEMS, getStyle(p), lock, { desc: canHover ? '决定正文的语言风格，悬停可预览效果。' : '决定正文的语言风格。' }) + wordRow(lock) + CRAFT_ITEMS.filter(x => x.id !== HeminiWords.id).map(x => toggleRow(x.id, x.copy, lock)).join('') +
+      { title: '文本', html: styleRow(lock) + wordRow(lock) + CRAFT_ITEMS.filter(x => x.id !== HeminiWords.id).map(x => toggleRow(x.id, x.copy, lock)).join('') +
         pick('lang', 'bilingual', LANG_MODES, getLang(p), lock) + (env.regexAvailable && getLang(p) !== 'off' ? pick('draftdisp', 'draftShow', DRAFT_SHOW, getDraftShow(draft.regexes), lock || !env.canWriteRegex) : '') + intimateRows(lock) },
       { title: '亲密设置', fold: 'intimate', note: getR18Level(p) === 'custom' ? '自定义' : p.hemini_r18_bdsm ? '含 BDSM' : '通常无需修改', html: intimateMore(lock) }];
   },
@@ -189,7 +220,7 @@ const PAGES = {
     return [{ title: '外观', html: pick('theme', 'theme', [{ id: 'auto', label: '跟随酒馆' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }], themeMode, false, { note: '' }) + pick('tavernLook', 'tavernLook', tavernLook.options, tavernLook.read(), false) + row('sound', toggleSwitch('sound', heminiSound.isOn(), titleOf('sound'), false)) },
       { title: '打开方式', html: heminiEntrances.ids.map(id => row(id, toggleSwitch('entry|' + id, heminiEntrances.has(id), titleOf(id), heminiEntrances.isLocked(id)))).join('') },
       ...(heminiPlugs.shown ? [{ title: '插件', html: plugRow() }] : []),
-      { title: '账号', html: row('account', press('openAccount', heminiCloud.me.login ? '管理' : '登录或注册'), heminiCloud.me.login ? { desc: '已登录：' + heminiCloud.me.login + '。预设方案、收藏和已安装的作品会自动同步。' } : {}) },
+      { title: '账号', html: row('account', press('openAccount', heminiCloud.me.login ? '管理' : '登录或注册'), heminiCloud.me.login ? { desc: '已登录：' + heminiCloud.me.login + '。拓展文风、预设方案、收藏和安装记录会自动同步。' } : {}) },
       { title: '更新与帮助', html: (up.updates || '') + (up.autoUpdate || '') + (up.rollback || '') + packRow() + row('guide', press('openGuide', '开始')) + row('guideBar', press('openBarGuide', '查看')) + row('handbook', press('find', '查看')) + row('restore', press('askReset', '恢复', 'plain sm grave', lock)) }];
   },
 };
@@ -205,7 +236,13 @@ function workRows() {
     const it=heminiWorks.get(e.owner), key='wke_'+i;
     const state=!e.prompt?'已移除':e.restored?'由工坊补入':e.enabled?'已替换':'已关闭';
     workLabels.set(key,[e.prompt?.name||e.id,(it?.name||'')+' · '+state+(e.others.length?' · 另有 '+e.others.length+' 件作品修改此项':'')]);
-    workDetail.set(key,{tab:'wk_entries',entry:e});
+    const location=heminiWorkLayer.location(e);
+    workDetail.set(key,{tab:'wk_entries',entry:e,location});
+    if (location && location.tab!=='hidden') {
+      const pin='wkp_'+i;
+      workLabels.set(pin,[e.prompt.name||e.id,'来自「'+(it?.name||'创意工坊')+'」']);
+      workDetail.set(pin,{tab:location.tab,entry:e,location,manager:key});
+    }
   }
 }
 workRows();
@@ -214,7 +251,7 @@ for (const {key} of TABS) {
   PAGES[key]=lock=>{
     const groups=base?base(lock):[];
     if (key==='wk_entries') {
-      const entries=[...workDetail].filter(([,v])=>v.entry);
+      const entries=[...workDetail].filter(([,v])=>v.entry && !v.manager);
       const html=entries.map(([id,{entry:e}])=>{
         const canToggle=e.prompt && e.editable;
         return row(id,canToggle?toggleSwitch('workEntry|'+id,e.enabled,titleOf(id),lock):'<span class="dim">'+(e.prompt?e.enabled?'开':'关':'已移除')+'</span>');
@@ -224,8 +261,22 @@ for (const {key} of TABS) {
     }
     for (const s of heminiWorkLayer.sections.filter(s=>s.tab===key)) groups.push({ title:s.it.name===s.title?'来自工坊 · '+s.it.name:s.title+' · '+s.it.name,
       html:s.controls.map(c=>row(c.key,toggleSwitch('workSwitch|'+c.key,c.on,c.label,lock))).join('') });
+    // 保留作品管理页。展示位置只在清单中插入一个关联同一开关的入口。
+    const pins=[...workDetail].filter(([,d])=>d.manager && d.tab===key);
+    if (pins.length) groups[0].pins=pins;
     return groups;
   };
+}
+function entryOptions(id,d,lock) {
+  const loc=d.location;
+  if (!loc) return '';
+  const input=(key,label,items,now)=>'<label>'+label+'<select data-place="'+key+'" data-work="'+id+'" aria-label="'+label+'"'+(lock?' disabled':'')+'>'+
+    items.map(([key,text])=>'<option value="'+esc(key)+'"'+(key===now?' selected':'')+'>'+esc(text)+'</option>').join('')+'</select></label>';
+  return '<div class="wk-loc"><div class="wk-align">'+input('tab','加入预设面板',entryTabs,loc.tab)+
+    (loc.tab==='hidden'?'':input('pos','面板位置',entryPlaces(loc.tab),loc.pos))+'</div>'+
+    input('on','默认状态',[['auto','跟随作品（'+(loc.from?'开启':'关闭')+'）'],['on','开启'],['off','关闭']],loc.on==null?'auto':loc.on?'on':'off')+
+    '<small>'+(loc.tab==='hidden'?'开关只在「工坊条目」中显示。':'位置只影响开关在面板中的排列。')+'更改默认状态会立即生效。</small>'+
+    (loc.custom?press('workPlaceReset|'+id,'恢复作品默认设置','plain sm',lock):'')+'</div>';
 }
 function workSide() {
   const d=workDetail.get(ui.at[ui.tab]);
@@ -258,7 +309,7 @@ const aliases = {
   auto:'自动总结 自动成卷 记忆 失忆', semantic:'向量化 召回 重排 BGE 硅基流动 检索 API', float:'悬浮窗 悬浮按钮 悬浮球', bar:'底边栏 齿轮 快捷栏', top:'输入框 横条 快捷栏',
   pluginEntry:'插件破限 蜀山 创意工坊 下载 插件面板', apiConnection:'切换连接 线路 模型 API', schemes:'推荐 组合 一键 预设 均衡开局 自主扮演 直出正文 缓慢升温',
   agency:'抢话 防抢话 半抢话 代写 控制 不代笔 轻度代笔 完整代笔 替我说话', pace:'快进 速度 推进 慢速 换场 极慢 标准 快速', account:'登录 注册 云端 备份 换电脑 换设备 同步 恢复码 密码', dual:'双线 平行 视点 切换 重要角色', bilingual:'翻译 英文 日文 法文 韩文 英语 日语 法语 韩语 外语 中英 中日 中法 中韩 翻译腔 八股 古文 双语', draftShow:'底稿 原文 对照 英文 日文 折叠 隐藏', pov:'导演 上帝视角 旁观 编剧 我 你 他 她 视角 第一人称 第二人称 第三人称',
-  echo:'复读 重复 开场 复述', style:'明快爽文 轻小说 松弛幽默 细腻暧昧 欢脱网文 笔调 文笔', intimate:'R18 成人 亲密 慢火温存 强势征服 狂野极限 档位', intBase:'R18 底座 成人', intChoices:'慢火温存 强势征服 狂野极限 混搭', intBdsm:'调教 束缚', intPref:'底栏 3 档',
+  echo:'复读 重复 开场 复述', style:'拓展文风 扩展文风 新建文风 自定义文风 明快爽文 轻小说 松弛幽默 细腻暧昧 欢脱网文 笔调 文笔', intimate:'R18 成人 亲密 慢火温存 强势征服 狂野极限 档位', intBase:'R18 底座 成人', intChoices:'慢火温存 强势征服 狂野极限 混搭', intBdsm:'调教 束缚', intPref:'底栏 3 档',
   words:'字数 篇幅 长度 正文 上限 下限 范围 太长 太短', native:'英文 思考中 隐藏 推理', limit:'字数 截断 断掉 长度 token 上限', manual:'归档模型 副模型 总结模型 独立 API OpenAI Gemini Claude 失忆 总结 归档 账本 笔记 忘记 人物档案 剧情梗概 物品 约定',
   updates:'版本 升级 检查', rollback:'回滚 还原 降级 退回 旧版 上一版 更新', packUpdate:'拓展包 扩展 美化 主题 浮城 版本 升级 检查更新', autoUpdate:'版本 升级 静默更新', clean:'历史 清理 省钱 省 token 省略旧内容',
   slateShow:'思维链 折叠 五栏 隐藏 COT', slate:'COT 五栏 思考 局势 因果 黑箱 活人 镜头', rx014:'正文美化 字体 排版', mvu:'变量 MVU 状态栏 插图 立绘 图片 同步', temp:'温度 temperature', topP:'top_p', receipt:'诊断 原因 断流 缓存 用量 token 预览',
@@ -296,7 +347,7 @@ function sampleState(d = draft) {
   };
   const agency = getAgency(p), pace = getPace(p), level = quickR18Level(p), info = wordStatus(d);
   return {
-    name: personaName(), style: getStyle(p), agency, pace, agencyName: AGENCY_ITEMS.find(x => x.id === agency)?.label, paceName: PACE_ITEMS.find(x => x.id === pace)?.label,
+    name: personaName(), style: d.style?.id || getStyle(p), customStyle:ui.tab==='write' && ui.at.write==='style' ? d.style : null, agency, pace, agencyName: AGENCY_ITEMS.find(x => x.id === agency)?.label, paceName: PACE_ITEMS.find(x => x.id === pace)?.label,
     lang: getLang(p), draftShow: getDraftShow(d.regexes), pov: getPovMode(p), echo: !!p.hemini_echo_player, dual: !!p.hemini_pov_dual, dialogue: !!p.hemini_high_dialogue, natural: !!p.craft_anti_cliche_kinematics, diction: !!p.hemini_modern_diction, persona: !!p.craft_character_stance_speech, antiCeo: !!p.hemini_anti_ceo,
     words: !p[HeminiWords.id] ? null : d.own ? (w => w ? [+w.min, +w.max] : [1700, 2400])(HeminiWords.read(d.own.content)) : wordRangeUnavailable() || !info.patch ? [1700, 2400] : [info.patch.wordMin, info.patch.wordMax],
     clock: !!p.addon_scene_clock, slate: !!p.hemini_slate_cot, slateShow: getCotDisplay(d.regexes) === 'hide' ? 'hide' : 'fold', mind: getMindMode(p) === 'multi' ? 'end' : getMindMode(p), options: !!p.addon_guided_options,
