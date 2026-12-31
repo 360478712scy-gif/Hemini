@@ -632,8 +632,8 @@ const body = (id) => H(id).replace(/<style>[\s\S]*?<\/style>/g, '');
   const semiP = preset.prompts.find((p) => p.identifier === 'hemini_agency_semi');
   check(stanceP.content.includes('独立议程与真实取舍') && stanceP.content.includes('情绪惯性与底线') && stanceP.content.includes('读透角色卡与已激活世界书') && style1P.content.includes('示好与让步符合角色原设底线与当前筹码') && style1P.enabled === false && cotP.content.includes('反事实校验') && cotP.content.includes('未通姓名') && !!dictionP && dictionP.enabled === true && !clockP.content.includes('申时三刻') && !paceNormP.content.includes('原则上留在同场景') && !semiP.content.includes('润色丰满') && !DEFENSIVE_RE.test(mainP.content + stanceP.content + antiClicheP.content + cotP.content + dictionP.content + clockP.content + paceNormP.content + semiP.content + optP.content),
     'V2 精简去噪重构：全默认条目零防御词、去古文时间栏、防全知双锁含未通姓名、反事实防媚 user、松绑同场景与半抢话、默认关爽文开现代白话');
-  check(wordP.content.includes('目标约 2,000 字') && wordP.content.includes('常规范围 1,700～2,400 字') && wordP.content.includes('宁短勿水') && wordP.content.includes('篇幅可自然低于下限') && !wordP.content.includes('1,968') && !DEFENSIVE_RE.test(wordP.content),
-    '篇幅控制：保留目标约 2,000 字与区间弹性、去除机械计数器与防御措辞');
+  check(wordP.content.includes('目标约 2,000 字') && wordP.content.includes('常规范围 1,700～2,400 字') && !/宁短勿水|低于下限|极慢/.test(wordP.content) && !wordP.content.includes('1,968') && !DEFENSIVE_RE.test(wordP.content),
+    '篇幅控制：默认正文目标和范围不变，短输入和极慢节奏均遵循上下限');
   check(mainP.content.includes('状态栏、变量更新或插图') && mainP.content.includes('不照抄上楼旧值') && cotP.content.includes('状态栏/变量/插图') && mvuPrompt.content.includes('数值变动克制有据') && mvuPrompt.content.includes('文本栏位与插图同步'),
     '状态栏与插图刷新：总纲、思维链与状态同步协议应要求如实刷新变动字段、克制数值梯度并同步插图');
   // 通用 Astra 世界书补漏召回：高精准命中、日常闲聊零误召回、跳过动态宏、附防顺杆限知头注

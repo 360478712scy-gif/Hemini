@@ -62,26 +62,52 @@ const HeminiWords = (() => {
     const min = cfg.wordLinked ? Math.max(1,max-(cfg.wordMax-cfg.wordMin)) : Math.min(max,cfg.wordMin);
     return {min,max};
   }
-  // 构建与发送共用一份模板。只对已核实、未经玩家改写的正文篇幅条目生效。
-  function render(min=defaults.wordMin,max=defaults.wordMax,own=false) {
-    const fmt = n => n.toLocaleString('en-US');
+  const fmt = n => n.toLocaleString('en-US');
+  // 整轮共用同一份篇幅，节奏、场景和玩家输入长度不改变上下限。
+  function render(min=defaults.wordMin,max=defaults.wordMax) {
     const target = targetFor(min,max);
-    if (own) {
-      const parts = Math.round(target / 1200);
-      const plan = min >= 5000 ? '安排篇幅时，可按约 ' + parts + ' 组、每组约 ' +
-        fmt(Math.round(target / parts / 50) * 50) + ' 字分配笔墨，连贯写成一篇。' : '';
-      return `【单轮正文字数】
+    const head = `【单轮正文字数】
+纯正文${min === max ? '固定 ' + fmt(target) + ' 字' : '目标约 ' + fmt(target) + ' 字'}，常规范围 ${fmt(min)}～${fmt(max)} 字。按中文字符计，含对白和标点，思考与附加栏另计。`;
+    const paragraphs = Math.max(1, Math.round(target / 105));
+    if (paragraphs === 1) return head + '\n' + (min === max ?
+      '直接写完这段回应，标点也算在总字数内。' :
+      `集中写当前最重要的一处回应，写到 ${fmt(min)} 字再结束，临近 ${fmt(max)} 字收笔。`);
+    const size = Math.round(target / paragraphs);
+    const low = Math.max(1, Math.floor(min / paragraphs)), high = Math.ceil(max / paragraphs);
+    const finish = Math.ceil(paragraphs * 0.85);
+    const ending = finish === paragraphs ? `在第 ${paragraphs} 段收束` :
+      `从第 ${finish} 段开始收束，第 ${paragraphs} 段结束`;
+    const spread = low < high && min !== max ? `，通常 ${low}～${high} 字` : '';
+    const end = min === max ? `全文合计 ${fmt(target)} 字。` :
+      `写到 ${fmt(min)} 字再结束，临近 ${fmt(max)} 字收笔。`;
+    return `${head}
+正文共 ${paragraphs} 个自然段，每段平均 ${size} 字${spread}。每次换行都计一段，短对白也占一段。先把本轮要写的内容分配到这些段落里，${ending}，留给玩家回应。按原格式直接写，省去段号和进度说明。
+节奏决定推进多少，篇幅决定写多细。进展少就写透当下的变化，内容多就压缩过渡。${end}`;
+  }
+  // 识别前一个测试包保存的自动条目，手改过的文案仍原样保留。
+  function legacyPlan(min,max) {
+    const target = targetFor(min,max);
+    const paragraphs = Math.max(1, Math.round(target / 100));
+    const finish = Math.min(paragraphs, Math.ceil(target * 0.85 / 100));
+    return `【单轮正文字数】
+纯正文目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字。按中文字符计，含对白和标点，思考与附加栏另计。
+全篇约 ${paragraphs} 个自然段，平均每段约 ${fmt(Math.round(target / paragraphs))} 字，长短相间。对白换行也算一段。从第 ${finish} 段开始收束，篇末留给玩家回应。段落直接写，省去编号和进度说明。
+节奏决定推进多少，篇幅决定写多细。进展少就写透当下的变化，内容多就压缩过渡。写到 ${fmt(min)} 字再结束，临近 ${fmt(max)} 字收笔。`;
+  }
+  // 只用于辨认旧版自动生成的完整条目，保留玩家手改的文字。
+  function legacyCustom(min,max) {
+    const target = targetFor(min,max);
+    const parts = Math.round(target / 1200);
+    const plan = min >= 5000 ? '安排篇幅时，可按约 ' + parts + ' 组、每组约 ' +
+      fmt(Math.round(target / parts / 50) * 50) + ' 字分配笔墨，连贯写成一篇。' : '';
+    return `【单轮正文字数】
 - 玩家设置的纯小说正文目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。
 - 稳步写足至 ${fmt(min)}～${fmt(max)} 字区间，不草草收场，临近 ${fmt(max)} 字即在需要玩家接话的自然交互节点收笔；${plan}按当前节奏展开人物动作、神态反应、环境变化与对话，关键选择留给玩家，也不在正文里插任何计数标记。`;
-    }
-    return `【单轮正文字数】
-- 仅计纯小说正文（不含思维链、时间栏、头像标记、选项与卡片变量/状态块），目标约 ${fmt(target)} 字，常规范围 ${fmt(min)}～${fmt(max)} 字，正常交互尽量写足至区间内，不草草千字以内收场；临近 ${fmt(max)} 字在自然交互节点收笔。
-- 篇幅用在实处：把字数给足当下这一拍的人物动作细节、神态反应、环境动静与在场各方有来有往的对白交锋（不靠替主角抢话或硬塞路人凑字）；仅当开启【极慢】推进或玩家只发寥寥几字极简输入时，宁短勿水，篇幅可自然低于下限。`;
   }
   // 出厂原文有过好几版。旧版原文不是玩家改的，换成现在这一版；真改过的留着，由玩家决定要不要交给面板
-  const wrap = (min,max,custom) => '<length_target>\n' + render(min,max,custom) + '\n</length_target>';
+  const wrap = (min,max,template=render) => '<length_target>\n' + template(min,max) + '\n</length_target>';
   const stockText = wrap(), stock = () => stockText;
-  const PAST = new Set(['425.1669652446.63108662','395.2640084443.2940390317','327.3904418837.828366883','182.3758284425.1859253003']);      // 1.0.1～1.1.2、1.1.3～1.1.4、1.1.5、1.2.0～1.2.5旧稿
+  const PAST = new Set(['425.1669652446.63108662','395.2640084443.2940390317','327.3904418837.828366883','182.3758284425.1859253003','262.2262000599.1831470805']);      // 1.0.1～1.1.2、1.1.3～1.1.4、1.1.5、1.2.0～1.2.5、1.3.3旧稿
   const tidy = s => String(s ?? '').replace(/\r\n?/g,'\n').trim();
   const outdated = s => PAST.has(heminiStamp(tidy(s))), entry = x => x?.prompts?.find?.(p => p?.identifier === id);
   function own(settings) {
@@ -101,7 +127,8 @@ const HeminiWords = (() => {
   function generatedRange(text) {
     if (typeof text !== 'string' || text === stockText || !text.startsWith('<length_target>')) return;
     const range = read(text);
-    if (range && text === wrap(+range.min,+range.max,true)) return range;
+    if (range && (text === wrap(+range.min,+range.max) || text === wrap(+range.min,+range.max,legacyCustom) ||
+        text === wrap(+range.min,+range.max,legacyPlan))) return range;
   }
   function generated(p) {
     if (p.identifier === id) return !!generatedRange(p.content);
@@ -121,8 +148,7 @@ const HeminiWords = (() => {
     const editable = rule.role === 'system' && rule.injection_position !== 1 &&
       (prev || tidy(rule.content) === stock() || outdated(rule.content));
     const {wordMin:min,wordMax:max} = cfg;
-    const custom = editable && enabled[id] && cfg.mode !== 'off' &&
-      (min !== defaults.wordMin || max !== defaults.wordMax) &&
+    const active = editable && enabled[id] &&
       !settings.prompts.some(p => p !== rule && (p?.identifier === id || p?.content?.trim?.() === rule.content.trim()));
     let next;
     const put = (p,content,name=p.name) => {
@@ -130,11 +156,12 @@ const HeminiWords = (() => {
       next ??= settings.prompts.slice();
       next[settings.prompts.indexOf(p)] = {...p,content,name};
     };
-    if (custom || (editable && prev)) {
+    const custom = active && (min !== defaults.wordMin || max !== defaults.wordMax);
+    if (active || (editable && prev)) {
       const baseName = original(id).name;
       const autoName = rule.name === baseName || (prev && rule.name === rangeName(prev.min,prev.max));
       const name = custom ? rangeName(min,max) : baseName;
-      put(rule,custom ? wrap(min,max,true) : stock(),autoName ? name : rule.name);
+      put(rule,custom ? wrap(min,max) : stock(),autoName ? name : rule.name);
     }
     for (const key of paceIds) {
       const p = settings.prompts.find(item => item?.identifier === key);
@@ -142,26 +169,11 @@ const HeminiWords = (() => {
       const base = original(key)?.content;
       if (!base) continue;
       const aligned = alignText(base);
-      if (p.content === base || p.content === aligned) put(p,custom && enabled[key] ? aligned : base);
+      if (p.content === base || p.content === aligned) put(p,active && enabled[key] ? aligned : base);
     }
     if (!next) return false;
     settings.prompts = next;
     return true;
-  }
-  // 从本轮最终生效的原版条目取数字。手写、冲突或未启用的篇幅规则没有第二份提醒。
-  function reminder(text) {
-    const open = '<length_target>', close = '</length_target>', at = text.indexOf(open);
-    if (at < 0 || text.indexOf(open,at+open.length) >= 0) return '';
-    const end = text.indexOf(close,at+open.length);
-    if (end < 0 || end-at > 1024) return '';
-    const block = tidy(text.slice(at+open.length,end)), range = read(block);
-    if (!range) return '';
-    const min = Number(range.min), max = Number(range.max);
-    const matches = s => block === s || block === s.replace('、选项与卡片变量/状态块）','与卡片变量/状态块）');
-    if (matches(render(min,max,true)))
-      return '本轮叙事与对白共 ' + min + '～' + max + ' 字，纯正文目标约 ' + targetFor(min,max) + ' 字，稳步写足至 ' + min + '～' + max + ' 字区间，临近上限在自然交互节点收笔，附加格式另计';
-    if (!matches(render(min,max,false))) return '';
-    return '纯正文目标约 ' + targetFor(min,max) + ' 字，常规 ' + min + '～' + max + ' 字，短回合例外按篇幅规则';
   }
   // 只动这一条：酒馆正在用的一份，和存着的那份预设
   async function write(ctx,change) {
@@ -206,12 +218,15 @@ const HeminiWords = (() => {
     const at = locate(text), before = locate(pin.text);
     if (at < 0 || before < 0 || text.slice(at) !== pin.text.slice(before)) return;
     if (!pin.first || at !== 0 || before !== 0) {
-      // 世界书可在篇幅前展开，行数和长度会改变。只有后面还有两条完整的出厂规则才认领。
+      // 新旧出厂顺序都可能被酒馆合并。世界书可在前方展开，只核对仍在原位的完整规则。
       const suffix = text.slice(at+original.length) + '\n';
+      const prefix = '\n' + text.slice(0,at);
+      const pinned = '\n' + pin.text.slice(0,before);
       let witnesses = 0;
       for (const [body,p] of known) {
-        if (p && p.identifier !== id && p.injection_position !== 1 && body.length >= 64 &&
-            suffix.includes('\n'+body+'\n') && ++witnesses === 2) break;
+        if (!p || p.identifier === id || p.injection_position === 1 || body.length < 64) continue;
+        const whole = '\n'+body+'\n';
+        if ((suffix.includes(whole) || (prefix.includes(whole) && pinned.includes(whole))) && ++witnesses === 2) break;
       }
       if (witnesses < 2) return;
     }
@@ -234,20 +249,19 @@ const HeminiWords = (() => {
   }
   function apply(rows, cfg, report, output, known) {
     const own = cfg.wordMin !== defaults.wordMin || cfg.wordMax !== defaults.wordMax;
-    const {min,max} = own ? { min:cfg.wordMin, max:cfg.wordMax } : fit(cfg,output);
-    if (!own && max === defaults.wordMax) return;
+    // 自选值刚好和默认值相同时，也要原样发送。输出额度只作提示。
+    const {wordMin:min,wordMax:max} = cfg;
     const selected = rows.filter(r => r.owner === id || r.wordPart);
     if (selected.length !== 1) return;
-    const r = selected[0], target = targetFor(min,max);
-    const text = wrap(min,max,own);
-    const part = r.wordPart;
-    r.msg = { ...r.msg, content: part ? r.msg.content.slice(0,part.at) + text + r.msg.content.slice(part.end) : text };
-    if (own) alignPace(rows, known);
+    const r = selected[0], part = r.wordPart, current = r.msg.content;
+    const target = targetFor(min,max), text = wrap(min,max);
+    const before = part ? current.slice(part.at,part.end) : current;
+    if (before !== text) r.msg = { ...r.msg, content: part ? current.slice(0,part.at) + text + current.slice(part.end) : text };
+    alignPace(rows, known);
+    if (!own && before === text) return;
     report.words = { min, max, target };
     if (own && max > ceiling(output) && Number(output)>4096)
       report.notes.push('本轮按自选 ' + min + '～' + max + ' 字发送。当前输出上限 ' + output + ' Token，正文和附加内容可能写不完。');
-    if (max !== cfg.wordMax) report.notes.push('保存的范围为 ' + cfg.wordMin + '～' + cfg.wordMax +
-      ' 字。本轮按输出额度暂用 ' + min + '～' + max + ' 字，未更改保存值。');
   }
-  return { id, targetFor, generated, sync, fields, config, ceiling, edit, fit, inspect, changed, render, stock, reminder, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
+  return { id, targetFor, generated, sync, fields, config, ceiling, edit, fit, inspect, changed, render, stock, outdated, own, read, store, heal, acceptsText, captureMerged, identifyMerged, apply };
 })();

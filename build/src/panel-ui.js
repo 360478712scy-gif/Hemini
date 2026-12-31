@@ -88,20 +88,18 @@ function resetWordDraft() {
 }
 function wordRangeUnavailable() {
   const id = HeminiWords.id;
-  const cfg = externalProtocol?.getConfig();
   const settings = adapter.getST()?.chatCompletionSettings;
   const rule = settings?.prompts?.find?.(p => p?.identifier === id);
   const original = typeof rule?.content === 'string' && rule.injection_position !== 1 &&
     HeminiAdvanced.catalog(settings, { [id]:true }, '', new Set()).get(rule.content.trim()) === rule;
   return !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ?
-    '当前环境沿用预设中的篇幅规则。' : !original ? '篇幅条目已手动修改，保留你写的规则。' :
-    cfg?.mode === 'off' ? '原生模式沿用预设原文。切到兼容或满血模式后可调节。' : '';
+    '当前环境沿用预设中的篇幅规则。' : !original ? '篇幅条目已手动修改，保留你写的规则。' : '';
 }
 function wordRange(lock) {
   const id = HeminiWords.id, on = !!draft.prompts[id];
   const unavailable = on && wordRangeUnavailable();
   const toggle = setting(id, 'words', lock, !on ? '开启后可指定每轮正文的字数范围。' :
-    unavailable || '只对正文提出篇幅要求。输入很短或慢速时可能写得更短，超出范围也会正常显示。');
+    unavailable || '篇幅只计算正文，故事节奏单独设置。');
   if (!on || unavailable) return toggle;
   const info = wordStatus();
   const linked = draft.words.gap != null;

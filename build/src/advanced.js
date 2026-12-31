@@ -79,6 +79,8 @@ const HeminiAdvanced = (() => {
         !['normal', 'swipe', 'regenerate'].includes(report.type) || rows.at(-1)?.owner !== 'hemini_dynamic_guard') return rows;
     const first = rows.findIndex(r => r.id === 'newMainChat');
     const start = rows.length - 1 - fixedOrder.length;
+    // 旧宿主可能仍保留篇幅在前的出厂排列。只整组前移，保留实际条目顺序。
+    if (rows[start]?.owner !== HeminiWords.id) fixedOrder.push(fixedOrder.shift());
     if (first < 1 || rows.findLastIndex(r => r.id === 'newMainChat') !== first ||
         start <= first + 1 || rows[start - 1].msg.role !== 'user' ||
         !fixedOrder.every((id, i) => rows[start + i].owner === id)) return rows;

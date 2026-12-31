@@ -1416,6 +1416,15 @@ for (const x of WRITING_MODES) {
   preset.prompts.splice(at + 1, 0, { ...DUAL_POV_PROMPT, identifier: x.id, name: x.name, role: 'system', content: x.content });
   for (const po of preset.prompt_order) { const i = po.order.findIndex((p) => p.identifier === x.after); must(i >= 0, `prompt_order(${po.character_id}) 里找不到 ${x.after}`); po.order.splice(i + 1, 0, { identifier: x.id, enabled: false }); }
 }
+// 篇幅放在写作规则之后，正文起始标记仍然收尾。保持其他条目的相对顺序。
+for (const { order } of preset.prompt_order) {
+  const index = order.findIndex(p => p.identifier === 'hemini_word_count_2000');
+  must(index >= 0, '缺少篇幅规则');
+  const [lengthRule] = order.splice(index, 1);
+  const guard = order.findIndex(p => p.identifier === 'hemini_dynamic_guard');
+  must(guard >= 0, '缺少正文起始标记');
+  order.splice(guard, 0, lengthRule);
+}
 // 默认最大回复长度、上下文上限与思考默认值对齐配置。原生思考框另由面板控制。
 preset.openai_max_tokens = 65535;
 preset.openai_max_context = 2000000;

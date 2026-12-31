@@ -7,7 +7,7 @@ const modes = JSON.parse(readFileSync(new URL('../src/writing-modes.json', impor
 
 // 同时校验文字、条目属性、开关和两组编排。仅允许本次人工确认的文字修订与默认关闭的双视角条目。
 const fingerprint = p => createHash('sha256').update(JSON.stringify([p.prompts, p.prompt_order])).digest('hex');
-const approved = '8bc3547c68f9f2f07c20cfb28a51aec6936856a026348c35d2a627de69236120';
+const approved = '11193955fcea99d58cbc80adec7904ac7361be4179b9613e397a8ef994571a8b';
 // 对白标记：人物头像靠它认人，新增、默认打开，跟在时间栏那一条后面（由 Gemini 定稿，六组盲评不影响文笔）
 const mark = { id: 'addon_speaker_mark', after: 'addon_scene_clock', text: readFileSync(new URL('../src/say-prompt.txt', import.meta.url), 'utf8').trim() };
 const previous = '5490dc3fb7dbdf8ecd2edd3571bcc089b7fca74e937788e9c3e9becb97e67669';
@@ -43,6 +43,12 @@ export function verifyPromptChanges(before, after) {
     const idx = po.order.findIndex(x => x.identifier === 'hemini_pov_third');
     assert(idx >= 0, '旧编排中找不到第三人称视角条目');
     po.order.splice(idx + 1, 0, { identifier: 'hemini_pov_dual', enabled: false });
+    const word = po.order.findIndex(x => x.identifier === 'hemini_word_count_2000');
+    assert(word >= 0);
+    const [rule] = po.order.splice(word,1);
+    const guard = po.order.findIndex(x => x.identifier === 'hemini_dynamic_guard');
+    assert(guard >= 0);
+    po.order.splice(guard,0,rule);
     const antiI = po.order.findIndex(x => x.identifier === 'craft_anti_cliche_kinematics');
     assert(antiI >= 0, '旧编排中找不到自然文笔条目');
     po.order.splice(antiI + 1, 0,

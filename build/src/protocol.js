@@ -148,6 +148,11 @@ const protocolEngine = (() => {
   // 每轮绑定到酒馆实际生成的数组及消息对象。绝不从上轮全局 promptManager 按文本猜来源。
   function onStart(type, args, dry) {
     if (dry) return;
+    // 原生模式也在酒馆组装前同步写作偏好，不启动消息整理或重试。
+    if (config.mode === 'off') {
+      if (mainTypes.has(kind(type))) syncWords();
+      return;
+    }
     const env = live();
     if (!env) return;
     clearTimeout(continueTimer);
@@ -1008,10 +1013,9 @@ const protocolEngine = (() => {
     else void adapter.loadStOpenAi().then(m => {
       if (enabled && !runtimeDisposed) { moduleST = m; syncWords(ctxNow()?.chatCompletionSettings); }
     }).catch(() => {});
-    listen(ctx, 'GENERATION_STARTED', onStart);
+    listenEvent(ctx, ctx.eventTypes.GENERATION_STARTED || ctx.eventTypes.GENERATION_AFTER_COMMANDS, onStart, true);
     listenEvent(ctx, 'js_generation_requested', rememberVariableRequest);
     listenEvent(ctx, 'js_generation_ended', (_, id) => variableRequests.delete(id));
-    if (!ctx.eventTypes.GENERATION_STARTED) listen(ctx, 'GENERATION_AFTER_COMMANDS', onStart);
     listen(ctx, 'WORLDINFO_ENTRIES_LOADED', onWorldLoaded);
     listen(ctx, 'WORLD_INFO_ACTIVATED', onWorld);
     listen(ctx, 'CHAT_COMPLETION_PROMPT_READY', onPrompt);

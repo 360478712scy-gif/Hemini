@@ -1066,6 +1066,23 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     const base = run(sequence(), {params:pg});
     check(base.messages.some(m=>m.content===original) && !latest().words, '原有玩家默认沿用 1700～2400 的完整原文');
     check(original.includes('目标约 2,000 字') && original.includes('临近 2,400 字') && !original.includes('1,968') && !original.includes('弹性区间'),'默认 2400 字保留目标约 2000 字与临近 2400 字自然收尾');
+    const modest=run(sequence(),{params:{...pg,max_tokens:2048}});
+    check(text(modest).includes(original) && modest.max_tokens===2048,
+      '用户选的数值恰好等于默认范围，仍按原数值发出');
+    for(const [a,b,n,avg,last] of [[700,1100,9,100,8],[3000,3800,32,106,28],[5000,8000,62,105,53],[2871,3610,31,105,27]]) {
+      api.setConfig({wordMin:a,wordMax:b});
+      const packet=run(sequence(),{params:pg}), body=text(packet);
+      check(body.includes(`正文共 ${n} 个自然段，每段平均 ${avg} 字`) &&
+        body.includes(`从第 ${last} 段开始收束，第 ${n} 段结束`) && !body.includes('<!--hm:') &&
+        packet.max_tokens===pg.max_tokens && body.split('<length_target>').length===2,
+        '一次生成按区间推算段落与结尾，沿用原格式和额度 '+a);
+    }
+    for(const a of [1,60,8000]){
+      api.setConfig({wordMin:a,wordMax:a});
+      const msg=text(run(sequence(),{params:pg}));
+      check(msg.includes('纯正文固定 '+a.toLocaleString('en-US')+' 字') &&
+        (a>100||!msg.includes('个自然段')), '上下限相同、超短正文只定一个字数 '+a);
+    }
     api.setConfig({wordMin:600,wordMax:1000});
     const short=run(sequence(),{params:pg});
     const ruleText=short.messages.find(m=>m.content?.includes('<length_target>')).content;
@@ -1096,6 +1113,9 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       const joined=merged('状态模板\n'+original+suffix,'chatHistory-5');
       const expanded=run(joined,{params:pg,mutate:chat=>{chat.at(-1).content='更新后的状态\n'+original+suffix;}});
       check(expanded.messages.at(-1).content==='更新后的状态\n'+ruleText+suffix,'合并后只更新原条目，保留已展开的状态及后续规则');
+      const before = fixed.slice(-3).map(k=>builtin(k).content).join('\n')+'\n';
+      const tail = merged(before+original+'\n标记',fixed.at(-3));
+      check(run(tail,{params:pg}).messages.at(-1).content===before+ruleText+'\n标记','篇幅移至末尾后识别合并的出厂规则');
       const duplicate=run([...joined,src('worldInfoAfter',original)],{params:pg});
       check(!latest().words && !text(duplicate).includes(ruleText),'两个系统消息都有篇幅时不改写');
       activate(fixed[0],false);
@@ -1125,7 +1145,19 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
       check(text(run(sequence(),{params:pg})).includes('3,500～4,500'),mode+' 下继续使用个性篇幅');
     }
     api.setConfig({mode:'off'});
-    check(text(run(sequence())).includes(original),'原生模式不替换字数');
+    check(text(run(sequence())).includes(original),'无管理器时原生模式不在发包后改写内容');
+    // 模拟酒馆接通管理器，恢复出厂文本后，首轮也应按保存值组装。
+    const initial = oai.prompts;
+    ctx.promptManager.serviceSettings = oai;
+    try {
+      fire('GENERATION_STARTED','normal',{},false);
+      const native = prepare(sequence(),{begun:true,params:pg});
+      check(native.send().messages === native.before && text(native.data).includes('3,500～4,500') &&
+        !state().records.length && rule.content===original,'原生模式在组装前同步篇幅，不启动消息整理');
+      api.setConfig({wordMin:700,wordMax:1100});
+      check(prompt(fixed[0]).content.includes('700～1,100'),'原生模式下直接切换篇幅');
+      api.setConfig({wordMin:3500,wordMax:4500});
+    } finally { delete ctx.promptManager.serviceSettings; oai.prompts = initial; }
     api.setConfig({mode:'full'});
     ctx.promptManager.overriddenPrompts=[fixed[0]];
     check(text(run(sequence())).includes(original),'用户或插件已经覆盖规则时不改');
@@ -1139,6 +1171,11 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
     api.setConfig({prefix:true});
     check(text(run(sequence(),{params:pg})).includes('3,500～4,500') && latest()?.prefixed===fixed.length,
       '玩家篇幅不影响固定规则前移');
+    const tail = sequence();
+    tail.splice(tail.length-2,0,...tail.splice(8,1));
+    const moved = run(tail,{params:pg});
+    check(latest().prefixed===fixed.length && text(moved).includes('3,500～4,500') &&
+      text(moved).indexOf('</slate_cot>') < text(moved).indexOf('<length_target>'),'新版篇幅位置兼容固定规则前移');
     const small=run(sequence(),{params:{...pg,max_tokens:2048}});
     check(small.max_tokens===2048 && latest().notes.some(s=>s.includes('3500～4500')) && !latest().notes.some(s=>s.includes('2000 字')),
       '低额度诊断使用实际自选范围，不代改输出额度');
@@ -1157,7 +1194,7 @@ export async function testProtocol({ panelCode, win, stCtx: ctx, storage, preset
         activate(pace);
         const slow=()=>sequence().map(r=>r.identifier==='hemini_pace_normal'?builtin(pace):r);
         const req=run(slow(),{params:{...pg,max_tokens:65535}});
-        check(text(req).includes('7,000～10,000 字') && text(req).includes('稳步写足至 7,000～10,000 字区间') &&
+        check(text(req).includes('7,000～10,000 字') && text(req).includes('临近 10,000 字') &&
           text(req).includes('在本轮篇幅范围内写透当前一拍') && !text(req).includes('低于 2000 字') &&
           prompt(pace).content===source,pace+' 和自选长篇使用同一字数下限，仅修改发包副本');
         prompt(pace).content=source+'自定义节奏';

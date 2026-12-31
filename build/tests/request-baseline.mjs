@@ -69,15 +69,21 @@ export function checkRequestBaseline({ctx, oai, preset, reset, run, ai, user, ap
         src('newMainChat','[Start a new Chat]'),...turns,...sequence().slice(8)];
       const {messages,tools,tool_choice,max_tokens,stream} = run(rows,{params:{...pg,model,max_tokens:preset.openai_max_tokens}});
       const packet = {model,messages,tools,tool_choice,max_tokens,stream,temperature:preset.temperature,top_p:preset.top_p};
-      // 锁定自定义范围的完整原文和 1.2.17 的直发请求。
-      const exact = '<length_target>\n【单轮正文字数】\n' +
+      // 逐字锁定篇幅规则。替换回旧规则后，整份请求仍需吻合旧指纹。
+      const previousLength = '<length_target>\n【单轮正文字数】\n' +
         '- 玩家设置的纯小说正文目标约 800 字，常规范围 600～1,000 字。只计算叙事与对白，思维链、附加栏、状态数据和界面代码另计。\n' +
         '- 稳步写足至 600～1,000 字区间，不草草收场，临近 1,000 字即在需要玩家接话的自然交互节点收笔；按当前节奏展开人物动作、神态反应、环境变化与对话，关键选择留给玩家，也不在正文里插任何计数标记。\n</length_target>';
+      const exact = `<length_target>
+【单轮正文字数】
+纯正文目标约 800 字，常规范围 600～1,000 字。按中文字符计，含对白和标点，思考与附加栏另计。
+正文共 8 个自然段，每段平均 100 字，通常 75～125 字。每次换行都计一段，短对白也占一段。先把本轮要写的内容分配到这些段落里，从第 7 段开始收束，第 8 段结束，留给玩家回应。按原格式直接写，省去段号和进度说明。
+节奏决定推进多少，篇幅决定写多细。进展少就写透当下的变化，内容多就压缩过渡。写到 600 字再结束，临近 1,000 字收笔。
+</length_target>`;
       const encoded = text=>JSON.stringify(text).slice(1,-1);
       const sent = JSON.stringify(packet), parts = sent.split(encoded(exact));
       check(parts.length===2 && !sent.includes('篇幅可自然低于下限'), label+' '+model+' 自定义字数下限仍有约束');
-      const actual = createHash('sha256').update(sent).digest('hex');
-      check(actual===hashes[i],label+' '+model+' 与 1.2.17 的普通直发请求一致，实际指纹 '+actual);
+      const actual = createHash('sha256').update(parts.join(encoded(previousLength))).digest('hex');
+      check(actual===hashes[i],label+' '+model+' 除篇幅规则外与 1.2.17 的普通直发请求一致，实际指纹 '+actual);
     }
     // 深度条目也占历史编号。开场已由酒馆精简，第二楼再由 Hemini 清理一次。
     // 两次处理产生不同对象，必须连着走完发送前的所有步骤才能验证其来源。

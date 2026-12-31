@@ -89,7 +89,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(await max.getAttribute('aria-invalid'),'false'); await stored(7000,10000);
   await panel.close(); respond('这是一次短回复。'); await generate('测试自选篇幅。',true);
   assert.match(words()[0].content,/目标约 8,500 字，常规范围 7,000～10,000 字/);
-  assert.match(words()[0].content,/稳步写足至 7,000～10,000 字区间，不草草收场，临近 10,000 字/);
+  assert.match(words()[0].content,/常规范围 7,000～10,000 字[\s\S]*临近 10,000 字/);
   assert.equal(calls.at(-1).max_tokens,8192); await open(); await range(7000,10000);
   await panel.room('engine'); await panel.look('limit'); await panel.card.locator('[data-param="openai_max_tokens"]').fill('65535');
   await panel.room('write'); await panel.look('words'); await panel.inCard('wordSize|mid').click(); await own(); await range(1700,2400); await stored(1700,2400);
@@ -107,7 +107,7 @@ export async function testWords({page, calls, generate, respond, inspect, errors
   assert.equal(calls.at(-1).max_tokens,65535);
   assert.equal(words().length,1);
   assert.match(words()[0].content,/目标约 1,400 字，常规范围 1,000～1,800 字/);
-  assert.match(words()[0].content,/稳步写足至 1,000～1,800 字区间，不草草收场，临近 1,800 字/);
+  assert.match(words()[0].content,/常规范围 1,000～1,800 字[\s\S]*临近 1,800 字/);
   assert.deepEqual(custom.words,{min:1000,max:1800,target:1400});
   assert(!/2000字|2,400|三四千/.test(words()[0].content));
   assert.equal(await page.evaluate(()=>SillyTavern.getContext().chat.at(-1).mes),'店员拿走了茶盘。');

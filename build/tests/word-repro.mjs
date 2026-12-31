@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import fs from 'node:fs';
 
-export async function testWordRepro({page,generate,calls,inspect,errors}) {
+export async function testWordRepro({page,generate,calls,inspect,respond,errors}) {
   const panel=panelSteps(page), id='hemini_word_count_2000', pace='hemini_pace_very_slow';
   const init=()=>page.evaluate(()=>{
     Object.assign(SillyTavern.getContext().chatCompletionSettings,{chat_completion_source:'custom',
@@ -68,10 +68,14 @@ export async function testWordRepro({page,generate,calls,inspect,errors}) {
       window.wordCase=mode;
       SillyTavern.getContext().chatCompletionSettings.squash_system_messages=mode==='merged';
     },label);
+    const before=calls.length;
+    respond('这是一条短回复。');
     await generate('测试'+label,label!=='nonstream');
+    assert.equal(calls.length,before+1,'每轮只发一次 '+label);
+    assert.equal(await page.evaluate(()=>SillyTavern.getContext().chat.at(-1).mes),'这是一条短回复。',label+' 偏短回复仍原样保留');
     const d=calls.at(-1), text=d.messages.map(m=>m.content).join('\n');
     assert.equal(text.split('<length_target>').length-1,1,label);
-    assert.ok(text.includes(n.body) && text.includes('在本轮篇幅范围内写透当前一拍'),label);
+    assert.ok(text.includes('正文共 62 个自然段') && text.includes('第 62 段结束') && text.includes(n.body) && text.includes('在本轮篇幅范围内写透当前一拍'),label);
     assert.ok(!/低于 2000 字|1,700～2,400/.test(text),label);
     assert.equal(d.max_tokens,65535);
     if (label==='tool') {
@@ -95,14 +99,23 @@ export async function testWordRepro({page,generate,calls,inspect,errors}) {
     Object.assign(rule,{name:base.name,content:base.body});
     s.prompts.find(r=>r.identifier===pace).content=base.slow;
   },[id,pace,base]);
-  await generate('重新加载出厂条目',true);
+  await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().setConfig({mode:'off'}));
+  await generate('嗯。',true);
   await chosen();
   assert.ok(calls.at(-1).messages.some(m=>m.content?.includes(n.body)));
-  console.log('沿用旧设置，重载出厂条目的首轮生效。');
+  for (const mode of ['lite','full','off']) {
+    await page.evaluate(mode=>window.__heminiPanelRuntime.getProtocol().setConfig({mode}),mode);
+    await generate('嗯。',true);
+    const sent = calls.at(-1).messages.map(m=>m.content).join('\n');
+    assert.equal(sent.split(n.body).length,2,mode);
+    assert.doesNotMatch(sent,/低于 2000 字|低于下限/);
+  }
+  console.log('原生模式首轮、兼容和满血短输入均采用保存范围。');
   await panel.open('write'); await panel.look('words');
   assert.deepEqual([await field('min').inputValue(),await field('max').inputValue()],['5000','8000']);
   await panel.inCard('wordSize|short').click(); await panel.saved();
   assert.match((await native()).body,/700～1,100 字/);
+  await page.evaluate(()=>window.__heminiPanelRuntime.getProtocol().setConfig({mode:'full'}));
   await panel.back(); await panel.all('undo').click(); await panel.saved(); await chosen();
   await panel.look('words');
   await panel.inCard('prompt|'+id).click(); await panel.saved(); await panel.close();
@@ -111,7 +124,12 @@ export async function testWordRepro({page,generate,calls,inspect,errors}) {
   await panel.open('write'); await panel.look('words');
   await panel.inCard('prompt|'+id).click(); await panel.saved(); await chosen();
   await panel.inCard('wordSize|mid').click(); await panel.saved(); await panel.close();
-  assert.deepEqual(await native(),base);
+  // 初次打开时极慢未启用。改回适中后仍处于极慢，不能带回旧的降档例外。
+  assert.deepEqual(await native(),{...base,slow:n.slow});
+  await generate('嗯。',true);
+  const defaultText=calls.at(-1).messages.map(m=>m.content).join('\n');
+  assert.ok(defaultText.includes(base.body) && defaultText.includes('在本轮篇幅范围内写透当前一拍'));
+  assert.doesNotMatch(defaultText,/低于 2000 字|低于下限|5,000～8,000/);
   console.log('刷新重开、短篇、撤销、关闭不发、重新启用、恢复默认原文通过。');
   await page.evaluate(([id,pace])=>{
     const s=SillyTavern.getContext().chatCompletionSettings;

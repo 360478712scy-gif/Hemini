@@ -68,15 +68,13 @@ const wordStatus = (d = draft) => HeminiWords.inspect(d.words, wordCap());
 const WORD_SIZES = [['short', '短', 700, 1100], ['mid', '适中', 1700, 2400], ['long', '长', 3000, 3800]];
 function wordRangeUnavailable() {
   const id = HeminiWords.id;
-  const cfg = externalProtocol?.getConfig();
   const settings = adapter.getST()?.chatCompletionSettings;
   const rule = settings?.prompts?.find?.(p => p?.identifier === id);
   // 内容是出厂的、却认不出来：多半是有一条一模一样的，发送时分不清该改哪条
   const twin = typeof rule?.content === 'string' && !HeminiWords.own(settings) && settings.prompts.filter(p => p?.content?.trim?.() === rule.content.trim()).length > 1;
   return !externalProtocol?.snapshot(true).connected || env.kind !== 'st' ? '当前环境使用预设默认篇幅，约 2,000 字。' :
     !rule ? '当前预设中没有篇幅条目，由模型决定长度。' :
-    twin ? '存在内容相同的另一条提示词，删除重复的一条后可在此调整。' :
-    cfg?.mode === 'off' ? '「消息整理」为「原生」时使用预设默认篇幅，约 2,000 字。' : '';
+    twin ? '存在内容相同的另一条提示词，删除重复的一条后可在此调整。' : '';
 }
 function wordRow(lock) {
   const id = HeminiWords.id, on = !!draft.prompts[id], blocked = on && wordRangeUnavailable();
